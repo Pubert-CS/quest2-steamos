@@ -17,7 +17,7 @@ Last tested build: **desk-403** (November 2026).
 | Bluetooth                                               | Works                        | The QCA6390 combo chip, through a patched kernel driver                                                |
 | Display (both panels, lens correction)                  | Works                        | 72 Hz by default (Meta's own panel mode), 90 Hz available; the compositor draws straight into the display's scanout buffers |
 | Head tracking                                           | Works                        | Meta's own tracker, about 860 pose updates per second                                                  |
-| Touch controllers (tracking, buttons, sticks, triggers) | Works                        | Meta's own tracker; shown with the Quest 1 controller models                                          |
+| Touch controllers (tracking, buttons, sticks, triggers) | Works                        | Meta's own tracker; shown with the Quest 2 controller models                                          |
 | SteamVR                                                 | Works                        | Classic renderer; the compositor needs about 6 to 8 ms of GPU time per frame. The GPU runs on Qualcomm's KGSL driver, which can pause other GPU work mid-draw for the compositor |
 | Steam's VR interface (library, store, settings)         | Works                        | GPU-accelerated; can stutter while it loads a lot at once                                             |
 | Desktop mode (the "+" button in Steam)                  | Works                        | Nested KDE Plasma desktop inside VR                                                                    |

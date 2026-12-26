@@ -848,7 +848,10 @@ public:
 			// laser direction: head orientation, then the mouse's yaw (about up) and pitch (about right)
 			double yq[4] = { q_cos(pt[0] / 2), 0, q_sin(pt[0] / 2), 0 }, pq[4] = { q_cos(pt[1] / 2), q_sin(pt[1] / 2), 0, 0 }, t[4];
 			qmul(qh, yq, t); qmul(t, pq, aim);
-			const double off[3] = { 0.12, -0.18, -0.25 }; double of[3]; qrot(qh, off, of);
+			// desk-430: 'GAZE' at /dev/shm/q2ptr + 56 (q2buttons, while a menu is open and no controller is on): the laser runs
+			// from behind the head through its centre, so it hits what q2vrdash's centre dot covers at any distance
+			bool gaze = g_ptr && g_ptr[14] == 0x455a4147u;
+			const double off[3] = { gaze ? 0 : 0.12, gaze ? 0 : -0.18, gaze ? 0.3 : -0.25 }; double of[3]; qrot(qh, off, of);
 			for (int i = 0; i < 3; i++) pos[i] = hp[i] + of[i];
 			uint32_t bt = (uint32_t)pt[2];                 // bit0 trigger, bit1 B, bit2 A, bit3 system, bit4 stick click
 			in.trig = bt & 1; in.btn = ((bt >> 2) & 1) | (((bt >> 1) & 1) << 1) | (((bt >> 4) & 1) << 2) | (((bt >> 3) & 1) << 3);

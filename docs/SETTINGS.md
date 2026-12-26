@@ -20,8 +20,10 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `ipdpos` (`1`, `2` or `3`) | Matches the IPD slider position on the headset (default 2)        |
 | `oldlens`                        | Use the lens model of the very first Quest 2 batches              |
 | `allowsuspend`                   | Allow sleep (for testing: the headset does not wake up again yet) |
-| `nobuttons`                      | The handling of the power and volume buttons off                  |
-| `ownpower`                       | Use the power-button handler even if Valve's daemon is available  |
+| `nobuttons`                      | The handling of the power and volume buttons and the LED off      |
+| `use_valve_powerbuttond`         | Valve's own power-button daemon instead of the port's (no power menu, no forced power-off) |
+| `forceoff_s` (`3` to `8.5`)      | Seconds of holding the power button until the forced power-off (default 8; the headset's own hard reset, which restarts it, comes at about 10) |
+| `noled`                          | Leave the power LED alone                                         |
 | `authorized_keys`                | SSH public keys, one per line: at boot they become root's keys and `sshd` starts (key login only). Delete the file and reboot to turn SSH off |
 
 ## VR display
@@ -56,7 +58,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | File         | What it does |
 | ------------ | ------------ |
 | `vrctltype`  | The controller type SteamVR sees (default `frame_controller`, the one Steam's VR interface has bindings for; `oculus_touch` for testing) |
-| `ctlmodel`   | Render model prefix, `left`/`right` is appended (default `oculus_quest_controller_`) |
+| `ctlmodel`   | Render model prefix, `left`/`right` is appended (default `oculus_quest2_controller_`; `oculus_quest_controller_` = the Quest 1 models) |
 
 ## Steam and SteamVR
 

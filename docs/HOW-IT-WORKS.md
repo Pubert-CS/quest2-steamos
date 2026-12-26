@@ -97,7 +97,12 @@ Every game goes through `q2launchwrap`. It removes the port's layer settings fro
 
 ## Buttons, sound, power
 
-- `q2buttons`: the volume keys change PipeWire's volume, holding both for 2 seconds starts the log export, and the power key behaves like Valve's `deckard-powerbuttond` (short press and long press to Steam). systemd-logind no longer acts on the power key, and suspend is refused.
+- `q2buttons`: the volume keys change PipeWire's volume, holding both for 2 seconds starts the log export, and a tap on the power key sleeps (or opens Steam's power menu where sleep is refused, the default). systemd-logind no longer acts on the power key.
+- **Power menu:** holding the power key for 2 seconds opens Shut down / Restart / Cancel in the headset. `q2vrdash` draws it as a SteamVR overlay; `q2buttons` asks for it through `/run/q2req`. Outside VR, Steam's own power menu opens.
+- **Forced power-off:** at 8 seconds `q2buttons` turns the LED red, syncs, remounts read-only and powers off through the kernel, without systemd. The service has no default dependencies, so this also works while a normal shutdown hangs.
+- **Staying off:** with a charger connected, the headset powers itself on again. Every deliberate power-off leaves `/var/lib/q2/off-marker`; if the charger then starts the headset, the boot script only charges (dark, LED on) until the power button is pressed, and switches off when the charger is unplugged.
+- **No controllers:** while the dashboard or the power menu is open and no controller is on, a dot marks the centre of the view and a tap on a volume key clicks there. Holding the key still changes the volume.
+- **LED:** orange while charging, green from 90 %, red at 10 % and below, otherwise off (the colours in Quest OS's `framework-res`).
 - Sound: the speakers run through the Kona sound modules (`q2audio.tar.gz`), with the audio DSP's firmware read from the headset's own partitions.
 
 ## Android apps (Lepton)

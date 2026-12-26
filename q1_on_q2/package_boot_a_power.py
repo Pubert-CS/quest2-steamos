@@ -6,11 +6,8 @@ Base = exact same inputs as package_boot_a.py:
   + package_boot_a.patch_init (Q1-Touch driver/JSONs + island scripts).
 
 Additional fixes layered ONLY in `init` (+ /sbin/q2gptfix_boot_a binary inside ramdisk):
-  1. Power button (`q2buttons` on userdata, written by init every boot):
-       - hold 3.5 s (while still held, well below the 10 s PMIC hard-reset) -> clean poweroff (NOT Steam power menu / sleep).
-       - short press (<3.5 s) -> Steam power menu (steam://longpowerpress), never the broken sleep path.
-       - force our handler instead of Valve's steamos-powerbuttond (opt back in via /var/lib/q2/use_valve_powerbuttond).
-       - volume buttons +-5% and both-volume-buttons-2s PC mode (q2usbpc) completely untouched.
+  1. Everything changed in image/src/init/init since the production init (power menu, forced power-off, charge-only,
+     LED, volume-button clicks), merged in by merge_main_init(); see image/src/prof/q2buttons.
   2. Steam's own power menu Shut Down / Restart actually power off / reboot:
        - /var/lib/q2/steamsentinel enabled by default (opt out: /var/lib/q2/nosteamsentinel).
   3. Shutdown hooks (`q2-powerguard.service`) so power-off never turns into a reboot:
@@ -36,7 +33,6 @@ nobench & island_nopc kept, no autopc/diagpc/Q2DIAGPC, no nosteamframeid, adbd s
 firmware guard strings in libq2island.so, wlan.ko vermagic matches kernel, size <= 80 MiB.
 """
 import argparse
-import ast
 import gzip
 import hashlib
 import io
@@ -44,6 +40,7 @@ import json
 import subprocess
 import sys
 import tarfile
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -58,6 +55,7 @@ from make_ram_serial_img import SERIAL_SH as _PROVEN_SERIAL_SH
 BASH = r'C:\Program Files\Git\bin\bash.exe'
 sha = lambda b: hashlib.sha256(b).hexdigest()
 
+INIT_BASE_COMMIT = 'c45545c'   # image/src/init/init as it was when final_prod_210's init was made from it
 GPTFIX_BIN = BASE / 'build/q2gptfix_boot_a'
 GPTFIX_SHA = '415f585b1bba4f0ba737bc3c191577280a7e28d50beda807ad9de6c915601edb'
 
@@ -102,80 +100,18 @@ esac
 """
 
 
-def _patch_q2buttons(s):
-    """Surgically patch the q2buttons Python heredoc inside `init`."""
-    t0 = s.index('cat > "$NR/usr/bin/q2buttons" <<\'Q2BUTTONS\'')
-    t1 = s.index('\nQ2BUTTONS\n', t0)
-    blk = s[t0:t1]
-
-    old_stock = "if os.path.exists(STOCK) and not os.path.exists('/var/lib/q2/ownpower'):"
-    assert blk.count(old_stock) == 1
-    blk = blk.replace(
-        old_stock,
-        "if os.path.exists(STOCK) and os.path.exists('/var/lib/q2/use_valve_powerbuttond'):",
-        1,
-    )
-
-    anchor_fds = "fds = {}\ndef reopen():"
-    assert blk.count(anchor_fds) == 1
-    poweroff_fn = '''def poweroff_now(why):
-    log('POWER OFF requested: ' + why)
-    try: subprocess.run(['systemctl', 'stop', 'q2-testguard.service'], capture_output=True, timeout=5)
-    except Exception as e: log('testguard stop err: %s' % e)
-    for pf in ('/proc/sys/kernel/panic', '/proc/sys/kernel/panic_on_oops', '/proc/sys/kernel/panic_on_warn'):
-        try:
-            with open(pf, 'w') as fh: fh.write('0')
-        except OSError: pass
-    try: open('/tmp/q2steam-stopping', 'w').close()
-    except OSError: pass
-    try: subprocess.run(['sync'], timeout=10)
-    except Exception: pass
-    try:
-        subprocess.Popen(['systemctl', 'poweroff'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except Exception as e:
-        log('systemctl poweroff failed (%s) -> sysrq o' % e)
-        try:
-            open('/proc/sys/kernel/sysrq', 'w').write('1')
-            open('/proc/sysrq-trigger', 'w').write('o')
-        except OSError: pass
-
-'''
-    blk = blk.replace(anchor_fds, poweroff_fn + anchor_fds, 1)
-
-    old_to = "if pressed and not long_sent and stock is None: timeout = max(0.0, pressed + 1.0 - time.time())"
-    assert blk.count(old_to) == 1
-    blk = blk.replace(old_to, "if pressed and not long_sent and stock is None: timeout = max(0.0, pressed + 3.5 - time.time())", 1)
-
-    old_lp = (
-        "    if pressed and not long_sent and stock is None and time.time() - pressed >= 1.0:\n"
-        "        long_sent = True; log('power button held 1 s -> long press'); steam_url('steam://longpowerpress')"
-    )
-    assert blk.count(old_lp) == 1
-    blk = blk.replace(
-        old_lp,
-        "    if pressed and not long_sent and stock is None and time.time() - pressed >= 3.5:\n"
-        "        long_sent = True; poweroff_now('power button held 3.5 s')",
-        1,
-    )
-
-    old_sp = "if not long_sent: log('power button short press (%.1f s)' % held); steam_url('steam://shortpowerpress')"
-    assert blk.count(old_sp) == 1
-    blk = blk.replace(
-        old_sp,
-        "if not long_sent: log('power button short press (%.1f s) -> power menu' % held); steam_url('steam://longpowerpress')",
-        1,
-    )
-
-    # Preserve volume buttons & 2s both-volume PC mode intact (assert untouched)
-    assert "if vheld[KEY_VOLUP] and vheld[KEY_VOLDOWN]:" in blk
-    assert "if both_since and not combo_done and time.time() - both_since >= 2.0:" in blk
-    assert "def poweroff_now(why):" in blk and "pressed + 3.5" in blk
-
-    # Python syntax check of embedded q2buttons body (between first line after <<'Q2BUTTONS' and end)
-    body = blk.split("<<'Q2BUTTONS'\n", 1)[1]
-    assert body.startswith('#!/usr/bin/python3\n')
-    ast.parse(body, filename='q2buttons')
-    return s[:t0] + blk + s[t1:]
+def merge_main_init(prod):
+    """The production init + every change made to image/src/init/init since the commit both come from (three-way merge)."""
+    git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, check=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, data in (('prod', prod), ('base', git('show', INIT_BASE_COMMIT + ':image/src/init/init')), ('new', (ROOT / 'image/src/init/init').read_bytes())):
+            (Path(tmp) / name).write_bytes(data)
+        r = subprocess.run(['git', 'merge-file', '-p', 'prod', 'base', 'new'], cwd=tmp, capture_output=True)
+    assert r.returncode == 0, f'init merge: {r.returncode} conflict(s)' + r.stderr.decode()
+    s = r.stdout.decode('utf-8')
+    btn = (ROOT / 'image/src/prof/q2buttons').read_text(encoding='utf-8')
+    assert "<<'Q2BUTTONS'\n" + btn + 'Q2BUTTONS\n' in s, 'q2buttons in init and image/src/prof differ'
+    return s
 
 
 def patch_power_init(s):
@@ -261,7 +197,7 @@ def patch_power_init(s):
         # On-headset CLI helper for xterm root shell
         "cat > \"$NR/usr/local/bin/q2power-now\" <<'Q2PNOW_EOF'\n" + Q2POWER_NOW_SH + "Q2PNOW_EOF\n"
         'chmod 755 "$NR/usr/local/bin/q2power-now"\n'
-        'log "q1q2 power/serial guards installed (hold power 3.5s=poweroff, short press=power menu, steamsentinel=on, ACM serial=on)"\n\n'
+        'log "q1q2 power/serial guards installed (steamsentinel=on, ACM serial=on)"\n\n'
         + anchor_sw
     )
     s = s.replace(anchor_sw, block, 1)
@@ -284,7 +220,10 @@ def patch_power_init(s):
     ) + anchor_mv
     s = s.replace(anchor_mv, gpt_late, 1)
 
-    s = _patch_q2buttons(s)
+    # 4. q2vrdash draws the power menu; the Q1-style driver handles the controllers' dashboard buttons itself
+    off = 'if [ -f /usr/bin/q2vrdash ] && [ -e /var/lib/q2/enable_legacy_q2vrdash ]; then'
+    assert s.count(off) == 1
+    s = s.replace(off, 'if [ -f /usr/bin/q2vrdash ]; then\n  [ -e /var/lib/q2/enable_legacy_q2vrdash ] || export Q2VR_DASH_HANDS=none', 1)
 
     # Original package_boot_a safety invariants (must still hold!)
     assert all(x in s for x in ['nobench', 'island_nopc', 'q2island-wait', 'q2track_ossdk', 'q2_touch_profile.json'])
@@ -349,7 +288,7 @@ def main():
         'sbin/q2gptfix_boot_a': (GPTFIX_BIN.read_bytes(), 0o100755),
     }
 
-    init_base = pba.patch_init(prod_init.decode('utf-8'))
+    init_base = pba.patch_init(merge_main_init(prod_init))
     init_new_s = patch_power_init(init_base)
     init_new = init_new_s.encode('utf-8')
 

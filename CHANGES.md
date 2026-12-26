@@ -74,3 +74,4 @@ Latest build: `image/out/boot_steamos_desk348.img` (and `_test` with `q2_test=1`
 - **q2msm:** the submit is `kvmalloc`ed; the old `kmalloc` + `__GFP_NORETRY` failed with -ENOMEM on fragmented memory (Turnip: device lost, SteamVR crashed). Rebuild q2msm for the kexec kernel with this.
 - **Kernel:** `patches/q2-display-vtotal.patch` (`/sys/kernel/q2display/vtotal`, 72 Hz panel mode); `vrhz` = 72 uses it per SteamVR session.
 - **init:** SSH opt-in (`/var/lib/q2/authorized_keys`, sshd with the Android network groups); UPower ignores the charger driver's duplicate battery; udisksd ignores the internal UFS partitions; Quest 1 controller models picked first.
+- **desk-430:** everything for the buttons, LED, power menu and charge-only start is in the init (`q2buttons`, `q2vrdash`, `charge_only`); `q2islandhost` and `q2island-inner.sh` belong together (each controller announced on its own); the SteamVR driver knows the `GAZE` flag at `/dev/shm/q2ptr` + 56.

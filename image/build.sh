@@ -42,8 +42,11 @@ if [ -n "$REBUILD" ]; then
   echo "== q2metapose"
   clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
     -o out/island/q2metapose src/island/metapose.c
-  # Android-side helpers (sources in src/island: shim.c = libq2island.so, host.c = q2islandhost) stay prebuilt here
-  cp prebuilt/island/libq2island.so prebuilt/island/q2islandhost prebuilt/island/q2tsfind out/island/
+  echo "== q2islandhost"
+  clang --target=aarch64-linux-android30 -O2 -w -fPIE -pie -nostdlib -fuse-ld=lld -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now \
+    -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id -o out/island/q2islandhost src/island/host.c -Lsrc/island/stub -l:libc.so -l:libdl.so
+  # Android-side helpers (source of libq2island.so: src/island/shim.c) stay prebuilt here
+  cp prebuilt/island/libq2island.so prebuilt/island/q2tsfind out/island/
 else
   cp prebuilt/q2cam_tpg prebuilt/q2camlive prebuilt/q2blobs prebuilt/q2ctltrack prebuilt/driver_q2hmd.so out/
   cp prebuilt/island/* out/island/
