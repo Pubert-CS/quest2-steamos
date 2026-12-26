@@ -100,6 +100,15 @@ More detail is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 SteamOS, SteamVR, Steam and Meta's tracking software belong to Valve and Meta. **None of them are in this repository.** SteamOS is downloaded from Valve's servers, and the tracking software is read from the headset's own partitions.
 
+## Current Q1-on-Q2 (`libossdk` + Touch) work
+
+Our active Q2 2.10 work — Q1-style `libossdk` tracking client (`q2track_ossdk`), Q1 Touch SteamVR model/profile/dashboard bindings (`driver_q2hmd.so` + `q2_touch_*.json`), and the `v14` 2.10 island on the `5cbc` kernel — lives in:
+
+- [`q1_on_q2/`](q1_on_q2/) and [`island_fix_2_10_rev2/v14/`](island_fix_2_10_rev2/v14/)
+- [`q1_on_q2/REPO_NOTES.md`](q1_on_q2/REPO_NOTES.md) — directory map, offline rebuild steps, `boot_a` GPT attribute-bit fix, safety rules, and current MemoryBroker status
+- [`HANDOFF_PROMPT.md`](HANDOFF_PROMPT.md) — full on-device safety rules and verified live recipes
+- Prebuilt `.img` files (base rollback, `boot_a` builds, RAM-only serial image): [Release `q1-on-q2-20261225`](https://github.com/Pubert-CS/quest2-steamos/releases/tag/q1-on-q2-20261225). `boot_a` only — never flash RAM-only images, `misc`, `boot_b` or bootloader partitions.
+
 ## Licenses
 
 The project's own code (scripts, tools, the SteamVR driver, the Vulkan layer, the boot script) is MIT-licensed (`LICENSE`), and each third-party part keeps its own license. Kernel patches and `kernel/q2msm` are GPL-2.0 like the kernel.

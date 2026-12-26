@@ -1,0 +1,10 @@
+void vsnprintf(void) {}
+void write(void) {}
+void exit(void) {}
+void __libc_init(void) {}
+void memcpy(void) {}
+void memset(void) {}
+void strlen(void) {}
+void strcmp(void) {}
+void usleep(void) {}
+void abort(void) {}

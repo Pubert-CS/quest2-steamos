@@ -14,3 +14,16 @@ image/out/
 !image/art/.keep
 release-files/
 image/src/layer/q2warp_spv.h
+
+# local build artifacts, pulled device logs, VM disks and Meta-proprietary binaries
+__pycache__/
+*.pyc
+*.img
+island_fix_2_10_rev2/*.elf
+vm_kernel_build/*.qcow2
+vm_kernel_build/*.iso
+vm_kernel_build/*.exe
+vm_kernel_build/*.log
+vm_kernel_build/qemu/
+vm_kernel_build/pylib/
+vm_kernel_build/out_*/

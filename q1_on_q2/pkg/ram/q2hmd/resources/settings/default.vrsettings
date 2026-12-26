@@ -1,0 +1,6 @@
+{
+  "driver_q2hmd": {
+    "enable": true,
+    "ignoreSystemWhileMoving": true
+  }
+}
