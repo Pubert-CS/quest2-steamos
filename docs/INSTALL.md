@@ -93,7 +93,7 @@ From now on every restart comes back to SteamOS from internal storage.
 
 ## Getting logs
 
-If something goes wrong, **hold both volume buttons for 2 seconds** (or press **Ctrl+Alt+U** on the keyboard). Then connect the headset to your PC with a USB cable. A small USB drive named `Q2LOGS` appears on the PC with all the logs. After a few minutes, or when you unplug the PC cable, the port goes back to normal. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) explains what's in there.
+If something goes wrong, **hold both volume buttons for 2 seconds** (or press **Ctrl+Alt+U** on the keyboard). Then connect the headset to your PC with a USB cable. A small USB drive named `Q2LOGS` appears on the PC with all the logs; `0-SEND-THIS.zip` has them in one file. After a few minutes, or when you unplug the PC cable, the port goes back to normal. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) explains what's in there.
 
 ## Going back to Quest OS
 

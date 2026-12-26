@@ -68,7 +68,7 @@ charge_tick() {   # once a second
   cap=$(cat $PS/bq27z561-0/capacity 2>/dev/null || cat $PS/battery/capacity 2>/dev/null); cap=${cap:-50}
   if [ "$cap" -le 10 ]; then charge_led 255 0 0; elif [ "$cap" -ge 90 ]; then charge_led 0 255 0; else charge_led 255 70 0; fi
   # off 5 s after the charger was pulled; 30 s if none was ever seen (its driver may still be starting)
-  case "$(cat $PS/usb/present 2>/dev/null)" in 1) charge_gone=0; charge_step=6 ;; 0) charge_gone=$((charge_gone+charge_step)) ;; esac
+  case "$(cat $PS/usb/present 2>/dev/null)" in 1) charge_gone=0; charge_step=6 ;; 0) charge_gone=$((charge_gone+charge_step)); charge_led 0 0 0 ;; esac
   if [ $charge_gone -ge 30 ]; then
     log "charger unplugged: off"; charge_led 0 0 0; [ -z "$NR" ] || touch "$NR/var/lib/q2/off-marker"
     echo 1 > /proc/sys/kernel/sysrq; for c in s u o; do echo $c > /proc/sysrq-trigger; sleep 1; done; sleep 10
@@ -306,21 +306,24 @@ if [ -z "$ROOTMODE" ]; then
 fi
 NR=/mnt/newroot
 
-# desk-430: switched off with the charger in, the PMIC powers straight back on and SteamOS booted again, so the headset
-# never stayed off.  A power-on by the charger after a deliberate power-off (off-marker) now only charges, dark, with the
-# LED on: the power button boots, unplugging switches off.  The marker goes first, so any restart from here boots normally.
+# desk-430, desk-433: after a deliberate power-off (off-marker) only the power button starts SteamOS.  Anything else (the
+# charger, a crash during the shutdown: this kernel restarts on a panic) only charges, dark, with the LED on: the power button
+# boots, without a charger it switches off.  The marker goes first, so any restart from here boots normally.
 charge_only() {
   [ -r /sys/class/power_supply/usb/present ] && charge_key /run/q2key || { log "charge only: no power button or charger node - booting"; return; }
-  log "started by the charger after a power-off ($1): charging only, press the power button to boot"
+  log "switched on after a power-off, but not with the power button ($1): charging only, press the power button to boot"
   bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -n 1); [ -n "$bl" ] && { blv=$(cat $bl/brightness); echo 0 > $bl/brightness; }
   while [ ! -e /run/q2key ]; do charge_tick; sleep 1; done
   [ -n "$bl" ] && echo "$blv" > $bl/brightness
   log "power button: booting"
 }
+# The headset has three PMICs and each reports a reason; the pm8150 is the one with the power button.
+pon() { f=$(find /sys/devices -path '*pm8150@0*' -name "$1" 2>/dev/null | head -n 1); [ -z "$f" ] || cat "$f"; }
+why="$(getarg androidboot.mode)|$(pon power_on_reason)"
+log "power-on: mode|reason $why; the power-off before it: $(pon power_off_reason)"
 if [ -e "$NR/var/lib/q2/off-marker" ]; then
   rm -f "$NR/var/lib/q2/off-marker"; sync
-  why="$(getarg androidboot.mode) $(find /sys/devices -name power_on_reason -exec cat {} \; 2>/dev/null | head -n 1)"
-  [ -n "$_Q2P_DONE" ] || case "$why" in charger*|*USB*|*"DC Charger"*|*CBL*) charge_only "$why" ;; esac
+  if [ -z "$_Q2P_DONE" ]; then case "$why" in charger*) charge_only "$why" ;; *KPD*|*"|") ;; *) charge_only "$why" ;; esac; fi
 fi
 
 # desk-196: install the read-only camera/SyncBoss inventory tool into the running SteamOS rootfs.
@@ -3188,7 +3191,7 @@ if pick:
     for path, d in sorted(isrc.items()):
         if not path.startswith('/input/') or not isinstance(d, dict): continue
         n = path.split('/')[-1]; k = src.get(n); ty = d.get('type', '')
-        if k == 'sys' and not os.environ.get('Q2VR_SYS_TO_STEAMVR'): skipped.append(path + '(q2vrdash)'); continue   # Oculus/Menu -> q2vrdash
+        if k == 'sys' and n != 'system': skipped.append(path); continue   # desk-433: Oculus/Menu = SteamVR's own system button; q2vrdash steps in if nothing happens
         if not k or (ty == 'trackpad' and stick): skipped.append(path); continue
         if ty in ('joystick', 'trackpad'):
             comps += ['%s/x=sx' % path, '%s/y=sy' % path]
@@ -3331,6 +3334,8 @@ export Q2VR_KMSTRIM=$(cat /var/lib/q2/kmstrim 2>/dev/null | tr -cd 0-9 | grep . 
 # of GPU a frame; it stalled to ~9 fps only under Facet), 2 = plain shader copy (exact pixels, ~2.0 ms), 1 = timewarp
 # (render pose held per tick, re-aimed at the newest pose; resamples the finished picture)
 export Q2VR_TW=$(cat /var/lib/q2/tw 2>/dev/null | tr -cd 0-9 | grep . || echo 0)
+# desk-433: size of the rendered view, % of Meta's own (100-130); the extra keeps its black edges out of sight
+export Q2VR_FOV=$(cat /var/lib/q2/fov 2>/dev/null | tr -cd 0-9 | grep . || echo 110)
 ${TUPRIO:+export TU_KGSL_PRIO=$TUPRIO}
 export Q2VR_EYESWAP=$EYESWAP Q2VR_IPDPOS=$IPDPOS Q2VR_OLDLENS=$OLDLENS Q2VR_HZ=$VRHZ Q2VR_PHOTON_MS=$PHOTON Q2VR_CTLTYPE="$CTLTYPE" Q2VR_CTLPROFILE="$CTLPROF" Q2VR_CTLCOMP="$CTLCOMP" Q2VR_CTLMODEL="$CTLMODEL"
 # desk-410: SteamVR's thread watchdogs abort vrserver / vrcompositor when a thread stalls ~5 s.  With an Android game
@@ -3362,7 +3367,7 @@ rm -f /dev/shm/q2ctl-go
 if [ -f /usr/bin/q2vrdash ]; then
   sed -e "s#^exec ./vrserver --keepalive#while [ -e /tmp/q2vr/pid ]; do python3 /usr/bin/q2vrdash; sleep 2; done#" /tmp/q2vr-run.sh > /tmp/q2vrdash-run.sh; chmod 755 /tmp/q2vrdash-run.sh
   ( sleep 8; eval "$VRNS" /tmp/q2vrdash-run.sh > $LOGD/vrdash.txt 2>&1 ) &   # desk-179: was in the foreground (VR start waited 8 s)
-  L "dashboard: Oculus (right) / Menu (left) short press opens and closes the SteamVR dashboard (log: vrdash.txt)"
+  L "dashboard: Oculus (right) / Menu (left) or a tap on the power button opens and closes the SteamVR dashboard (log: vrdash.txt)"
 fi
 n=0; while [ $n -lt 16 ] && ! pgrep -u $U -x vrcompositor >/dev/null; do   # give vrserver a moment to start it itself
   grep -a -q -i "startup complete\|Driver.*q2hmd.*loaded\|TrackedDeviceAdded" $LOGD/vrserver.txt 2>/dev/null && [ $n -ge 2 ] && break; sleep 0.5; n=$((n+1)); done
@@ -4182,7 +4187,9 @@ Q2VRD_EOF
 # Short press toggles; holding it 1.2 s still recenters (head tracker).
 # Runs as the SteamVR user in SteamVR's own environment while VR runs (started by q2vrtest).  It is a small OpenVR
 # overlay client (the same call the Quest 1 port's vrdash tool uses: IVROverlay::ShowDashboard), triggered by the
-# buttons the head tracker publishes in /dev/shm/q2ctl - so it works whatever SteamVR's controller bindings say.
+# buttons in /dev/shm/q2ctl or q2ossdk - so it works whatever SteamVR's controller bindings say.
+# desk-433: SteamVR gets the system button too (its own way to open the menu); this program opens or closes the menu only
+# when SteamVR has not done it 0.8 s after the button.  A tap on the power button always does (q2buttons: "dash").
 # desk-430: also draws the power menu (Shut down / Restart / Cancel) that q2buttons asks for when the power button is held,
 # and the centre dot for pointing with the head when no controller is on.  Files in /run/q2req: see q2buttons.
 # Q2VR_DASH_HANDS=none leaves the controllers' dashboard buttons alone.
@@ -4199,6 +4206,8 @@ SHM = '/dev/shm/q2ctl'
 OFF = {'right': 136, 'left': 8}          # per-hand block: 16 doubles (cnt, aim wxyz, angvel xyz, trig, grip, sx, sy, btn, ...)
 BTN_IDX = 12
 SYS_BIT = 8                              # bit3 = Menu (left) / Oculus (right)
+OSS = '/dev/shm/q2ossdk'                 # the Q1-style build's (q2ossdk_shm.h): seq at 8; per hand: buttons at, Menu / Oculus bit
+OSS_BTN = {'left': (0xac, 1 << 2), 'right': (0x14c, 1 << 1)}
 HANDS = [h for h in os.environ.get('Q2VR_DASH_HANDS', 'right,left').split(',') if h in OFF]
 IDX_VISIBLE, IDX_SHOW = 68, 72           # VR_IVROverlay_FnTable (openvr_capi.h, IVROverlay_028)
 
@@ -4229,13 +4238,34 @@ def connect():
     vr.VR_ShutdownInternal()
     return None, 'no IVROverlay function table'
 
-def read_buttons(mm):
+def read_buttons(mm, oss):
+    # (seqlock count, {hand: Menu / Oculus down})
+    at = 8 if oss else 0
     for _ in range(200):
-        s1 = struct.unpack_from('<I', mm, 0)[0]
+        s1 = struct.unpack_from('<I', mm, at)[0]
         if s1 & 1: continue
-        vals = {h: struct.unpack_from('<d', mm, OFF[h] + BTN_IDX * 8)[0] for h in HANDS}
-        if struct.unpack_from('<I', mm, 0)[0] == s1: return vals
+        if oss: vals = {h: bool(struct.unpack_from('<I', mm, OSS_BTN[h][0])[0] & OSS_BTN[h][1]) for h in HANDS}
+        else: vals = {h: bool(int(struct.unpack_from('<d', mm, OFF[h] + BTN_IDX * 8)[0]) & SYS_BIT) for h in HANDS}
+        if struct.unpack_from('<I', mm, at)[0] == s1: return s1, vals
     return None
+
+class Press:
+    """When the dashboard needs our help, no I/O (tools/test_q2buttons.py runs it on a PC)."""
+    def __init__(s): s.down = {}; s.at = 0.0; s.want = s.seen = False; s.due = None
+    def step(s, now, btn, visible):
+        # -> the hand whose short press SteamVR has not answered, or None
+        for h, d in btn.items():
+            if d and not s.down.get(h):
+                s.at = now
+                if not s.due: s.want = s.seen
+            # short press (released within 1 s) toggles; holding 1.2 s stays "recenter" (done by the head tracker)
+            if not d and s.down.get(h) and now - s.at < 1.0: s.want = not s.want; s.due = (now + 0.8, h)
+            s.down[h] = d
+        if s.due and now >= s.due[0]:
+            h = s.due[1]; s.due = None
+            if visible != s.want: return h
+        if not s.due and not any(btn.values()): s.seen = visible     # as it was before the next press
+        return None
 
 api = None
 while api is None:
@@ -4345,6 +4375,7 @@ class Menu:
                 m.pose = menu_pose(head); m.place(m.panel, 1, M34(*m.pose)); m.ok('show', m.show_o(m.panel)); m.until = now + MENU_CLOSE_S
                 log('power menu open')
             elif verb == 'close' and m.pose: m.close()
+            elif verb == 'dash': toggle('power button')
             elif verb == 'click' and m.pose: m.until = now + MENU_CLOSE_S; m.choose(tile_at(gaze_px(head, m.pose)) if head else -1)
         ev = ctypes.create_string_buffer(60)                      # VREvent_t: u32 type, u32 device, f32 age, then f32 x, y, u32 button
         while m.poll(m.panel, ev, 60):
@@ -4376,6 +4407,9 @@ def pointing(now):
     except (OSError, struct.error): pass
     try: return struct.unpack_from('<2d', open('/dev/shm/q2ptr', 'rb').read(24), 8) == (0.0, 0.0)
     except (OSError, struct.error): return False
+def toggle(who):
+    try: on = visible(); show(None if on else b''); log('%s: %s dashboard -> visible %d' % (who, 'close' if on else 'open', visible()))
+    except Exception as e: log('dashboard call failed: %s' % e)
 power_menu = None
 try: power_menu = Menu(); log('power menu ready')
 except Exception as e: log('no power menu: %s' % e)
@@ -4424,10 +4458,7 @@ def timing_report():
         pass
 t_timing = time.time()
 
-mm = None
-prev = {h: 0 for h in HANDS}
-pressed = {h: 0.0 for h in HANDS}
-last = 0.0
+mm = None; press = Press(); count = None; fresh = 0.0
 while True:
     if power_menu:
         try: now = time.time(); power_menu.step(now, pointing(now))
@@ -4437,26 +4468,16 @@ while True:
             except OSError: pass
     if mm is None and HANDS:
         try:
-            fd = os.open(SHM, os.O_RDONLY); mm = mmap.mmap(fd, 4096, prot=mmap.PROT_READ); os.close(fd)
+            oss = os.path.exists(OSS); fresh = time.time()
+            with open(OSS if oss else SHM, 'rb') as f: mm = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
         except Exception:
             if not power_menu: time.sleep(1); continue
-    b = read_buttons(mm) if mm else None
+    b = read_buttons(mm, oss) if mm else None
     if b:
-        for h in HANDS:
-            down = int(b[h]) & SYS_BIT
-            now = time.time()
-            if down and not prev[h]: pressed[h] = now
-            # short press (released within 1 s) toggles; holding 1.2 s stays "recenter" (done by the head tracker)
-            if not down and prev[h] and now - pressed[h] < 1.0 and now - last > 0.4:
-                last = now
-                try:
-                    if visible():
-                        show(None); log('%s button: close dashboard -> visible %d' % (h, visible()))
-                    else:
-                        show(b''); log('%s button: open dashboard -> visible %d' % (h, visible()))
-                except Exception as e:
-                    log('dashboard call failed: %s' % e)
-            prev[h] = down
+        now = time.time(); hand = press.step(now, b[1], visible())
+        if hand: toggle('%s button, no answer from SteamVR' % hand)
+        if b[0] != count: count = b[0]; fresh = now
+    if mm and time.time() - fresh > 2: mm = None                  # nothing new: the tracker may have made a new file
     # desk-291: open/close requests from q2vrbench (file "/tmp/q2dashreq": "<seq> open|close")
     try:
         rq = open('/tmp/q2dashreq').read().split()
@@ -6995,6 +7016,7 @@ elif [ "${1:-}" = "--gpu" ]; then
   dmesg | grep -a -E 'q2-(init|vr|vrpanel|steam|gpu|desk):|q2-turnip|kgsl|msm_drm' | tail -n 400 > /run/q2logs/kmsg-gpu.txt
   date > /run/q2logs/made-at.txt
 else
+dd if=/dev/zero of=/run/q2logs/0-SEND-THIS.zip bs=1M count=9 2>/dev/null   # desk-433: keeps its room free, filled at the end
 rm -f /var/log/q2/grab-*.png.old
 # desk-179: if SteamVR is stopping (U stops it), let it finish writing its logs first (desk-178 got the previous run's)
 n=0; while [ $n -lt 30 ] && case "$(cat /tmp/q2vr/state 2>/dev/null)" in stopping) true;; *) false;; esac; do sleep 0.5; n=$((n+1)); done
@@ -7072,7 +7094,19 @@ for d in $(ls -t /tmp/dumps/*.dmp 2>/dev/null | head -n 3); do cp "$d" /run/q2lo
   echo "== gpu"; cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage /sys/class/kgsl/kgsl-3d0/gpuclk 2>/dev/null
   echo "== cef mode"; cat /var/lib/q2/cefmode 2>/dev/null; } > /run/q2logs/state-now.txt 2>&1
 date > /run/q2logs/made-at.txt
-printf 'This drive is writable.\r\nDelete files here (then use "Eject" in Windows before unplugging) and the Quest\r\ndeletes the originals when you unplug: q2 logs are removed, Steam logs are emptied.\r\nFiles you add are ignored.\r\n' > /run/q2logs/README.txt
+# desk-433: everything in one file small enough for a chat (Discord: 10 MB).  Without the crash dumps: those are pieces of
+# Steam's memory.
+python3 - /run/q2logs /run/q2send.zip <<'Q2ZIP_EOF' && cp /run/q2send.zip /run/q2logs/0-SEND-THIS.zip || rm -f /run/q2logs/0-SEND-THIS.zip
+import os, sys, zipfile, zlib
+src, out = sys.argv[1:]
+files = [os.path.join(d, n) for d, _, names in os.walk(src) for n in names if n != '0-SEND-THIS.zip' and not n.endswith('.dmp')]
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for p in sorted(files, key=os.path.getsize):                 # smallest first, so the big ones are what is left out
+        data = open(p, 'rb').read()
+        if z.fp.tell() + len(zlib.compress(data)) < 9000000: z.writestr(os.path.relpath(p, src), data)
+Q2ZIP_EOF
+rm -f /run/q2send.zip
+printf 'Asked for logs? Send the one file 0-SEND-THIS.zip. It can contain your Steam and Wi-Fi names: only to people you trust.\r\n\r\nThis drive is writable.\r\nDelete files here (then use "Eject" in Windows before unplugging) and the Quest\r\ndeletes the originals when you unplug: q2 logs are removed, Steam logs are emptied.\r\nFiles you add are ignored.\r\n' > /run/q2logs/README.txt
 fi
 L "log drive: $(ls /run/q2logs | tr '\n' ' ')"
 umount /run/q2logs
@@ -8638,7 +8672,8 @@ cat > "$NR/usr/bin/q2buttons" <<'Q2BUTTONS'
 #!/usr/bin/python3
 # q2buttons (desk-298, desk-430) - the Quest 2's own buttons and power LED.  Same text as in src/init/init.
 #   power button (qpnp_pon, KEY_POWER):
-#     tap            sleep (steam://shortpowerpress); where sleep is refused (q2-nosuspend.conf): Steam's power menu
+#     tap            sleep (steam://shortpowerpress); where sleep is refused (q2-nosuspend.conf): opens / closes the SteamVR
+#                    menu (desk-433: works without controllers); without VR, Steam's power menu
 #     held 2 s       power menu in the headset: Shut down / Restart / Cancel (drawn by q2vrdash); without VR, Steam's own
 #     held 8 s       forced power-off straight from the kernel: the LED turns red, and it is off once the button is let
 #                    go, or 0.7 s later.  It has to come before the PMIC's own hard reset (~10 s), which restarts the
@@ -8650,7 +8685,7 @@ cat > "$NR/usr/bin/q2buttons" <<'Q2BUTTONS'
 #   While q2sleep has the headset asleep (desk-432, docs/SLEEP.md) a press only wakes it; the 8 s forced power-off stays.
 #   LED (desk-430): Meta's own colours and levels (config_notificationsBattery*ARGB in Quest OS 2.10's framework-res):
 #     charging FF4600, 90 % and up while charging 00FF00, 10 % and below FF0000, otherwise off.  /var/lib/q2/noled = hands off.
-# Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close", from here), ui (words "menu" "gaze", fresh within
+# Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close|dash", from here), ui (words "menu" "gaze", fresh within
 # 3 s, from q2vrdash), power ("poweroff" | "reboot", the choice made in the menu).
 # Log: /var/log/q2/buttons.txt.  Off: /var/lib/q2/nobuttons
 import ctypes, mmap, os, queue, struct, select, subprocess, threading, time, pwd
@@ -8783,9 +8818,10 @@ def menu(verb):
     global seq
     seq += 1
     if wr(REQ + '/.menu', '%d %s\n' % (seq, verb)): os.replace(REQ + '/.menu', REQ + '/menu')
-def ui():
-    try: return rd(REQ + '/ui').split() if time.time() - os.stat(REQ + '/ui').st_mtime < 3 else []
-    except OSError: return []
+def vr_up():   # q2vrdash is running
+    try: return time.time() - os.stat(REQ + '/ui').st_mtime < 3
+    except OSError: return False
+def ui(): return rd(REQ + '/ui').split() if vr_up() else []
 def power_menu():
     menu('open'); time.sleep(1.0)
     if 'menu' not in ui(): log('no power menu from q2vrdash (VR not running?) - Steam\'s'); steam_url('steam://longpowerpress')
@@ -8835,7 +8871,9 @@ def act(a):
     elif a == 'menu': log('power button held %.0f s: power menu' % MENU_S); bg(power_menu)
     elif a == 'tap':
         if 'menu' in ui(): menu('close'); return
-        log('power button tap'); bg(steam_url, 'steam://longpowerpress' if os.path.exists(NOSLEEP) else 'steam://shortpowerpress')
+        awake = os.path.exists(NOSLEEP); log('power button tap')
+        if awake and vr_up(): menu('dash')
+        else: bg(steam_url, 'steam://longpowerpress' if awake else 'steam://shortpowerpress')
     elif a == 'click':
         if 'menu' in ui(): menu('click')
         else: bg(tap_trigger)
@@ -8937,22 +8975,24 @@ WantedBy=multi-user.target
 Q2BUTTONS_UNIT
 ln -sf ../q2-buttons.service "$NR/etc/systemd/system/multi-user.target.wants/q2-buttons.service"
 # desk-430: every deliberate power-off (Steam's menu, systemctl, the power menu) leaves the mark charge_only looks for, and
-# a kernel oops during the shutdown no longer turns it into a restart (panic_on_oops, set by q2testguard)
+# a kernel oops during the shutdown no longer turns it into a restart (panic_on_oops, set by q2testguard).
+# desk-433: written as the shutdown begins, not when its turn to stop came: a crash or hang before that lost it.
 cat > "$NR/etc/systemd/system/q2-offmark.service" <<'Q2OFFMARK_UNIT'
 [Unit]
 Description=Quest 2: a power-off stays off
-After=local-fs.target
+DefaultDependencies=no
+Before=umount.target
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/true
-ExecStop=/bin/sh -c 'if systemctl list-jobs | grep -q "poweroff.target.*start"; then touch /var/lib/q2/off-marker; echo 0 > /proc/sys/kernel/panic_on_oops; fi'
+ExecStart=/bin/sh -c 'touch /var/lib/q2/off-marker; echo 0 > /proc/sys/kernel/panic_on_oops; sync'
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=poweroff.target
 Q2OFFMARK_UNIT
-ln -sf ../q2-offmark.service "$NR/etc/systemd/system/multi-user.target.wants/q2-offmark.service"
+rm -f "$NR/etc/systemd/system/multi-user.target.wants/q2-offmark.service"   # desk-430's: would write the mark at every boot
+mkdir -p "$NR/etc/systemd/system/poweroff.target.wants"
+ln -sf ../q2-offmark.service "$NR/etc/systemd/system/poweroff.target.wants/q2-offmark.service"
 cat > "$NR/etc/systemd/system/q2-vrbench.service" <<'Q2VRBENCH_UNIT'
 [Unit]
 Description=Quest 2: one-time Steam-in-VR set-up comparison

@@ -376,10 +376,10 @@ def patch_power_init(s):
                  'mount --move /dev /mnt/newroot/dev', 'mount --move /run /mnt/newroot/run'):
         assert p_gpt < s.index(move), f'GPT repair must run before {move}'
 
-    # 4. q2vrdash draws the power menu; the Q1-style driver handles the controllers' dashboard buttons itself
+    # 4. q2vrdash draws the power menu and opens SteamVR's menu when the driver's system button does not
     off = 'if [ -f /usr/bin/q2vrdash ] && [ -e /var/lib/q2/enable_legacy_q2vrdash ]; then'
     assert s.count(off) == 1
-    s = s.replace(off, 'if [ -f /usr/bin/q2vrdash ]; then\n  [ -e /var/lib/q2/enable_legacy_q2vrdash ] || export Q2VR_DASH_HANDS=none', 1)
+    s = s.replace(off, 'if [ -f /usr/bin/q2vrdash ]; then', 1)
 
     # Original package_boot_a safety invariants (must still hold!)
     assert all(x in s for x in ['nobench', 'island_nopc', 'q2island-wait', 'q2track_ossdk', 'q2_touch_profile.json'])

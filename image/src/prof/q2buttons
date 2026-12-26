@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 # q2buttons (desk-298, desk-430) - the Quest 2's own buttons and power LED.  Same text as in src/init/init.
 #   power button (qpnp_pon, KEY_POWER):
-#     tap            sleep (steam://shortpowerpress); where sleep is refused (q2-nosuspend.conf): Steam's power menu
+#     tap            sleep (steam://shortpowerpress); where sleep is refused (q2-nosuspend.conf): opens / closes the SteamVR
+#                    menu (desk-433: works without controllers); without VR, Steam's power menu
 #     held 2 s       power menu in the headset: Shut down / Restart / Cancel (drawn by q2vrdash); without VR, Steam's own
 #     held 8 s       forced power-off straight from the kernel: the LED turns red, and it is off once the button is let
 #                    go, or 0.7 s later.  It has to come before the PMIC's own hard reset (~10 s), which restarts the
@@ -13,7 +14,7 @@
 #   While q2sleep has the headset asleep (desk-432, docs/SLEEP.md) a press only wakes it; the 8 s forced power-off stays.
 #   LED (desk-430): Meta's own colours and levels (config_notificationsBattery*ARGB in Quest OS 2.10's framework-res):
 #     charging FF4600, 90 % and up while charging 00FF00, 10 % and below FF0000, otherwise off.  /var/lib/q2/noled = hands off.
-# Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close", from here), ui (words "menu" "gaze", fresh within
+# Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close|dash", from here), ui (words "menu" "gaze", fresh within
 # 3 s, from q2vrdash), power ("poweroff" | "reboot", the choice made in the menu).
 # Log: /var/log/q2/buttons.txt.  Off: /var/lib/q2/nobuttons
 import ctypes, mmap, os, queue, struct, select, subprocess, threading, time, pwd
@@ -146,9 +147,10 @@ def menu(verb):
     global seq
     seq += 1
     if wr(REQ + '/.menu', '%d %s\n' % (seq, verb)): os.replace(REQ + '/.menu', REQ + '/menu')
-def ui():
-    try: return rd(REQ + '/ui').split() if time.time() - os.stat(REQ + '/ui').st_mtime < 3 else []
-    except OSError: return []
+def vr_up():   # q2vrdash is running
+    try: return time.time() - os.stat(REQ + '/ui').st_mtime < 3
+    except OSError: return False
+def ui(): return rd(REQ + '/ui').split() if vr_up() else []
 def power_menu():
     menu('open'); time.sleep(1.0)
     if 'menu' not in ui(): log('no power menu from q2vrdash (VR not running?) - Steam\'s'); steam_url('steam://longpowerpress')
@@ -198,7 +200,9 @@ def act(a):
     elif a == 'menu': log('power button held %.0f s: power menu' % MENU_S); bg(power_menu)
     elif a == 'tap':
         if 'menu' in ui(): menu('close'); return
-        log('power button tap'); bg(steam_url, 'steam://longpowerpress' if os.path.exists(NOSLEEP) else 'steam://shortpowerpress')
+        awake = os.path.exists(NOSLEEP); log('power button tap')
+        if awake and vr_up(): menu('dash')
+        else: bg(steam_url, 'steam://longpowerpress' if awake else 'steam://shortpowerpress')
     elif a == 'click':
         if 'menu' in ui(): menu('click')
         else: bg(tap_trigger)

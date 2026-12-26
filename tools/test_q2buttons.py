@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Checks q2buttons' button timing and LED colours and q2vrdash's power menu geometry on a PC, and that src/init/init
-carries the same q2buttons text."""
-import math, sys, types
+"""Checks q2buttons' button timing and LED colours, q2vrdash's power menu geometry and menu button and q2usbpc's log zip on a PC,
+and that src/init/init carries the same q2buttons text."""
+import math, os, struct, subprocess, sys, tempfile, types, zipfile
 from pathlib import Path
 R = Path(__file__).resolve().parent.parent / 'image/src'
 sys.modules.setdefault('pwd', types.ModuleType('pwd'))   # Windows has none; only main() uses it
@@ -64,5 +64,39 @@ for yaw in (0, 1, 2.5, -3):
                 assert m['tile_at'](m['gaze_px'](m['matrix'](x, m['cross'](z, x), z, eye), pose)) == i
             assert m['gaze_px'](m['matrix']([-a for a in c[0]], c[1], [-a for a in c[2]], m['column'](h, 3)), pose) is None, 'looking away'
 assert abs(m['column'](m['menu_pose'](head(0, 0, .4, (0, 0, 0))), 0)[1]) < 1e-9, 'level although the head is tilted'
+
+# SteamVR menu: our own call only when SteamVR has not answered the button itself
+d = {}; code = dash.split("SHM = ", 1)[1].split("IDX_VISIBLE", 1)[0]
+exec('import os, struct\nSHM = ' + code + dash.split('def read_buttons', 1)[1].join(['def read_buttons', '']).split('\napi = None\n', 1)[0], d)
+def menu(presses, native=None, start=False):
+    """presses: (down, up) times; native: SteamVR toggles this long after a release.  -> (dashboard shown at the end, our calls)"""
+    k = d['Press'](); shown = start; ours = 0; t = 0.0; todo = sorted(u + native for _, u in presses) if native is not None else []
+    while t < 6:
+        while todo and todo[0] <= t: shown = not shown; todo.pop(0)
+        if k.step(t, {'left': False, 'right': any(a <= t < b for a, b in presses)}, shown): shown = not shown; ours += 1
+        t += .02
+    return shown, ours
+for start in (False, True):
+    assert menu([(1, 1.2)], None, start) == (not start, 1), 'SteamVR does nothing: we do'
+    for delay in (0, .05, .5): assert menu([(1, 1.2)], delay, start) == (not start, 0), 'SteamVR did it: hands off'
+    assert menu([(1, 1.2), (3, 3.2)], None, start) == (start, 2) and menu([(1, 1.2), (3, 3.2)], .1, start) == (start, 0)
+    assert menu([(1, 1.2), (1.5, 1.7)], .1, start) == (start, 0), 'two quick presses'
+    assert menu([(1, 2.5)], None, start) == (start, 0), 'held = recenter'
+ctl = bytearray(4096); struct.pack_into('<d', ctl, 136 + 96, 8.0)
+assert d['read_buttons'](ctl, False) == (0, {'right': True, 'left': False})
+oss = bytearray(544); struct.pack_into('<I', oss, 8, 4); struct.pack_into('<2I', oss, 0xa8, 1, 1 << 2)      # left: connected, buttons
+assert d['read_buttons'](oss, True) == (4, {'right': False, 'left': True})
+struct.pack_into('<2I', oss, 0x148, 1, 1 << 1); struct.pack_into('<I', oss, 0xac, 1 << 1)
+assert d['read_buttons'](oss, True) == (4, {'right': True, 'left': False})
+oss[8] = 5; assert d['read_buttons'](oss, True) is None, 'being written'
+
+# logs: one zip that fits in a chat message, without crash dumps
+prog = init.split("<<'Q2ZIP_EOF'", 1)[1].split('\n', 1)[1].split('\nQ2ZIP_EOF\n', 1)[0]
+with tempfile.TemporaryDirectory() as tmp:
+    logs = os.path.join(tmp, 'logs'); os.makedirs(os.path.join(logs, 'dumps'))
+    for name, data in (('small.txt', b'x' * 9), ('a.bin', os.urandom(6000000)), ('b.bin', os.urandom(6000001)), ('dumps/x.dmp', b'secret'), ('0-SEND-THIS.zip', bytes(99))):
+        with open(os.path.join(logs, name), 'wb') as f: f.write(data)
+    subprocess.run([sys.executable, '-c', prog, logs, os.path.join(tmp, 'o.zip')], check=True)
+    assert sorted(zipfile.ZipFile(os.path.join(tmp, 'o.zip')).namelist()) == ['a.bin', 'small.txt'] and os.path.getsize(os.path.join(tmp, 'o.zip')) < 10000000
 assert m['tile_at']((600, 60)) == -1 and m['tile_at']((410, 200)) == -1 and m['tile_at']((900, 400)) == 2
 print('ok')

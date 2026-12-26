@@ -4,7 +4,7 @@
 
 1. **Hold both volume buttons for 2 seconds.** With a keyboard plugged in, **Ctrl+Alt+U** works too. From a terminal, run `q2usbpc`; that also works without root.
 2. The headset collects its logs and switches its USB-C port to device mode. **Unplug the hub or keyboard and connect the PC cable.**
-3. The PC sees a small USB drive called **`Q2LOGS`**. Copy everything from it.
+3. The PC sees a small USB drive called **`Q2LOGS`**. If someone asked you for logs, send them the one file **`0-SEND-THIS.zip`**. It has everything except crash dumps and files that don't fit into 9 MB. It can contain your Steam account and Wi-Fi names, so don't post it in public.
 4. Unplug the PC cable, or wait 3 minutes. The port goes back to host mode by itself.
 
 In device mode, the PC also sees a **serial port** with a root shell. Use PuTTY or any terminal program at 115200 baud.

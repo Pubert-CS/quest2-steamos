@@ -1,7 +1,7 @@
 # Sleep and standby on Quest 2 (hollywood)
 
-**Status: experimental.** Default boot behavior is unchanged and safe: sleep is refused, the power button opens Steam's
-power menu (held for 2 s: the port's own power menu; for 8 s: forced power-off), and tracking keeps its block sleep inhibitor.
+**Status: experimental.** Default boot behavior is unchanged and safe: sleep is refused, a tap on the power button opens
+the SteamVR menu (held for 2 s: the port's power menu; for 8 s: forced power-off), and tracking keeps its block sleep inhibitor.
 
 Three independent layers refuse sleep by default:
 

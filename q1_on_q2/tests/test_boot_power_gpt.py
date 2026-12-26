@@ -808,6 +808,39 @@ class TestChargerParkBehavior(unittest.TestCase):
         self.assertNotIn('KEY_READER_LEFT', st['log'])
         self.assertEqual(st['brightness'], '200')
 
+    def test_after_a_power_off_only_the_power_button_boots(self):
+        init = (REPO_ROOT / 'image/src/init/init').read_text(encoding='utf-8')
+        body = init[init.index("pon() { f="):init.index('# desk-196: install the read-only camera')]
+        KPD, USB, RESET, PON1 = 'KPD (Power Key Press)', 'USB (USB Charger Insertion)', 'Hard Reset', 'PON1 (Secondary PMIC)'
+        cases = [('', KPD, True, '', False), ('', USB, True, '', True), ('charger', KPD, True, '', True), ('', PON1, True, '', True),
+                 ('', RESET, True, '', True),                   # the shutdown crashed, or the button was held to the hard reset
+                 ('', None, True, '', False),                   # no reason to read: boot
+                 ('charger', USB, True, '1', False),            # the charger park has already waited for the button
+                 ('', RESET, False, '', False), ('', USB, False, '', False)]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); script = ['getarg() { echo "$MODE"; }; log() { :; }; sync() { :; }; charge_only() { echo "CHARGE:$1"; }']
+            for n, (mode, reason, marker, done, _) in enumerate(cases):
+                r = td / str(n); (r / 'nr/var/lib/q2').mkdir(parents=True)
+                for pmic, why in (('pm8150b@2', KPD if reason != KPD else RESET), ('pm8150@0', reason), ('pm8150l@4', PON1)):
+                    d = r / 'devices' / pmic; d.mkdir(parents=True)
+                    if why: (d / 'power_on_reason').write_text(f'Triggered from {why}\n', newline='\n')
+                if marker: (r / 'nr/var/lib/q2/off-marker').touch()
+                script.append(f'MODE={mode}; _Q2P_DONE={done}; NR="{msys_path(r / "nr")}"; echo "== {n}"\n'
+                              + body.replace('/sys/devices', f'"{msys_path(r / "devices")}"'))
+            ws = td / 'boot.sh'; ws.write_text('\n'.join(script), encoding='utf-8', newline='\n')
+            out = run_bash_script(ws, env=os.environ.copy(), timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            got = [('CHARGE:' in part) for part in out.stdout.split('== ')[1:]]
+            self.assertEqual(got, [c[4] for c in cases], out.stdout)
+            for n in range(len(cases)): self.assertFalse((td / str(n) / 'nr/var/lib/q2/off-marker').exists())
+
+    def test_every_power_off_leaves_the_mark_at_its_start(self):
+        init = (REPO_ROOT / 'image/src/init/init').read_text(encoding='utf-8')
+        unit = init.split("<<'Q2OFFMARK_UNIT'\n", 1)[1].split('\nQ2OFFMARK_UNIT\n', 1)[0]
+        self.assertIn('WantedBy=poweroff.target', unit); self.assertIn('DefaultDependencies=no', unit)
+        links = [l for l in init.splitlines() if 'wants/q2-offmark.service' in l]   # started at boot it would stop every restart
+        self.assertEqual([l.split()[0] for l in links], ['rm', 'ln']); self.assertIn('poweroff.target.wants', links[1])
+
     def test_late_udc_is_retried_until_acm_enumerates(self):
         r, st = self.run_park('androidboot.mode=charger', mode='exit_after', late_udc_on_call=2)
         all_out = r.stdout + '\n' + st['log']
