@@ -97,7 +97,7 @@ Every game goes through `q2launchwrap`. It removes the port's layer settings fro
 
 ## Buttons, sound, power
 
-- `q2buttons`: the volume keys change PipeWire's volume, holding both for 2 seconds starts the log export, and the power key behaves like Valve's `deckard-powerbuttond` (short press and long press to Steam). systemd-logind no longer acts on the power key, and suspend is refused.
+- `q2buttons`: the volume keys change PipeWire's volume, holding both for 2 seconds starts the log export, and the power key behaves like Valve's `deckard-powerbuttond` (short press and long press to Steam). systemd-logind no longer acts on the power key, and suspend is refused by default. Opt-in `sleepstandby` (safe awake standby) or `allowsuspend` (experimental, unverified `mem` suspend) runs `q2sleep`, which temporarily ignores buttons via a PID-liveness marker ([SLEEP.md](SLEEP.md)).
 - Sound: the speakers run through the Kona sound modules (`q2audio.tar.gz`), with the audio DSP's firmware read from the headset's own partitions.
 
 ## Android apps (Lepton)

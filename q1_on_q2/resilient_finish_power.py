@@ -29,6 +29,8 @@ def main():
         if a == '--max-min' and i + 2 <= len(sys.argv[1:]):
             max_min = float(sys.argv[1:][i + 1])
 
+    # Build/validate the current reviewed image; never use the retired pre-fix hardcoded payloads.
+    d.prepare_image()
     log_dir = BASE / 'logs' / f'power_resilient_{datetime.now().strftime("%Y%m%d_%H%M%S")}'
     log_dir.mkdir(parents=True, exist_ok=True)
     tee = d.Tee(log_dir / 'transcript.log')

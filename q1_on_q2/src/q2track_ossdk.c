@@ -43,6 +43,11 @@
  *
  * Env knobs: Q2OSSDK_SHM (shm path), Q2OSSDK_AHEAD_US (prediction target = now + this us, default 0;
  * also live file /var/lib/q2/ossdk_ahead_us), Q2_HAND_LEFT (default 1), Q2_HAND_RIGHT (default 2).
+ * Q2OSSDK_FASTLOOP (default 1): publish pose + haptics before slow housekeeping (InputHub enum, battery,
+ * IPD, slot mapping), reuse the loop's head/controller poses for slot fallback, and pace to absolute
+ * deadlines using end-of-iteration time on overrun (no unpaced catch-up bursts).  0 restores the legacy
+ * order and pacing for A/B; live override in /dev/shm/q2ossdk_fastloop or /var/lib/q2/ossdk_fastloop
+ * (checked once per second).  Also logs a separate 10 s "q2track: timing:" line (existing status log unchanged).
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -88,6 +93,7 @@ struct structors {
 	void (**init_array)(void);
 	void (**fini_array)(void);
 };
+#if defined(__aarch64__)
 extern void __libc_init(void *raw_args, void (*onexit)(void), int (*slingshot)(int, char **, char **),
 			const struct structors *structors) __attribute__((noreturn));
 int main(int argc, char **argv);
@@ -95,6 +101,7 @@ static int main3(int argc, char **argv, char **envp) { (void)envp; return main(a
 static const struct structors no_structors;
 __attribute__((used)) static void start_c(void *raw_args) { __libc_init(raw_args, NULL, main3, &no_structors); }
 __asm__(".text\n.global _start\n.type _start, %function\n_start:\n\tmov x29, #0\n\tmov x30, #0\n\tmov x0, sp\n\tb start_c\n");
+#endif
 
 /* ---- logging / tiny parsers (no stdio streams) ---- */
 static void emit_n(int fd, const char *s, size_t n) { write(fd, s, n); }
@@ -584,7 +591,8 @@ static void quat_right(const float q[4], float r[3])
 /* Map InputHub devices to slot 0 (left) and slot 1 (right).  Uses handedness 1/2 (overridable via
  * Q2_HAND_LEFT/Q2_HAND_RIGHT); if handedness values don't fill both slots, falls back to lateral
  * position relative to the head's right vector (smallest lateral = left). */
-static void assign_slots(uint64_t slot_id[2], int *used_fallback)
+static void assign_slots_known(uint64_t slot_id[2], int *used_fallback,
+			       const struct q2ossdk_pose *hp_known, const struct q2ossdk_controller cs_known[2])
 {
 	uint64_t used[MAXDEV];
 	memset(used, 0, sizeof(used));
@@ -600,7 +608,8 @@ static void assign_slots(uint64_t slot_id[2], int *used_fallback)
 	if ((!slot_id[0] || !slot_id[1]) && ndevs > 0) {
 		*used_fallback = 1;
 		struct q2ossdk_pose hp;
-		get_head(now_ns(), &hp);
+		if (hp_known) hp = *hp_known;
+		else get_head(now_ns(), &hp);
 		float hr[3] = {1.0f, 0.0f, 0.0f};
 		if (hp.valid) quat_right(hp.orientation, hr);
 		double lat[MAXDEV];
@@ -608,7 +617,16 @@ static void assign_slots(uint64_t slot_id[2], int *used_fallback)
 			lat[i] = 0;
 			if (used[i]) continue;
 			struct q2ossdk_pose cp;
-			get_ctrl_pose(devs[i].id, now_ns(), &cp);
+			int have_cp = 0;
+			if (cs_known) {
+				for (int s = 0; s < 2; s++)
+					if (cs_known[s].id == devs[i].id && cs_known[s].pose.valid) {
+						cp = cs_known[s].pose;
+						have_cp = 1;
+						break;
+					}
+			}
+			if (!have_cp) get_ctrl_pose(devs[i].id, now_ns(), &cp);
 			double dx = (double)(cp.position[0] - hp.position[0]);
 			double dz = (double)(cp.position[2] - hp.position[2]);
 			double rn = __builtin_sqrt((double)(hr[0] * hr[0] + hr[2] * hr[2]));
@@ -628,6 +646,11 @@ static void assign_slots(uint64_t slot_id[2], int *used_fallback)
 			used[best] = 1;
 		}
 	}
+}
+
+static void assign_slots(uint64_t slot_id[2], int *used_fallback)
+{
+	assign_slots_known(slot_id, used_fallback, NULL, NULL);
 }
 
 static void fill_slot(int slot, uint64_t id, int64_t t, struct q2ossdk_controller *c)
@@ -692,6 +715,21 @@ static void stop_haptics_all(struct q2ossdk_shm *m)
 		if (m->controller[i].id)
 			((haptic_simple_fn)vt[0])(g_haptics, m->controller[i].id, 0.0f);
 	}
+}
+
+static void publish_pose(struct q2ossdk_shm *m, const struct q2ossdk_pose *hp,
+			 const struct q2ossdk_controller cs[2], float ipd)
+{
+	m->seq++;
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	m->head = *hp;
+	m->controller[0] = cs[0];
+	m->controller[1] = cs[1];
+	m->ipd = ipd;
+	m->update_ns = now_ns();
+	m->updates++;
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	m->seq++;
 }
 
 static int ahead_ns_read(void)
@@ -760,57 +798,116 @@ static int do_serve(double hz)
 	hand_left_enum = hand_left_env;
 	hand_right_enum = hand_right_env;
 	int ahead_ns = ahead_ns_read();
+	int fastloop_def = env_i("Q2OSSDK_FASTLOOP", 1);
+	int fastloop = read_first_int("/dev/shm/q2ossdk_fastloop", "/var/lib/q2/ossdk_fastloop", fastloop_def);
+	const int64_t period_ns = (int64_t)(1000000000.0 / hz);
+	int64_t last_tlog = next, prev_pub_ns = 0;
+	uint64_t tn = 0, iv_gt4 = 0, age_n = 0;
+	double crit_sum = 0, crit_max = 0, iv_max = 0, age_sum = 0, age_max = 0, lead_sum = 0, lead_max = 0;
 
 	while (!stop_flag) {
 		int64_t t = now_ns();
-		if (t - last_ahead > 1000000000LL) { last_ahead = t; ahead_ns = ahead_ns_read(); }
+		if (t - last_ahead > 1000000000LL) {
+			last_ahead = t;
+			ahead_ns = ahead_ns_read();
+			fastloop = read_first_int("/dev/shm/q2ossdk_fastloop", "/var/lib/q2/ossdk_fastloop", fastloop_def);
+		}
 		int64_t targ = t + ahead_ns;
 		struct q2ossdk_pose hp;
-		get_head(targ, &hp);
-
-		if (t - last_ipd > 1000000000LL) {
-			last_ipd = t;
-			ipd = get_ipd_raw(NULL, NULL);
-		}
-		if (t - last_dev > 100000000LL) {
-			int force = (t - last_force >= 2000000000LL);
-			if (force) last_force = t;
-			last_dev = t;
-			refresh_devices(force);
-		}
-		if (g_hub && t - last_batt > 5000000000LL) {
-			last_batt = t;
-			refresh_batteries();
-		}
-		if (t - last_asg > 200000000LL || (ndevs > 0 && !slot_ids[0] && !slot_ids[1])) {
-			last_asg = t;
-			uint64_t old0 = slot_ids[0], old1 = slot_ids[1];
-			assign_slots(slot_ids, &fallback_map);
-			if (old0 != slot_ids[0] || old1 != slot_ids[1])
-				log2("q2track: hand map: L=%016llx R=%016llx (fallback=%d, hand enums L=%d R=%d, ndevs=%d)\n",
-				     (unsigned long long)slot_ids[0], (unsigned long long)slot_ids[1], fallback_map,
-				     hand_left_enum, hand_right_enum, ndevs);
-		}
-
 		struct q2ossdk_controller cs[2];
 		memset(cs, 0, sizeof(cs));
 		cs[0].battery = cs[1].battery = -1.0f;
-		for (int s = 0; s < 2; s++)
-			if (slot_ids[s])
-				fill_slot(s, slot_ids[s], targ, &cs[s]);
+		int64_t tpub;
 
-		m->seq++;
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		m->head = hp;
-		m->controller[0] = cs[0];
-		m->controller[1] = cs[1];
-		m->ipd = ipd;
-		m->update_ns = now_ns();
-		m->updates++;
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		m->seq++;
+		if (!fastloop) {
+			get_head(targ, &hp);
+			if (t - last_ipd > 1000000000LL) {
+				last_ipd = t;
+				ipd = get_ipd_raw(NULL, NULL);
+			}
+			if (t - last_dev > 100000000LL) {
+				int force = (t - last_force >= 2000000000LL);
+				if (force) last_force = t;
+				last_dev = t;
+				refresh_devices(force);
+			}
+			if (g_hub && t - last_batt > 5000000000LL) {
+				last_batt = t;
+				refresh_batteries();
+			}
+			if (t - last_asg > 200000000LL || (ndevs > 0 && !slot_ids[0] && !slot_ids[1])) {
+				last_asg = t;
+				uint64_t old0 = slot_ids[0], old1 = slot_ids[1];
+				assign_slots(slot_ids, &fallback_map);
+				if (old0 != slot_ids[0] || old1 != slot_ids[1])
+					log2("q2track: hand map: L=%016llx R=%016llx (fallback=%d, hand enums L=%d R=%d, ndevs=%d)\n",
+					     (unsigned long long)slot_ids[0], (unsigned long long)slot_ids[1], fallback_map,
+					     hand_left_enum, hand_right_enum, ndevs);
+			}
+			for (int s = 0; s < 2; s++)
+				if (slot_ids[s])
+					fill_slot(s, slot_ids[s], targ, &cs[s]);
 
-		send_haptics(m, now_ns());
+			publish_pose(m, &hp, cs, ipd);
+			tpub = now_ns();
+			send_haptics(m, now_ns());
+		} else {
+			/* Fast loop: fetch poses and publish them immediately; haptics next; housekeeping after. */
+			get_head(targ, &hp);
+			for (int s = 0; s < 2; s++)
+				if (slot_ids[s])
+					fill_slot(s, slot_ids[s], targ, &cs[s]);
+
+			publish_pose(m, &hp, cs, ipd);
+			tpub = now_ns();
+			send_haptics(m, tpub);
+			if (t - last_ipd > 1000000000LL) {
+				last_ipd = t;
+				ipd = get_ipd_raw(NULL, NULL);
+			}
+			if (t - last_dev > 100000000LL) {
+				int force = (t - last_force >= 2000000000LL);
+				if (force) last_force = t;
+				last_dev = t;
+				refresh_devices(force);
+			}
+			if (g_hub && t - last_batt > 5000000000LL) {
+				last_batt = t;
+				refresh_batteries();
+			}
+			if (t - last_asg > 200000000LL || (ndevs > 0 && !slot_ids[0] && !slot_ids[1])) {
+				last_asg = t;
+				uint64_t old0 = slot_ids[0], old1 = slot_ids[1];
+				assign_slots_known(slot_ids, &fallback_map, &hp, cs);
+				if (old0 != slot_ids[0] || old1 != slot_ids[1])
+					log2("q2track: hand map: L=%016llx R=%016llx (fallback=%d, hand enums L=%d R=%d, ndevs=%d)\n",
+					     (unsigned long long)slot_ids[0], (unsigned long long)slot_ids[1], fallback_map,
+					     hand_left_enum, hand_right_enum, ndevs);
+			}
+		}
+
+		/* Separate timing telemetry so A/B (fastloop 0 vs 1) can be compared on the same boot. */
+		{
+			double crit_ms = (double)(tpub - t) * 1e-6;
+			crit_sum += crit_ms;
+			if (crit_ms > crit_max) crit_max = crit_ms;
+			if (prev_pub_ns) {
+				double iv_ms = (double)(tpub - prev_pub_ns) * 1e-6;
+				if (iv_ms > iv_max) iv_max = iv_ms;
+				if (iv_ms > 4.0) iv_gt4++;
+			}
+			prev_pub_ns = tpub;
+			tn++;
+			if (hp.sample_ns > 0) {
+				double age_ms = (double)(t - hp.sample_ns) * 1e-6;
+				double lead_ms = (double)(hp.predicted_ns - hp.sample_ns) * 1e-6;
+				age_sum += age_ms;
+				if (age_ms > age_max) age_max = age_ms;
+				lead_sum += lead_ms;
+				if (lead_ms > lead_max) lead_max = lead_ms;
+				age_n++;
+			}
+		}
 		n++;
 		hvalid += hp.valid;
 		if (t - last_log > 10000000000LL) {
@@ -826,9 +923,29 @@ static int do_serve(double hz)
 			last_log = t;
 			n = hvalid = 0;
 		}
-		next += (int64_t)(1000000000.0 / hz);
-		if (next < t) next = t;
-		sleep_until(next);
+		if (t - last_tlog > 10000000000LL) {
+			log2("q2track: timing: fastloop=%d ahead_us=%d crit avg %.2f max %.2f ms | pub iv max %.2f ms (>4 ms %llu/%llu) | "
+			     "head sample age avg %.2f max %.2f ms | predicted-sample lead avg %.2f max %.2f ms (n %llu)\n",
+			     fastloop, ahead_ns / 1000, tn ? crit_sum / (double)tn : 0.0, crit_max,
+			     iv_max, (unsigned long long)iv_gt4, (unsigned long long)(tn ? tn - 1 : 0),
+			     age_n ? age_sum / (double)age_n : 0.0, age_max,
+			     age_n ? lead_sum / (double)age_n : 0.0, lead_max, (unsigned long long)age_n);
+			last_tlog = t;
+			tn = iv_gt4 = age_n = 0;
+			crit_sum = crit_max = iv_max = age_sum = age_max = lead_sum = lead_max = 0.0;
+		}
+		if (!fastloop) {
+			next += (int64_t)(1000000000.0 / hz);
+			if (next < t) next = t;
+			sleep_until(next);
+		} else {
+			/* Compare against end-of-iteration time, not loop-start t; re-phase on overrun so a
+			 * stall never triggers unpaced back-to-back catch-up publishes. */
+			next += period_ns;
+			int64_t now_end = now_ns();
+			if (next < now_end) next = now_end + period_ns;
+			sleep_until(next);
+		}
 	}
 	stop_haptics_all(m);
 	m->flags = 0;

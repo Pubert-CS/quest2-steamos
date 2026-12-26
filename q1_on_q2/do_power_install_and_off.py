@@ -6,7 +6,7 @@ Waits for the headset to be reachable over USB in EITHER:
   B) fastboot bootloader with exact serial 1WMHHA69DN3026 (or --serial override).
 
 Then does EVERYTHING automatically with strict timeouts and safety gates:
-  1. (If in serial) clean reboot to bootloader via reboot(2) RESTART2 "bootloader".
+  1. (If in serial) reboot to bootloader via clean `systemctl reboot --reboot-argument=bootloader` (fallback: reboot(2) syscall).
   2. Verifies unlocked=yes AND current-slot=a (never runs set_active, never touches misc).
   3. Flashes ONLY boot_a via verified flash_boot_a.py (manifest sha256 verified by it and here).
   4. Boots that exact image once via `fastboot boot` (RAM boot - no further flash/misc writes).
@@ -19,8 +19,9 @@ Then does EVERYTHING automatically with strict timeouts and safety gates:
        - new q2buttons rules + untouched volume/PC-mode combo, steamsentinel file present,
          adbd still masked (/dev/null), nosteamframeid absent, firmware guard strings intact,
          Touch JSONs present on rootfs and in driver resources/input, services active/enabled.
-  6. Powers the headset OFF cleanly and watches up to 60s after USB drop that it STAYS off.
-     If it reboots itself, forces kernel SysRq power-off (sync -> remount RO -> kernel power_off) and re-checks.
+  6. Powers the headset OFF cleanly and watches up to 45s after USB drop that it STAYS off.
+     If it reboots itself, retries direct kernel power-off (sync -> remount RO -> reboot(POWER_OFF) syscall)
+     at most 2 times inside a bounded 150s window (never hammers SysRq for 300s).
 
 Never touches: boot_b, misc, xbl, abl, tz, dtbo, vbmeta, persist, super, eFuses, factory reset, Q2LOGS (D:\\),
 adbd unmasking, controller/headset firmware. Never writes to D:\\. Never reboots headset after final power-off.
@@ -38,12 +39,41 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 import q2power
+import package_boot_a as pba
+import package_boot_a_power as pbap
 
 EXPECTED_SERIAL_DEFAULT = '1WMHHA69DN3026'
-IMAGE_PATH = BASE / 'out/boot_a_power_20261225_174236/boot_steamos.img'
-IMAGE_SHA = 'f232c45d0fe63cfc876d411c2bdfd9a02e4560147b4fe089ec59626fee9c46fb'
-
+IMAGE_PATH = BASE / 'out/boot_a_power_reviewed/boot_steamos.img'
+IMAGE_SHA = None
 FB_TIMEOUT = 10
+
+
+def prepare_image(explicit_path=None):
+    """Build a fresh reviewed power image, or validate an explicit current image, before any device command."""
+    global IMAGE_PATH, IMAGE_SHA
+    if explicit_path:
+        img = Path(explicit_path).resolve()
+    else:
+        out = BASE / 'out/boot_a_power_reviewed'
+        subprocess.run([sys.executable, '-X', 'utf8', '-B', str(BASE / 'package_boot_a_power.py'),
+                        '--out', str(out)], check=True)
+        img = (out / 'boot_steamos.img').resolve()
+    if not img.exists():
+        raise RuntimeError(f'Image not found: {img}')
+    mf_path = img.parent / 'BUILD_MANIFEST.json'
+    if not mf_path.exists():
+        raise RuntimeError(f'Missing image manifest: {mf_path}')
+    mf = json.loads(mf_path.read_text(encoding='utf-8'))
+    digest = hashlib.sha256(img.read_bytes()).hexdigest()
+    source_pin = json.loads(pba.PROD_MANIFEST.read_text(encoding='utf-8'))['source_init_sha256']
+    if mf.get('boot_img_sha256') != digest or mf.get('flash_target_partition_only') != 'boot_a':
+        raise RuntimeError('Image/manifest hash or boot_a-only target mismatch; refusing installer.')
+    if mf.get('gptfix_sha256') != pbap.GPTFIX_SHA:
+        raise RuntimeError('Image lacks the reviewed GPT helper; refusing stale/broken power images.')
+    if mf.get('source_init_sha256') != source_pin:
+        raise RuntimeError('Image was built from a different production init; rebuild it with the current packer.')
+    IMAGE_PATH, IMAGE_SHA = img, digest
+    return img, digest, mf
 
 
 class Tee:
@@ -99,6 +129,10 @@ def try_open_steamos_shell(port, timeout=8):
         rc, cmdline = sh.exec('cat /proc/cmdline', timeout=timeout)
         rc2, uid = sh.exec('id -u', timeout=timeout)
         if rc == 0 and uid.strip() == '0' and cmdline_is_q2_steamos(cmdline):
+            if q2power.shell_is_charge_park(sh):
+                # Early init has a root bash but no systemd; it is already in the desired off/parked state.
+                sh.close()
+                return None
             return sh
     except Exception:
         pass
@@ -142,13 +176,26 @@ def reboot_serial_to_bootloader(port, serial, tee):
         return False
     try:
         sh.exec(q2power.build_pre_shutdown_cmd(), timeout=15)
+        sh.power_sent = True
+        sh._write(b'systemctl reboot --reboot-argument=bootloader\r')
+        time.sleep(2.0)
+    finally:
+        sh.close(restore=False)
+    tee.log('Waiting for fastboot device (will fall back to raw syscall restart2 if clean reboot fails)...')
+    if wait_fastboot(serial, timeout=45):
+        return True
+    # Fallback: raw reboot(2) syscall RESTART2 "bootloader" via fixed syscall() wrapper
+    sh = try_open_steamos_shell(port)
+    if not sh:
+        return False
+    try:
+        sh.exec(q2power.build_pre_shutdown_cmd(), timeout=15)
         cmd = q2power.direct_reboot_cmd(q2power.LINUX_REBOOT_CMD_RESTART2, b'bootloader')
         sh.power_sent = True
         sh._write(cmd.encode('ascii') + b'\r')
         time.sleep(2.0)
     finally:
         sh.close(restore=False)
-    tee.log('Waiting for fastboot device...')
     return wait_fastboot(serial, timeout=60)
 
 
@@ -158,6 +205,9 @@ def flash_and_ram_boot(serial, tee):
     assert hashlib.sha256(raw).hexdigest() == IMAGE_SHA, 'image sha mismatch vs pinned verified sha'
     mf = json.loads((IMAGE_PATH.parent / 'BUILD_MANIFEST.json').read_text(encoding='utf-8'))
     assert mf['boot_img_sha256'] == IMAGE_SHA and mf['flash_target_partition_only'] == 'boot_a'
+    source_pin = json.loads(pba.PROD_MANIFEST.read_text(encoding='utf-8'))['source_init_sha256']
+    assert mf.get('gptfix_sha256') == pbap.GPTFIX_SHA, 'refusing image without reviewed GPT helper'
+    assert mf.get('source_init_sha256') == source_pin, 'refusing image built from stale production init'
 
     tee.log('=== Flashing boot_a ONLY (via verified flash_boot_a.py guard) ===')
     r = subprocess.run(
@@ -275,13 +325,14 @@ def run_verify(sh, port, tee):
                  'readlink /etc/systemd/system/adbd.service; '
                  '[ ! -e /var/lib/q2/nosteamframeid ] && echo NOSTEAMFRAMEID_ABSENT; '
                  'grep -c Q2ISLAND-BLOCKED-FW /usr/share/q2vr/island/libq2island.so; '
-                 'cat /etc/systemd/system.conf.d/q2-powerguard.conf; '
+                 'test ! -e /etc/systemd/system.conf.d/q2-powerguard.conf && echo WDCONF_ABSENT; '
                  'systemctl is-enabled adbd.service 2>&1 || true')
     tee.log('safety invariants output:\n' + saf)
     checks['safety_ok'] = (
         'NOSTEAMFRAMEID_ABSENT' in saf
         and '/dev/null' in saf
-        and 'RuntimeWatchdogSec=0' in saf
+        and 'WDCONF_ABSENT' in saf
+        and 'RuntimeWatchdogSec=0' not in saf
         and 'masked' in saf.lower()
     )
 
@@ -293,11 +344,11 @@ def run_verify(sh, port, tee):
 
 
 def try_force_poweroff_via_serial(tee, preferred_port, max_wait_serial=60):
-    """Connect to any Q2 SteamOS serial shell and send immediate kernel SysRq power-off."""
+    """Connect to any Quest ACM (VID_1D6B&PID_0104) root shell and send direct kernel power-off."""
     t0 = time.monotonic()
     while time.monotonic() - t0 < max_wait_serial:
         ports = find_acm_serial_ports()
-        if preferred_port in ports:
+        if preferred_port and preferred_port in ports:
             ports = [preferred_port] + [p for p in ports if p != preferred_port]
         for p in ports:
             sh = try_open_steamos_shell(p, timeout=6)
@@ -307,7 +358,7 @@ def try_force_poweroff_via_serial(tee, preferred_port, max_wait_serial=60):
                             'echo 0 > /proc/sys/kernel/panic 2>/dev/null || true; '
                             'echo 0 > /proc/sys/kernel/panic_on_oops 2>/dev/null || true; '
                             'systemctl stop q2-testguard.service >/dev/null 2>&1 || true', timeout=10)
-                    tee.log(f'Sending direct kernel SysRq power-off (sync + remount RO + poweroff) on {p}...')
+                    tee.log(f'Sending direct kernel power-off (sync + remount RO + reboot(POWER_OFF) syscall) on {p}...')
                     sh.power_sent = True
                     sh._write(q2power.kernel_sysrq_poweroff_cmd().encode('ascii') + b'\r')
                     time.sleep(3.0)
@@ -322,8 +373,12 @@ def try_force_poweroff_via_serial(tee, preferred_port, max_wait_serial=60):
 
 
 def headset_usb_present_any():
-    """Check serial COM presence, fastboot devices, or Quest VID_2833 USB presence."""
-    coms = {c.upper() for c, _, _ in q2power.list_serial_ports()}
+    """Check Quest ACM serial COM presence (VID_1D6B&PID_0104 only), fastboot devices, and adb devices.
+
+    Non-Quest COM ports (unrelated USB-serial adapters) are never treated as headset presence.
+    Charger park deliberately uses PID_0105, so its ACM console is not mistaken for a running SteamOS (PID_0104).
+    """
+    coms = set(q2power.find_quest_vid_ports())
     fbs = fastboot_serials()
     # Check VID_2833 / VID_1D6B via winreg USB Enum (fast, no PowerShell): keys with our VID that have a present USB device
     # Simpler reliable proxy: COM serials + fastboot serials + adb devices
@@ -341,10 +396,16 @@ def headset_usb_present_any():
     return coms, fbs, adb_present
 
 
-def do_final_poweroff(port, tee):
+def do_final_poweroff(port, tee, max_force_tries=2, window_s=150.0, stayoff_s=45.0):
+    """Clean systemctl poweroff, then at most `max_force_tries` kernel power-off retries inside `window_s`.
+
+    Bounded: never loops hammering poweroff/sysrq for 300s. Returns (ok, msg) for callers.
+    Note: if USB-C remains plugged into a live VBUS host/charger, PMIC VBUS-present auto-power-on can still
+    turn the SoC back on (androidboot.mode=charger); the boot-side charger park in init keeps that state off.
+    """
     tee.log('=== FINAL STEP: powering the headset OFF cleanly for the user ===')
     try:
-        sh = try_open_steamos_shell(port)
+        sh = try_open_steamos_shell(port) if port else None
         if sh:
             try:
                 sh.exec(q2power.build_pre_shutdown_cmd(), timeout=15)
@@ -354,16 +415,17 @@ def do_final_poweroff(port, tee):
             finally:
                 sh.close(restore=False)
         else:
-            tee.log('Could not open serial for initial systemctl poweroff; watching USB and using kernel fallback if needed.')
+            tee.log('Could not open serial for initial systemctl poweroff; watching USB and using bounded kernel fallback if needed.')
     except Exception as e:
         tee.log(f'Clean poweroff send error ({e})')
 
     t0 = time.monotonic()
     gone_since = None
-    last_force_try = t0  # allow clean systemctl poweroff 40s before first force fallback
+    last_force_try = t0
     reappears = 0
+    force_tries = 0
 
-    while time.monotonic() - t0 < 300:
+    while time.monotonic() - t0 < window_s:
         now = time.monotonic()
         elapsed = now - t0
         coms, fbs, adb_p = headset_usb_present_any()
@@ -372,48 +434,51 @@ def do_final_poweroff(port, tee):
         if not any_headset:
             if gone_since is None:
                 gone_since = now
-                tee.log(f'[{elapsed:5.1f}s] Headset USB is GONE (no serial, no fastboot, no adb). Watching 60s stay-off...')
+                tee.log(f'[{elapsed:5.1f}s] Headset USB is GONE (no Quest serial, no fastboot, no adb). Watching {stayoff_s:.0f}s stay-off...')
             stay_s = now - gone_since
-            if stay_s >= 60.0:
-                tee.log(f'STAYED OFF cleanly for {stay_s:.0f}s (after {reappears} auto-power-on event(s)).')
-                return True, f'powered off and stayed off >=60s (reappears before staying off: {reappears})'
+            if stay_s >= stayoff_s:
+                tee.log(f'STAYED OFF cleanly for {stay_s:.0f}s (after {reappears} auto-power-on event(s), {force_tries} kernel poweroff tries).')
+                return True, f'powered off and stayed off >={stayoff_s:.0f}s (reappears before staying off: {reappears}, force_tries={force_tries})'
         else:
             if gone_since is not None:
                 reappears += 1
                 tee.log(f'[{elapsed:5.1f}s] Headset USB came back after {now - gone_since:.1f}s off '
                         f'(coms={sorted(coms)}, fbs={fbs}, adb={adb_p}) — it turned itself back on! (#{reappears})')
             gone_since = None
-            # Retry direct kernel power-off over verified serial shell at most every 30s
-            if ((now - last_force_try >= 30.0 and reappears > 0)
-                    or (now - t0 >= 40 and now - last_force_try >= 40)):
-                last_force_try = now
-                tee.log(f'[{elapsed:5.1f}s] Trying direct kernel power-off over verified serial shell...')
-                p2 = try_force_poweroff_via_serial(tee, port, max_wait_serial=10)
-                if p2:
-                    tee.log(f'Kernel power-off sent on {p2}.')
+            if force_tries < max_force_tries:
+                spacing_ok = (now - last_force_try >= 30.0)
+                initial_due = (now - t0 >= 40.0 and now - last_force_try >= 30.0)
+                if (reappears > 0 and spacing_ok) or initial_due:
+                    force_tries += 1
+                    last_force_try = now
+                    tee.log(f'[{elapsed:5.1f}s] Kernel power-off retry {force_tries}/{max_force_tries} over verified Quest serial shell...')
+                    p2 = try_force_poweroff_via_serial(tee, port, max_wait_serial=8)
                     last_force_try = time.monotonic()
-                elif not p2:
-                    tee.log('No SteamOS serial shell available for kernel power-off right now (may be mid-boot or in fastboot).')
+                    if p2:
+                        tee.log(f'Kernel power-off sent on {p2}.')
+                    else:
+                        tee.log('No SteamOS Quest serial shell available for kernel power-off right now (may be mid-boot, charger-parked, or in fastboot).')
         time.sleep(2.0)
 
     coms, fbs, adb_p = headset_usb_present_any()
     still_gone = not (coms or fbs or adb_p)
-    return still_gone, f'watch window ended (currently_gone={still_gone}, coms={sorted(coms)}, fbs={fbs}, adb={adb_p}, reappears={reappears})'
+    return still_gone, (f'bounded {window_s:.0f}s window ended after {force_tries} kernel power-off retries '
+                        f'(currently_gone={still_gone}, coms={sorted(coms)}, fbs={fbs}, adb={adb_p}, reappears={reappears})')
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--serial', default=EXPECTED_SERIAL_DEFAULT)
     ap.add_argument('--max-wait', type=float, default=900.0, help='Max seconds to wait for headset USB (default 900)')
+    ap.add_argument('--image', default=None, help='use this current GPT-fixed power image instead of building a fresh reviewed image')
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
 
+    prepare_image(args.image)
+    image_sha = IMAGE_SHA
     log_dir = BASE / 'logs' / f'power_install_{datetime.now().strftime("%Y%m%d_%H%M%S")}'
     log_dir.mkdir(parents=True, exist_ok=True)
     tee = Tee(log_dir / 'transcript.log')
-
-    image_sha = hashlib.sha256(IMAGE_PATH.read_bytes()).hexdigest()
-    assert image_sha == IMAGE_SHA
     if args.dry_run:
         tee.log(f'DRY RUN OK: image={IMAGE_PATH} sha={image_sha} target partition=boot_a serial={args.serial}')
         tee.close()
@@ -478,8 +543,8 @@ def main():
     else:
         tee.log('WARNING: did not get serial shell within timeout after `fastboot boot`. Will still ensure headset is OFF.')
 
-    # Always leave headset powered OFF per user's request
-    ok_off, msg = do_final_poweroff(port or 'COM5', tee)
+    # Always leave headset powered OFF per user's request (never guess an arbitrary COM port)
+    ok_off, msg = do_final_poweroff(port, tee)
     tee.log(f'=== DONE: verify_ok={verify_ok}, poweroff_ok={ok_off} ({msg}) ===')
     tee.log(f'Full logs: {log_dir}')
     tee.close()

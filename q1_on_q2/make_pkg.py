@@ -129,7 +129,41 @@ PIDS="$PIDS $!"; log "started q2track_ossdk supervisor (pid $!) -> /dev/shm/q2os
 ) &
 PIDS="$PIDS $!"
 '''
-    s = s.replace(track_line, track_line + ossdk_block, 1)
+    # Option B: Meta's own V2 MemoryBroker (/system_ext/lib64/libmemorybroker.so registerService ->
+    # oculus.internal.tracking.IMemoryBrokerService/default). q2mbbroker hosts minimal in-process stand-ins
+    # for vrfocus and interoperable_volumetric_window (isFullVwrEnabled=false -> VrFocusMonitor path).
+    # permission stays in the long-lived q2islandhost (patched build/q2islandhost, permTx code 3 returns
+    # 1 package so getCallingClient never hits the !pkg assert) so cached IPermissionController proxies
+    # survive broker restarts. trackingservice's HostConnection reconnects on broker death/restart itself.
+    mb_chroot_env = chroot_env.replace('LD_LIBRARY_PATH="$SYSLP"', 'LD_LIBRARY_PATH="$SYSLP:/q2/tracklib:/odm/lib64:/vendor/lib64"')
+    mb_cmd = f'{mb_chroot_env} /usr/bin/chroot "$R" /q2/q2mbbroker'
+    mb_block = f'''
+# q1q2: Meta's V2 MemoryBroker daemon (IMemoryBrokerService/default), supervised with RAM-only staging/logs.
+cp "{bin_dir}/q2mbbroker" "$R/q2/q2mbbroker" && chmod 755 "$R/q2/q2mbbroker" || abort "copy q2mbbroker"
+(
+  # Supervisor: fresh process per registerService() call (one-shot __cxa_guard + addService assert in Meta's code).
+  first=1
+  while [ ! -e "$RUN/stop" ]; do
+    if [ "$first" = 1 ]; then first=0; else
+      sleep 2
+      [ -e "$RUN/stop" ] && break
+      # Restart ONLY our own libossdk client (q2track_ossdk serve) after a broker restart so it re-acquires
+      # broker shared memory in a fresh process; trackingservice recovers natively via HostConnection callbacks.
+      for d in /proc/[0-9]*; do
+        [ "$(cat "$d/comm" 2>/dev/null)" = "q2track_ossdk" ] || continue
+        tr '\\000' ' ' < "$d/cmdline" 2>/dev/null | grep -q ' serve ' && kill -9 "${{d#/proc/}}" 2>/dev/null || true
+      done
+      sleep 2
+    fi
+    {mb_cmd} >> "$O/mbbroker.log" 2>&1
+    mrc=$?
+    echo "$(date +%T.%3N) q2mbbroker exited rc=$mrc" >> "$O/mbbroker_restarts.txt"
+    [ -e "$RUN/stop" ] && break
+  done
+) &
+PIDS="$PIDS $!"; log "started q2mbbroker supervisor (pid $!) -> IMemoryBrokerService/default"
+'''
+    s = s.replace(track_line, track_line + mb_block + ossdk_block, 1)
 
     # Remove hands.new resolver + q2metapose launch
     m_start = '# desk-247: hand Meta\'s head pose to the SteamVR driver (/dev/shm/q2pose)'
@@ -192,7 +226,7 @@ def write_island_outputs(out_dir, persistent=False):
         sh_check(out_dir / 'q2island-inner.sh', 'bash')
     else:
         copy_v14('libq2island.so', 'libq2island.so')
-        copy_v14('q2islandhost', 'q2islandhost')
+        write_rel('island/q2islandhost', (BASE / 'build/q2islandhost').read_bytes())
         copy_v14('q2vintf.py', 'q2vintf.py')
         mount_src = (V14 / 'q2islandmount.py').read_bytes()
         ast.parse(mount_src)
@@ -201,6 +235,7 @@ def write_island_outputs(out_dir, persistent=False):
         ast.parse(logd)
         write_rel('island/q2logd.py', logd)
         write_rel('island/q2track_ossdk', (BASE / 'build/q2track_ossdk').read_bytes())
+        write_rel('island/q2mbbroker', (BASE / 'build/q2mbbroker').read_bytes())
         write_rel('island/q2island', w)
         write_rel('island/q2island-inner', s)
         sh_check(OUT / 'island/q2island', 'sh')

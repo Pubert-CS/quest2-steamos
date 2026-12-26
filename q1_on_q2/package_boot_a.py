@@ -2,8 +2,8 @@
 """Build (OFFLINE ONLY - never flashes) a persistent boot_a-only image for Q1-Touch on Q2.
 
 Base: final_5cbc_20261225_141941/boot_steamos.img (pinned sha256 db5f9c09...) + final_prod_210 init
-(sha256 c6e84151..., which already retired autopc/diagpc auto-links).  Kernel, cmdline, dtbo/dtb and
-every untouched ramdisk entry are verified byte-for-byte identical to the pinned base image.
+(reviewed sleep/power sha256 de36986d..., with autopc/diagpc auto-links retired).  Kernel, cmdline, dtbo/dtb
+and every untouched ramdisk entry are verified byte-for-byte identical to the pinned base image.
 
 To flash after a verified RAM pass, the user runs flash_boot_a.py explicitly (writes boot_a ONLY).
 """
@@ -33,6 +33,8 @@ BASE_IMG_SHA = 'db5f9c094f8431cc0103754aa292771e419d3d7f69dcfcf3a90bc8102b824871
 BASE_KERN_SHA = '42d5ec7dc6a15ad4d1fe81c9a970fe3407f65c4e627f43385a9d086f81b5fcd9'
 EXPECTED_KERNEL_RELEASE = '4.19.325-cip132-st16-g5cbc7f696921-dirty'
 LIMIT = 80 * 1024 * 1024
+GPTFIX_BIN = BASE / 'build/q2gptfix_boot_a'
+GPTFIX_SHA = '2156e4cf085a2f3761421ccfca1426e0213b22b49cf4e19e56c5580ddf4ac373'
 sha = lambda b: hashlib.sha256(b).hexdigest()
 
 
@@ -165,13 +167,69 @@ def repack_boot(orig_img, init_bytes, puts, adds):
     return res
 
 
+def patch_gpt_init(s):
+    """Install boot_a GPT restoration in both persistent image variants.
+
+    The early run happens after UFS/rootfs discovery but before /proc, /sys, /dev or /run moves.
+    A oneshot service verifies the attributes again after local-fs.target.
+    """
+    anchor_sw = 'log "switching root (mode=$ROOTMODE); init=$INIT"'
+    assert s.count(anchor_sw) == 1
+    rootfs_block = (
+        '# ---- Q1Q2 boot_a GPT guard (boot_a attribute field only) ----\n'
+        'mkdir -p "$NR/usr/lib/q1q2" "$NR/etc/systemd/system/multi-user.target.wants"\n'
+        'if [ -f /sbin/q2gptfix_boot_a ]; then\n'
+        '  cp /sbin/q2gptfix_boot_a "$NR/usr/lib/q1q2/q2gptfix_boot_a" && chmod 755 "$NR/usr/lib/q1q2/q2gptfix_boot_a"\n'
+        'fi\n'
+        "cat > \"$NR/etc/systemd/system/q2-gptfix.service\" <<'Q2GPTUNIT_EOF'\n"
+        '[Unit]\n'
+        'Description=Quest 2: verify boot_a GPT priority/tries attributes (boot_a attr field only)\n'
+        'After=local-fs.target\n'
+        'ConditionPathExists=/usr/lib/q1q2/q2gptfix_boot_a\n\n'
+        '[Service]\n'
+        'Type=oneshot\n'
+        'RemainAfterExit=yes\n'
+        'ExecStart=/usr/lib/q1q2/q2gptfix_boot_a\n'
+        'TimeoutStartSec=60\n\n'
+        '[Install]\n'
+        'WantedBy=multi-user.target\n'
+        'Q2GPTUNIT_EOF\n'
+        'ln -sfn ../q2-gptfix.service "$NR/etc/systemd/system/multi-user.target.wants/q2-gptfix.service"\n'
+    ) + anchor_sw
+    s = s.replace(anchor_sw, rootfs_block, 1)
+
+    anchor_mv = 'mount --move /proc /mnt/newroot/proc'
+    assert s.count(anchor_mv) == 1
+    early_block = (
+        '# Restore boot_a GPT priority=7 / tries=7 AFTER UFS partitions exist (with retries; boot_a attr field only):\n'
+        'if [ -x /sbin/q2gptfix_boot_a ]; then\n'
+        '  for _gq in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do\n'
+        '    /sbin/q2gptfix_boot_a > /run/q2gptfix_boot.log 2>&1\n'
+        '    _grc=$?\n'
+        '    [ "$_grc" = 0 ] && break\n'
+        '    sleep 1\n'
+        '  done\n'
+        '  cat /run/q2gptfix_boot.log > /dev/kmsg 2>/dev/null || true\n'
+        '  log "q2gptfix late rc=${_grc:-na}: $(tail -n 1 /run/q2gptfix_boot.log 2>/dev/null)"\n'
+        'fi\n'
+    ) + anchor_mv
+    s = s.replace(anchor_mv, early_block, 1)
+    p_gpt = s.index('# Restore boot_a GPT priority=7 / tries=7')
+    for move in ('mount --move /proc /mnt/newroot/proc', 'mount --move /sys /mnt/newroot/sys',
+                 'mount --move /dev /mnt/newroot/dev', 'mount --move /run /mnt/newroot/run'):
+        assert p_gpt < s.index(move), f'GPT repair must run before {move}'
+    return s
+
+
 def patch_init(init_text, driver_url_dir='/var/lib/q2/vr/q2hmd/resources/input'):
     s = init_text
     # 1. Copy q2track_ossdk into $NR/usr/share/q2vr/island alongside libq2island.so
     l_cp = '  cp /usr/share/q2vr/island/libq2island.so /usr/share/q2vr/island/q2islandhost /usr/share/q2vr/island/q2tsfind /usr/share/q2vr/island/q2logd.py /usr/share/q2vr/island/q2vintf.py /usr/share/q2vr/island/q2metapose /usr/share/q2vr/island/q2ctlinput "$NR/usr/share/q2vr/island/" && chmod 755 "$NR/usr/share/q2vr/island/"*'
     s = s.replace(l_cp, l_cp + '\n  cp /usr/share/q2vr/island/q2track_ossdk "$NR/usr/share/q2vr/island/q2track_ossdk" && chmod 755 "$NR/usr/share/q2vr/island/q2track_ossdk"'
-                  + '\n  mkdir -p "$NR/usr/share/q2vr/q1q2_touch" && cp /usr/share/q2vr/q1q2_touch/q2_touch_*.json "$NR/usr/share/q2vr/q1q2_touch/"', 1)
+                  + '\n  mkdir -p "$NR/usr/share/q2vr/q1q2_touch" && cp /usr/share/q2vr/q1q2_touch/q2_touch_*.json "$NR/usr/share/q2vr/q1q2_touch/"'
+                  + '\n  cp /usr/share/q2vr/island/q2mbbroker "$NR/usr/share/q2vr/island/q2mbbroker" && chmod 755 "$NR/usr/share/q2vr/island/q2mbbroker"', 1)
     assert '$NR/usr/share/q2vr/island/q2track_ossdk' in s
+    assert '$NR/usr/share/q2vr/island/q2mbbroker' in s
     assert 'cp /usr/share/q2vr/q1q2_touch/q2_touch_*.json "$NR/usr/share/q2vr/q1q2_touch/"' in s
 
     # 2. Inside q2vrtest heredoc: install Touch JSONs into $D/resources/input, disable q2vrdash, seed vrcompositor bindings
@@ -198,6 +256,7 @@ def patch_init(init_text, driver_url_dir='/var/lib/q2/vr/q2hmd/resources/input')
             '  },')
     qt = qt.replace(dkey, dkey + '\n' + seed, 1)
     s = s[:t0] + qt + s[t1:]
+    s = patch_gpt_init(s)
 
     # Safety invariants (same as package210.py plus ours)
     assert all(x in s for x in ['nobench', 'island_nopc', 'q2island-wait', 'q2track_ossdk', 'q2_touch_profile.json'])
@@ -238,7 +297,9 @@ def main():
     args = ap.parse_args()
 
     # Ensure binaries are built (or build them offline on PC)
-    if not (BASE / 'build/driver_q2hmd.so').exists() or not (BASE / 'build/q2track_ossdk').exists():
+    if (not (BASE / 'build/driver_q2hmd.so').exists() or not (BASE / 'build/q2track_ossdk').exists()
+            or not (BASE / 'build/q2mbbroker').exists() or not (BASE / 'build/q2islandhost').exists()
+            or not GPTFIX_BIN.exists()):
         subprocess.run([sys.executable, '-X', 'utf8', '-B', str(BASE / 'build.py'), 'all'], check=True)
 
     raw = ORIG.read_bytes()
@@ -251,7 +312,7 @@ def main():
 
     prod_init = PROD_INIT.read_bytes()
     pm = json.loads(PROD_MANIFEST.read_text())
-    assert sha(prod_init) == pm['puts']['init'] == 'c6e8415130bee69ff9469c28d513686b2145b4cd8d2c0e10d1480b8a7a677ca1'
+    assert sha(prod_init) == pm['source_init_sha256'] == 'de36986df93e5e6516c41ec009a44343fb298fe6d0fe5da29ca112a682e58bb1'
     # Also verify prod_init derives cleanly from base init or is identical layout (sanity: driver_q2hmd + q2vrtest present)
     assert b'q2vrtest' in prod_init and b'driver_q2hmd.so' in prod_init
 
@@ -270,23 +331,28 @@ def main():
                 b'Q2ISLAND-BLOCKED-FW'):
         assert sym in libshim, f'missing firmware guard string in libq2island.so: {sym}'
     assert b'08ff4d68373903a549e0fa0908253a2bcefa5545305300688d561adfc227aaa1' in s.encode()
+    assert GPTFIX_BIN.exists() and sha(GPTFIX_BIN.read_bytes()) == GPTFIX_SHA
+    _gb = GPTFIX_BIN.read_bytes()
+    assert _gb[:4] == b'\x7fELF' and _gb[18:20] == b'\xb7\x00', 'q2gptfix_boot_a is not EM_AARCH64 ELF'
 
     puts = {
         'usr/share/q2vr/driver_q2hmd.so': (BASE / 'build/driver_q2hmd.so').read_bytes(),
         'usr/share/q2vr/island/q2island.sh': w.encode('utf-8'),
         'usr/share/q2vr/island/q2island-inner.sh': s.encode('utf-8'),
         'usr/share/q2vr/island/libq2island.so': libshim,
-        'usr/share/q2vr/island/q2islandhost': (V14 / 'q2islandhost').read_bytes(),
+        'usr/share/q2vr/island/q2islandhost': (BASE / 'build/q2islandhost').read_bytes(),
         'usr/share/q2vr/island/q2islandmount.py': (V14 / 'q2islandmount.py').read_bytes(),
         'usr/share/q2vr/island/q2vintf.py': (V14 / 'q2vintf.py').read_bytes(),
     }
     # Driver name inside driver.vrdrivermanifest installed by q2vrtest is "q2hmd" -> filename driver_q2hmd.so matches.
     adds = {
         'usr/share/q2vr/island/q2track_ossdk': ((BASE / 'build/q2track_ossdk').read_bytes(), 0o100755),
+        'usr/share/q2vr/island/q2mbbroker': ((BASE / 'build/q2mbbroker').read_bytes(), 0o100755),
         'usr/share/q2vr/q1q2_touch': (b'', 0o40755),
         'usr/share/q2vr/q1q2_touch/q2_touch_profile.json': ((BASE / 'src/resources/input/q2_touch_profile.json').read_bytes(), 0o100644),
         'usr/share/q2vr/q1q2_touch/q2_touch_vrcompositor_bindings.json': ((BASE / 'src/resources/input/q2_touch_vrcompositor_bindings.json').read_bytes(), 0o100644),
         'usr/share/q2vr/q1q2_touch/q2_touch_legacy_bindings.json': ((BASE / 'src/resources/input/q2_touch_legacy_bindings.json').read_bytes(), 0o100644),
+        'sbin/q2gptfix_boot_a': (GPTFIX_BIN.read_bytes(), 0o100755),
     }
     # Note: nested dir created via explicit dir entry + files; parent usr/share/q2vr already exists in base ramdisk.
 
@@ -312,6 +378,8 @@ def main():
     rs_new = struct.unpack_from('<I', new_img, 16)[0]
     new_rd_gz = new_img[ro_new:ro_new + rs_new]
     nent = verify_cpio_integrity(old_rd_raw, gzip.decompress(new_rd_gz), init_new, puts, adds)
+    m2 = {e['name']: e for e in cpio_entries(new_rd_raw)[0]}
+    assert sha(m2['sbin/q2gptfix_boot_a']['payload']) == GPTFIX_SHA
 
     # wlan vermagic check on untouched q2modules.tar.gz (must match base kernel release)
     import tarfile as _tf
@@ -332,8 +400,11 @@ def main():
         'cpio_entries_verified': nent,
         'puts_sha256': {k: sha(v) for k, v in puts.items()},
         'adds_sha256': {k: sha(v[0]) for k, v in adds.items() if v[0]},
+        'gptfix_sha256': GPTFIX_SHA,
+        'source_init_sha256': pm['source_init_sha256'],
         'init_sha256': sha(init_new),
         'flash_target_partition_only': 'boot_a',
+        'gpt_attr_note': 'fastboot flash boot_a clears boot_a GPT prio/tries bits; init restores 0x0077000000000000 via verified q2gptfix_boot_a on boot',
     }
     (out / 'BUILD_MANIFEST.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
     print('VERIFIED OFFLINE boot_a image:', out / 'boot_steamos.img')

@@ -4917,10 +4917,22 @@ def serve(fd, info):
         P('kmsd: timing after the hand-over: htotal %d vtotal %d %s' % (ht, vt, '(stock, good)' if (ht, vt) == (432, 4916) else '(CHANGED)'))
     except Exception as e:
         P('kmsd: timing check: %s' % e)
-    # the panel must never go through a driver off/on while we run (it would come back with the dtbo's timing):
-    # no suspend while KMS owns the display
-    subprocess.run(['systemctl', 'mask', '--runtime', 'sleep.target', 'suspend.target', 'hibernate.target',
-                    'hybrid-sleep.target', 'suspend-then-hibernate.target'], capture_output=True)
+    # the panel must never go through a driver off/on while we run (it would come back with the dtbo's timing).
+    # Default: mask sleep/suspend targets while KMS owns the display.  Opt-in (/var/lib/q2/sleepstandby or
+    # /var/lib/q2/allowsuspend): leave sleep.target/suspend.target unmasked so logind can run systemd-suspend.service
+    # (-> /usr/bin/q2sleep); hibernate targets stay masked (this kernel has no CONFIG_HIBERNATION).
+    if os.path.exists('/var/lib/q2/sleepstandby') or os.path.exists('/var/lib/q2/allowsuspend'):
+        for _t in ('sleep.target', 'suspend.target'):
+            _p = '/run/systemd/system/' + _t
+            try:
+                if os.path.islink(_p) and os.readlink(_p) == '/dev/null': os.unlink(_p)
+            except OSError: pass
+        subprocess.run(['systemctl', 'daemon-reload'], capture_output=True)
+        subprocess.run(['systemctl', 'mask', '--runtime', 'hibernate.target', 'hybrid-sleep.target',
+                        'suspend-then-hibernate.target'], capture_output=True)
+    else:
+        subprocess.run(['systemctl', 'mask', '--runtime', 'sleep.target', 'suspend.target', 'hibernate.target',
+                        'hybrid-sleep.target', 'suspend-then-hibernate.target'], capture_output=True)
     sp = '/run/q2kms.sock'
     try: os.unlink(sp)
     except OSError: pass
@@ -5050,13 +5062,13 @@ def serve(fd, info):
                 try: os.read(fd, 4096)
                 except OSError: pass
             pending = None
-        if vr and not vr['first']:
+        if vr and not vr['first'] and not blanked:
             req = pair_req(split, fb, W, H)
             req.update(off_req(vr['pair'], keep=split))
             try: atomic(fd, req, 0)
             except OSError as e: P('kmsd: back to the desktop buffer: %s' % e)
         vr = None; onscreen = None
-        P('kmsd: VR display ended (%s) - desktop shown again' % why); save()
+        P('kmsd: VR display ended (%s) - %s' % (why, 'standby blank preserved' if blanked else 'desktop shown again')); save()
     def flip(k):
         nonlocal pending
         try:
@@ -5097,6 +5109,56 @@ def serve(fd, info):
         socket.send_fds(c, [('VRBUF %d %d %d %d %d\n' % (VRN, w, h, pitch_, size_)).encode()], fds_)
         vcl = c; vr = dict(pair=pair, w=w, h=h, fbs=fbs_, first=True, kind=kind)
         P('kmsd: ' + kind + ' display connected: %dx%d on planes %d+%d%s (zero-copy page flips)' % (w, h, pair[0], pair[1], ', scaled up by the display engine' if (w, h) != (W, H) else '')); save()
+    blanked = False   # q2sleep standby: planes disabled, CRTC/mode kept active (no DSI off/on, no timing change)
+    def blank_panel():
+        nonlocal blanked, pending, queued, onscreen, hz_req
+        if blanked:
+            return 'OK already blanked'
+        if not split:
+            # The single-plane fallback has no saved split pair to restore; refuse before disabling any plane.
+            return 'ERR blank unsupported (no split planes)'
+        if hz_req:
+            try: hz_req[0].sendall(b'ERR display blanking\n'); hz_req[0].close()
+            except OSError: pass
+            hz_req = None
+        req = {pid: [(pls[pid]['props']['FB_ID'][0], 0), (pls[pid]['props']['CRTC_ID'][0], 0)]
+               for pid in pls if 'FB_ID' in pls[pid]['props'] and 'CRTC_ID' in pls[pid]['props']}
+        if req:
+            try:
+                atomic(fd, req, 0)   # blocking plane-disable commit; ALLOW_MODESET not used, CRTC stays on
+            except OSError as e:
+                P('kmsd: blank planes failed: %s' % e); save()
+                return 'ERR blank: %s' % e
+        # Release queued AND in-flight VR frames back to the layer as skipped (S) AFTER the blocking plane-off
+        # commit completed, so the compositor never loses track of a scanout buffer across blank/unblank.
+        for _k in (queued, pending):
+            if _k is not None and vcl:
+                try: vcl.sendall(('S %d\n' % _k).encode())
+                except OSError: pass
+        blanked = True
+        pending = None; queued = None; onscreen = None
+        P('kmsd: display blanked for standby (planes off, CRTC/mode kept active)'); save()
+        return 'OK blanked'
+    def unblank_panel():
+        nonlocal blanked, pending, queued, onscreen, vr
+        if not blanked:
+            return 'OK not blanked'
+        pending = None; queued = None; onscreen = None
+        if vr is not None:
+            vr['first'] = True   # next vr_commit re-sends CRTC_ID/SRC_*/CRTC_* via pair_req
+        req = {}
+        if split:
+            req = pair_req(split, fb, W, H)
+            req.update(off_req(list(pls.keys()), keep=split))
+        try:
+            if req:
+                atomic(fd, req, 0)   # blocking, no modeset
+        except OSError as e:
+            P('kmsd: unblank commit failed: %s' % e); save()
+            return 'ERR unblank: %s' % e
+        blanked = False
+        P('kmsd: display unblanked (CRTC/mode stayed active throughout)'); save()
+        return 'OK unblanked'
     while True:   # never exit: the buffers (and the picture) live as long as this process holds them
         try:
             rl = [srv, vsrv, csrv, fd] + ([vcl] if vcl else [])
@@ -5105,22 +5167,45 @@ def serve(fd, info):
                 c, _ = csrv.accept(); c.settimeout(1.0)
                 try:
                     t = c.recv(64).split()
-                    if len(t) == 2 and t[0] == b'HZ' and t[1].isdigit():
-                        if hz_req:
-                            try: hz_req[0].sendall(b'ERR replaced\n'); hz_req[0].close()
-                            except OSError: pass
-                        hz_req = (c, int(t[1]))
+                    if len(t) == 1 and t[0] in (b'PAUSE', b'BLANK'):
+                        r_ = blank_panel()
+                        try: c.sendall((r_ + chr(10)).encode())
+                        finally: c.close()
+                    elif len(t) == 1 and t[0] in (b'ON', b'RESUME'):
+                        r_ = unblank_panel()
+                        try: c.sendall((r_ + chr(10)).encode())
+                        finally: c.close()
+                    elif len(t) == 2 and t[0] == b'HZ' and t[1].isdigit():
+                        if blanked:
+                            c.sendall(b'ERR display blanked\n'); c.close()
+                        else:
+                            if hz_req:
+                                try: hz_req[0].sendall(b'ERR replaced\n'); hz_req[0].close()
+                                except OSError: pass
+                            hz_req = (c, int(t[1]))
                     else:
-                        c.sendall(b'ERR usage: HZ n\n'); c.close()
+                        c.sendall(b'ERR usage: HZ n | PAUSE | ON\n'); c.close()
                 except (OSError, socket.timeout):
-                    c.close()
+                    try: c.close()
+                    except OSError: pass
             if srv in rd:
                 c, _ = srv.accept()
                 try: socket.send_fds(c, [msg], [fd])
                 finally: c.close()
             if vsrv in rd:
                 c, _ = vsrv.accept()
-                vr_connect(c)
+                if blanked:
+                    try: c.sendall(b'NOVR\n')
+                    except OSError: pass
+                    # drain any pipelined SIZE line before close so close() is orderly (no abortive RST)
+                    try:
+                        c.setblocking(False)
+                        while c.recv(256): pass
+                    except OSError:
+                        pass
+                    c.close()
+                else:
+                    vr_connect(c)
             if fd in rd:
                 ev = os.read(fd, 4096); o = 0
                 while o + 8 <= len(ev):
@@ -5128,15 +5213,15 @@ def serve(fd, info):
                     if et == 2 and pending is not None:   # DRM_EVENT_FLIP_COMPLETE
                         sec, usec = struct.unpack_from('<II', ev, o + 16)
                         onscreen = pending; pending = None; nflip += 1
-                        if hz_req:   # desk-382: with VR flipping back to back there is no idle moment - switch between two flips
+                        if not blanked and hz_req:   # desk-382: with VR flipping back to back there is no idle moment - switch between two flips
                             c_, hz_ = hz_req; hz_req = None
                             r_ = set_hz(hz_)
                             try: c_.sendall((r_ + chr(10)).encode()); c_.close()
                             except OSError: pass
-                        if vcl:
+                        if not blanked and vcl:
                             try: vcl.sendall(('D %d %d\n' % (onscreen, sec * 1000000000 + usec * 1000)).encode())
                             except OSError: vr_end('layer gone')
-                        if queued is not None and vcl:
+                        if not blanked and queued is not None and vcl:
                             k = queued; queued = None
                             if not flip(k) and vcl:
                                 try: vcl.sendall(('S %d\n' % k).encode())
@@ -5152,7 +5237,10 @@ def serve(fd, info):
                         t = line.split()
                         if len(t) == 2 and t[0] == b'F' and t[1].isdigit() and int(t[1]) < VRN:
                             k = int(t[1])
-                            if pending is None:
+                            if blanked:
+                                try: vcl.sendall(('S %d\n' % k).encode())
+                                except OSError: pass
+                            elif pending is None:
                                 if not flip(k):
                                     try: vcl.sendall(('S %d\n' % k).encode())
                                     except OSError: pass
@@ -5162,7 +5250,7 @@ def serve(fd, info):
                                     try: vcl.sendall(('S %d\n' % queued).encode())
                                     except OSError: pass
                                 queued = k
-            if hz_req and pending is None:
+            if hz_req and pending is None and not blanked:
                 c, hz = hz_req; hz_req = None
                 r_ = set_hz(hz)
                 try: c.sendall((r_ + '\n').encode()); c.close()
@@ -5182,6 +5270,16 @@ def main():
         c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(5.0)
         try:
             c.connect('/run/q2kms-ctl.sock'); c.sendall(('HZ %d\n' % int(sys.argv[2])).encode())
+            r = c.recv(128).decode().strip()
+        except (OSError, ValueError) as e:
+            r = 'ERR %s' % e
+        print(r); sys.exit(0 if r.startswith('OK') else 1)
+    if len(sys.argv) > 1 and sys.argv[1] in ('pause', 'blank', 'on', 'resume'):   # q2sleep panel standby control
+        import socket
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(5.0)
+        try:
+            cmd = b'PAUSE\n' if sys.argv[1] in ('pause', 'blank') else b'ON\n'
+            c.connect('/run/q2kms-ctl.sock'); c.sendall(cmd)
             r = c.recv(128).decode().strip()
         except (OSError, ValueError) as e:
             r = 'ERR %s' % e
@@ -8446,8 +8544,9 @@ cat > "$NR/usr/bin/q2buttons" <<'Q2BUTTONS'
 #     (github.com/evlaV/deckard-powerbuttond; on the Frame it watches "pmic_pwrkey"): released within 1 s ->
 #     "steam -ifrunning steam://shortpowerpress", held 1 s -> "steam://longpowerpress" at once (while still held).
 #     desk-300: if SteamOS ships that daemon (/usr/lib/hwsupport/steamos-powerbuttond), it is run itself on our button.
-#     systemd-logind no longer powers the headset off on it (logind.conf.d/q2-buttons.conf); real suspend is refused
-#     (sleep.conf.d) because the Quest does not resume under SteamOS yet.  Holding ~10 s still hard-resets (PMIC).
+#     systemd-logind no longer powers the headset off on it (logind.conf.d/q2-buttons.conf); sleep is refused by
+#     default (sleep.conf.d).  Opt-in q2sleep standby/suspend ignores buttons while its heartbeat flag is fresh.
+#     Holding ~10 s still hard-resets (PMIC).
 #   volume buttons (gpio-keys, KEY_VOLUMEUP/DOWN): system volume +-5 % (PipeWire, user steamos), repeats while held;
 #     Steam shows its own volume level.
 #   desk-309: BOTH volume buttons held 2 s -> PC mode with the logs (q2usbpc), no keyboard or sudo needed.  Also starts
@@ -8535,18 +8634,35 @@ except OSError: pass
 REQS = ('/run/q2req/usbpc', '/tmp/q2req-usbpc'); last_reopen = time.time()
 vheld = {KEY_VOLUP: False, KEY_VOLDOWN: False}; both_since = 0.0; combo_done = False
 pressed = 0.0; long_sent = False
+def sleep_ignores():
+    # The marker contains q2sleep's PID, not a heartbeat timestamp: PID liveness stays valid across a frozen
+    # multi-minute suspend and disappears immediately if q2sleep exits or is killed.
+    try:
+        with open('/run/q2sleep/ignore', 'r') as f: pid = int(f.read().strip())
+        if pid <= 0: return False
+        with open('/proc/%d/cmdline' % pid, 'rb') as f: cmd = f.read().replace(b'\0', b' ')
+        return b'q2sleep' in cmd
+    except (OSError, ValueError): return False
+def clear_sleep_button_state():
+    global pressed, long_sent, both_since, combo_done
+    pressed = 0.0; long_sent = False; both_since = 0.0; combo_done = False
+    vheld[KEY_VOLUP] = False; vheld[KEY_VOLDOWN] = False
 while True:
     for q in REQS:
         if os.path.exists(q):
             try: os.unlink(q)
             except OSError: pass
             start_pc('asked by ' + q)
-    if both_since and not combo_done and time.time() - both_since >= 2.0:
+    ignoring = sleep_ignores()
+    if ignoring: clear_sleep_button_state()
+    if not ignoring and both_since and not combo_done and time.time() - both_since >= 2.0:
         combo_done = True; start_pc('both volume buttons held 2 s')
     timeout = 1.0 if not both_since else 0.2
-    if pressed and not long_sent and stock is None: timeout = max(0.0, pressed + 1.0 - time.time())
+    if not ignoring and pressed and not long_sent and stock is None: timeout = max(0.0, pressed + 1.0 - time.time())
     r, _, _ = select.select(list(fds), [], [], timeout)
-    if pressed and not long_sent and stock is None and time.time() - pressed >= 1.0:
+    ignoring = sleep_ignores()
+    if ignoring: clear_sleep_button_state()
+    if not ignoring and pressed and not long_sent and stock is None and time.time() - pressed >= 1.0:
         long_sent = True; log('power button held 1 s -> long press'); steam_url('steam://longpowerpress')
     if stock is not None and stock.poll() is not None:
         log('steamos-powerbuttond ended (%s) - own handler from now on' % stock.returncode); stock = None
@@ -8559,6 +8675,7 @@ while True:
         for i in range(0, len(data) - EV.size + 1, EV.size):
             _, _, typ, code, val = EV.unpack_from(data, i)
             if typ != 1: continue   # EV_KEY
+            if sleep_ignores(): clear_sleep_button_state(); continue   # q2sleep owns wake; drop all held/timer state
             if code == KEY_POWER:
                 if stock is not None: log('power button %s (Valve daemon handles it)' % ('down' if val else 'up')); continue
                 if val == 1: pressed = time.time(); long_sent = False
@@ -8578,11 +8695,1238 @@ chmod 755 "$NR/usr/bin/q2buttons"
 mkdir -p "$NR/etc/systemd/logind.conf.d"
 printf '[Login]\n# desk-298: the power button opens Steam power menu (q2buttons) instead of powering off\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=ignore\n' > "$NR/etc/systemd/logind.conf.d/q2-buttons.conf"
 [ -e /var/lib/q2/nobuttons ] && rm -f "$NR/etc/systemd/logind.conf.d/q2-buttons.conf"
-# desk-300: Steam's short power press asks for sleep; the Quest does not resume under SteamOS yet, so sleep is refused
-# (Steam gets "not supported" instead of a headset that never wakes).  /var/lib/q2/allowsuspend = allowed.
-mkdir -p "$NR/etc/systemd/sleep.conf.d"
-if [ -e /var/lib/q2/allowsuspend ]; then rm -f "$NR/etc/systemd/sleep.conf.d/q2-nosuspend.conf"
-else printf '[Sleep]\nAllowSuspend=no\nAllowHibernation=no\nAllowSuspendThenHibernate=no\nAllowHybridSleep=no\n' > "$NR/etc/systemd/sleep.conf.d/q2-nosuspend.conf"; fi
+# Staged sleep policy (default unchanged: refuses sleep).  /usr/bin/q2sleep is installed on every boot (inert unless
+# run by root or by the opt-in systemd-suspend drop-in).  Flags on userdata rootfs ($NR/var/lib/q2):
+#   sleepstandby = safe awake standby (screen blanked via q2kmsd planes, CPU on, wakes on button/timeout/wake file)
+#   allowsuspend = experimental UNVERIFIED deep (mem) suspend with mandatory RTC self-wake timer (sleepstandby wins)
+mkdir -p "$NR/etc/systemd/sleep.conf.d" "$NR/usr/bin"
+cat > "$NR/usr/bin/q2sleep" <<'Q2SLEEP_EOF'
+#!/usr/bin/python3
+# q2sleep - staged, opt-in sleep/standby controller for Quest 2 (hollywood) SteamOS.
+#
+# Modes:
+#   q2sleep systemd   Called by systemd-suspend.service drop-in (only installed when opted in).  Chooses:
+#                       /var/lib/q2/sleepstandby -> standby (safe awake standby)
+#                       /var/lib/q2/allowsuspend -> deep (experimental UNVERIFIED kernel mem suspend)
+#                     Refuses (rc=1, touches nothing) if neither flag is present.
+#   q2sleep standby  Explicit root invocation: safe awake standby.  Blanks panel planes via q2kmsd PAUSE (CRTC and mode
+#                    stay active - no DSI panel off/on and no dtbo timing change), mutes default sink only if it was
+#                    unmuted, and NEVER writes /sys/power/state.  Wakes on power/volume key-down, /run/q2sleep/wake,
+#                    SIGTERM, or sleeptimeout (default 600 s).  Screen/audio/flag are restored in finally.
+#   q2sleep deep     Explicit root invocation: experimental UNVERIFIED kernel "mem" suspend via systemd-sleep suspend.
+#                    Always arms an RTC self-wake alarm first (sleeptimeout, default 120 s; refuses deep if RTC alarm
+#                    cannot be verified).  Stops q2-island.service cleanly before suspend (no SyncBoss stream open)
+#                    and restarts it afterwards (removing /run/q2island.done so q2island-wait does not exit 0).
+#                    Default leaves MCU off (power button + RTC wake).  Optional flags in /var/lib/q2:
+#                      sleepprox    also hold /dev/syncboss_powerstate0 open across suspend so MCU proximity wake
+#                                   is armed (reads PROX_PS_* from persist via read-only loop ro,noload first)
+#                      sleepbt_off  stop bluetooth.service and detach q2btattach before suspend (ttyHS0 open otherwise
+#                                   makes qcom_geni_serial_sys_suspend_noirq fail with -EBUSY), re-attach afterwards
+#                      sleepmode    "deep" (default) or "s2idle" for /sys/power/mem_sleep and MemorySleepMode=
+#                      sleeptimeout seconds (deep default 120, clamp 20..1800; standby default 600, clamp 15..3600)
+#   q2sleep wake     Ask a running standby to wake now (creates /run/q2sleep/wake).
+#   q2sleep status   Read-only status dump (default with no arguments).
+#
+# Environment overrides (for RAM-only serial tests with zero persistent /var/lib/q2 flag writes):
+#   Q2SLEEP_PROX=1, Q2SLEEP_SLEEPBT_OFF=1, Q2SLEEP_NOBT=1, Q2SLEEP_NOMUTE=1, Q2SLEEP_TIMEOUT=<sec>,
+#   Q2SLEEP_MODE=deep|s2idle.  (Used by standby/deep; "systemd" mode still requires the file flags so logind
+#   policy stays consistent.)
+#
+# Safety invariants: never writes /sys/power/state in standby; never mounts or writes any Meta partition rw (persist is
+# read via losetup -r + mount -t ext4 -o ro,noload and unmounted/detached immediately); never touches firmware images
+# other than serving the four small integer PROX_PS_* calibration strings via /sys/class/firmware while powerstate0
+# opens; never edits powerguard/testguard/poweroff logic; always restores screen, RTC alarm, audio, ignore flag and
+# tracking island in finally.  Single-instance flock prevents concurrent runs from fighting over state.
+
+import calendar
+import errno
+import fcntl
+import json
+import os
+import pwd
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+Q2_DIR = '/var/lib/q2'
+RUN_DIR = '/run/q2sleep'
+KMS_SOCK = '/run/q2kms-ctl.sock'
+SYSTEMD_SLEEP = '/usr/lib/systemd/systemd-sleep'
+PROX_DEV = '/dev/syncboss_powerstate0'
+PROX_FW_NAMES = ('PROX_PS_CAL_VERSION', 'PROX_PS_CANC', 'PROX_PS_THDL', 'PROX_PS_THDH')
+CAL_RE = re.compile(r'^\+?[0-9]+$')
+
+ENV_FLAG_MAP = {
+    'sleepprox': 'Q2SLEEP_PROX',
+    'sleepbt_off': 'Q2SLEEP_SLEEPBT_OFF',
+    'nobt': 'Q2SLEEP_NOBT',
+    'sleepnomute': 'Q2SLEEP_NOMUTE',
+    'sleepstandby': 'Q2SLEEP_SLEEPSTANDBY',
+    'allowsuspend': 'Q2SLEEP_ALLOWSUSPEND',
+}
+
+EV = struct.Struct('=qqHHi')   # Linux LP64 struct input_event (24 B): sec, usec, type, code, value
+KEY_POWER, KEY_VOLUP, KEY_VOLDOWN = 116, 115, 114
+EV_KEY = 1
+
+
+def _ioc(direction, nr, size, typ=0x70):
+    # asm-generic ioctl encoding (arm64): dir in bits 30..31, size in 16..29, type in 8..15, nr in 0..7
+    return (direction << 30) | (size << 16) | (typ << 8) | nr
+
+
+# 5cbc include/uapi/linux/rtc.h: RTC_RD_TIME _IOR('p',0x09,rtc_time[9*int]=36B),
+# RTC_WKALM_SET _IOW('p',0x0f,rtc_wkalrm=40B), RTC_WKALM_RD _IOR('p',0x10,rtc_wkalrm=40B)
+RTC_RD_TIME = _ioc(2, 0x09, 36)
+RTC_WKALM_SET = _ioc(1, 0x0F, 40)
+RTC_WKALM_RD = _ioc(2, 0x10, 40)
+RTC_TIME_FMT = '<9i'
+RTC_WKALRM_FMT = '<BB2x9i'
+
+
+def rtc_time_to_epoch(vals):
+    # struct rtc_time: sec, min, hour, mday, mon (0-based), year (since 1900), wday, yday, isdst.  Kernel rtc_tm_to_time64 uses UTC.
+    return int(calendar.timegm((int(vals[5]) + 1900, int(vals[4]) + 1, int(vals[3]), int(vals[2]), int(vals[1]), int(vals[0]))))
+
+
+def epoch_to_rtc_time(epoch):
+    t = time.gmtime(int(epoch))
+    # python tm_wday is Monday=0 -> C tm_wday Sunday=0; python tm_yday is 1-based -> C 0-based
+    return (t.tm_sec, t.tm_min, t.tm_hour, t.tm_mday, t.tm_mon - 1, t.tm_year - 1900,
+            (t.tm_wday + 1) % 7, t.tm_yday - 1, 0)
+
+
+def pack_wkalrm(enabled, epoch):
+    return struct.pack(RTC_WKALRM_FMT, 1 if enabled else 0, 0, *epoch_to_rtc_time(epoch))
+
+
+def parse_cal_bytes(raw):
+    """Validate one PROX_PS_* payload exactly like kernel syncboss_powerstate.c read_cal_int (size < 16, kstrtou32 base 10)."""
+    if raw is None or len(raw) == 0 or len(raw) >= 16:
+        raise ValueError('cal file size %s out of range (need 1..15 bytes)' % (len(raw) if raw is not None else None))
+    try:
+        s = raw.decode('ascii')
+    except UnicodeDecodeError as e:
+        raise ValueError('non-ascii cal bytes')
+    t = s.strip()
+    if not CAL_RE.match(t):
+        raise ValueError('not an unsigned decimal integer: %r' % t)
+    v = int(t, 10)
+    if v > 0xFFFFFFFF:
+        raise ValueError('u32 overflow: %d' % v)
+    return v
+
+
+def clamp_int(text, default, lo, hi):
+    try:
+        v = int(str(text).strip(), 10)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, v))
+
+
+class PreflightError(Exception):
+    pass
+
+
+class SleepInterrupted(Exception):
+    pass
+
+
+def default_run_cmd(args, timeout=15, env=None, input_text=None):
+    try:
+        r = subprocess.run(args, timeout=timeout, env=env, input=input_text,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout or '', r.stderr or ''
+    except subprocess.TimeoutExpired as e:
+        return 124, (e.stdout or '') if isinstance(e.stdout, str) else '', 'timeout after %ss' % timeout
+    except OSError as e:
+        return 127, '', str(e)
+
+
+class SleepSession:
+    def __init__(self, root='', run_cmd=None, sleep_fn=None, mono_fn=None, ioctl_fn=None,
+                 select_fn=None, popen_fn=None):
+        self.root = root.rstrip('/')
+        self._run_cmd = run_cmd or default_run_cmd
+        self.sleep = sleep_fn or time.sleep
+        self.mono = mono_fn or time.monotonic
+        if ioctl_fn is None:
+            ioctl_fn = lambda fd, req, buf, mutate=True: fcntl.ioctl(fd, req, buf, mutate)
+        self.ioctl_fn = ioctl_fn
+        self.select_fn = select_fn or select.select
+        self.popen_fn = popen_fn or subprocess.Popen
+
+        self.run_dir = self.p(RUN_DIR)
+        self.q2_dir = self.p(Q2_DIR)
+        self.ignore_path = os.path.join(self.run_dir, 'ignore')
+        self.wake_path = os.path.join(self.run_dir, 'wake')
+        self.state_path = os.path.join(self.run_dir, 'state')
+        self.lock_path = self.p('/run/q2sleep.lock')
+        self.log_path = self.p('/var/log/q2/sleep.txt')
+        self.state = 'init'
+        self.lock_fd = None
+        self.stop_requested = False
+        self._old_sig = {}
+        self.ignore_active = False
+        self.kms_blanked = False
+        self.audio_token = None
+        self.stats_before = {}
+
+    # ---- filesystem / logging helpers -------------------------------------------------------------
+
+    def p(self, path):
+        return self.root + path if self.root else path
+
+    @staticmethod
+    def write_bytes(path, data):
+        with open(path, 'wb') as f:
+            f.write(data)
+            f.flush()
+
+    @staticmethod
+    def read_bytes(path):
+        with open(path, 'rb') as f:
+            return f.read()
+
+    def read_text(self, path, default=None):
+        try:
+            return self.read_bytes(path).decode('utf-8', 'replace').strip()
+        except OSError:
+            return default
+
+    def unlink_quiet(self, path):
+        try:
+            os.unlink(path)
+            return True
+        except OSError:
+            return False
+
+    def kmsg(self, msg):
+        try:
+            fd = os.open(self.p('/dev/kmsg'), os.O_WRONLY | os.O_CLOEXEC)
+            try:
+                os.write(fd, msg.encode('utf-8', 'replace')[:900] + b'\n')
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+    def log(self, msg, to_kmsg=False):
+        line = '%s %s' % (time.strftime('%H:%M:%S'), msg)
+        try:
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+            with open(self.log_path, 'a', encoding='utf-8', newline='\n') as f:
+                f.write(line + '\n')
+                f.flush()
+        except Exception:
+            pass
+        try:
+            sys.stdout.write(line + '\n')
+            sys.stdout.flush()
+        except Exception:
+            pass
+        if to_kmsg:
+            self.kmsg('q2sleep: ' + msg)
+
+    def set_state(self, s):
+        self.state = s
+        try:
+            os.makedirs(self.run_dir, exist_ok=True)
+            tmp = self.state_path + '.tmp'
+            self.write_bytes(tmp, (s + '\n').encode('utf-8'))
+            os.replace(tmp, self.state_path)
+        except OSError:
+            pass
+
+    def has_flag(self, name):
+        return os.path.exists(os.path.join(self.q2_dir, name))
+
+    def flag_on(self, name):
+        if os.environ.get(ENV_FLAG_MAP.get(name, 'Q2SLEEP_' + name.upper()), '') == '1':
+            return True
+        return self.has_flag(name)
+
+    def flag_int(self, name, default, lo, hi):
+        if name == 'sleeptimeout' and os.environ.get('Q2SLEEP_TIMEOUT'):
+            return clamp_int(os.environ.get('Q2SLEEP_TIMEOUT'), default, lo, hi)
+        return clamp_int(self.read_text(os.path.join(self.q2_dir, name)), default, lo, hi)
+
+    def mode_from_flags(self):
+        if self.has_flag('sleepstandby'):
+            return 'standby'
+        if self.has_flag('allowsuspend'):
+            return 'deep'
+        return 'none'
+
+    def mem_sleep_mode(self):
+        m = os.environ.get('Q2SLEEP_MODE') or self.read_text(os.path.join(self.q2_dir, 'sleepmode')) or 'deep'
+        m = m.strip().lower()
+        return m if m in ('deep', 's2idle') else 'deep'
+
+    # ---- process / signal / lock lifecycle --------------------------------------------------------
+
+    def _run(self, args, timeout=15, env=None):
+        return self._run_cmd(args, timeout=timeout, env=env)
+
+    def install_signals(self):
+        def _handler(signum, _frame):
+            self.stop_requested = True
+            raise SleepInterrupted('signal %d' % signum)
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            try:
+                self._old_sig[sig] = signal.signal(sig, _handler)
+            except (ValueError, OSError, RuntimeError):
+                pass
+
+    def restore_signals(self):
+        for sig, h in list(self._old_sig.items()):
+            try:
+                signal.signal(sig, h)
+            except Exception:
+                pass
+        self._old_sig = {}
+
+    def acquire_lock(self):
+        try:
+            os.makedirs(self.run_dir, exist_ok=True)
+        except OSError:
+            pass
+        try:
+            self.lock_fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            if self.lock_fd is not None:
+                try:
+                    os.close(self.lock_fd)
+                except OSError:
+                    pass
+                self.lock_fd = None
+            self.lock_error = str(e)
+            return False
+        # We hold the lock: no other live q2sleep instance exists, so any leftover ignore/wake flag is stale.
+        self.unlink_quiet(self.ignore_path)
+        self.ignore_active = False
+        self.unlink_quiet(self.wake_path)
+        return True
+
+    def release_lock(self):
+        if self.lock_fd is not None:
+            try:
+                fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self.lock_fd)
+            except OSError:
+                pass
+            self.lock_fd = None
+
+    def touch_ignore(self):
+        if not self.ignore_active:
+            return
+        try:
+            now = time.time()
+            os.utime(self.ignore_path, (now, now))
+        except OSError:
+            pass
+
+    def make_ignore(self):
+        os.makedirs(self.run_dir, exist_ok=True)
+        # q2buttons validates this PID and /proc/<pid>/cmdline, so the marker never expires while frozen in suspend.
+        self.write_bytes(self.ignore_path, ('%d\n' % os.getpid()).encode('ascii'))
+        self.ignore_active = True
+        self.touch_ignore()
+
+    def drop_ignore(self):
+        if self.ignore_active or os.path.exists(self.ignore_path):
+            self.unlink_quiet(self.ignore_path)
+        self.ignore_active = False
+
+    # ---- q2kmsd control socket / audio / buttons --------------------------------------------------
+
+    def kms_ctl(self, cmd, timeout=4.0, tries=3):
+        sp = self.p(KMS_SOCK)
+        if not os.path.exists(sp):
+            return False, 'no %s socket' % KMS_SOCK
+        last = 'no reply'
+        for attempt in range(max(1, tries)):
+            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                c.settimeout(timeout)
+                c.connect(sp)
+                c.sendall(cmd.encode('ascii') + b'\n')
+                data = b''
+                while len(data) < 256 and not data.endswith(b'\n'):
+                    chunk = c.recv(128)
+                    if not chunk:
+                        break
+                    data += chunk
+                r = data.decode('utf-8', 'replace').strip()
+                if r.startswith('OK'):
+                    return True, r
+                last = r or 'empty reply'
+            except (OSError, socket.timeout) as e:
+                last = str(e)
+            finally:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            if attempt + 1 < max(1, tries):
+                self.sleep(0.25)
+        return False, last
+
+    def user_env(self):
+        try:
+            pw = pwd.getpwnam('steamos')
+            uid, home = pw.pw_uid, pw.pw_dir
+        except KeyError:
+            uid, home = 1000, '/home/steamos'
+        return dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % uid, HOME=home)
+
+    def as_user(self, args, timeout=6):
+        return self._run(['runuser', '-u', 'steamos', '--'] + args, timeout=timeout, env=self.user_env())
+
+    def mute_audio(self):
+        # Returns a token only if WE muted a previously-unmuted sink.  Never fails standby on audio errors.
+        if self.flag_on('sleepnomute'):
+            self.log('audio: left alone (sleepnomute flag/env)')
+            return None
+        if not os.path.exists(self.p('/usr/bin/pactl')):
+            return None
+        try:
+            rc, out, _ = self.as_user(['pactl', 'get-sink-mute', '@DEFAULT_SINK@'])
+            if rc != 0 or 'mute:' not in out.lower():
+                self.log('audio: get-sink-mute unavailable (rc=%d) - leaving audio as-is' % rc)
+                return None
+            if 'yes' in out.lower().split('mute:', 1)[1]:
+                self.log('audio: sink was already muted - leaving as-is (will not unmute on wake)')
+                return None
+            rc, _, err = self.as_user(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', '1'])
+            if rc == 0:
+                self.log('audio: muted default sink (will unmute on wake)')
+                return 'muted_by_us'
+            self.log('audio: set-sink-mute failed: %s' % err.strip()[:120])
+        except Exception as e:
+            self.log('audio: mute skipped (%s)' % e)
+        return None
+
+    def unmute_audio(self, token):
+        if token != 'muted_by_us':
+            return
+        try:
+            rc, _, err = self.as_user(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', '0'])
+            self.log('audio: restore unmute rc=%d %s' % (rc, err.strip()[:120] if rc else ''))
+        except Exception as e:
+            self.log('audio: restore unmute exception: %s' % e)
+
+    def input_devices(self):
+        out = {}
+        name = None
+        try:
+            txt = self.read_bytes(self.p('/proc/bus/input/devices')).decode('utf-8', 'replace')
+        except OSError:
+            return out
+        for line in txt.splitlines():
+            if line.startswith('N: Name='):
+                name = line.split('=', 1)[1].strip().strip('"')
+            elif line.startswith('H: Handlers=') and name:
+                for h in line.split('=', 1)[1].split():
+                    if h.startswith('event') and (name in ('qpnp_pon', 'gpio-keys') or 'pon' in name):
+                        out[self.p('/dev/input/' + h)] = name
+        return out
+
+    def open_input_fds(self):
+        fds = {}
+        for path in self.input_devices():
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                fds[fd] = path
+            except OSError as e:
+                self.log('button input %s open failed: %s' % (path, e))
+        return fds
+
+    def drain_fds(self, fds):
+        for fd in list(fds):
+            for _ in range(8):
+                try:
+                    b = os.read(fd, EV.size * 32)
+                    if len(b) < EV.size * 4:
+                        break
+                except OSError:
+                    break
+
+    def close_fds(self, fds):
+        for fd in list(fds):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fds.pop(fd, None)
+
+    # ---- Tier 1: safe awake standby (never enters kernel suspend) ---------------------------------
+
+    def run_standby(self):
+        reason = 'completed'
+        rc_final = 0
+        in_fds = {}
+        timeout_s = self.flag_int('sleeptimeout', 600, 15, 3600)
+        min_dwell = 2.0
+        self.set_state('standby-enter')
+        self.log('standby starting: SAFE AWAKE standby (never writes /sys/power/state); timeout=%ds' % timeout_s,
+                 to_kmsg=True)
+        try:
+            self.make_ignore()
+            in_fds = self.open_input_fds()
+            self.log('standby listening on %d input device(s); wake file %s' % (len(in_fds), self.p('/run/q2sleep/wake')))
+            self.audio_token = self.mute_audio()
+            ok, msg = self.kms_ctl('PAUSE', timeout=4.0, tries=3)
+            self.kms_blanked = ok
+            if ok:
+                self.log('panel blanked via q2kmsd (%s)' % msg, to_kmsg=True)
+            else:
+                self.log('panel blank skipped/failed (%s) - continuing CPU-awake standby without blanking' % msg)
+            self.set_state('standby')
+            t0 = self.mono()
+            deadline = t0 + timeout_s
+            last_touch = t0
+            self.drain_fds(in_fds)
+            try:
+                while True:
+                    if self.stop_requested:
+                        reason = 'signal/term'
+                        break
+                    now = self.mono()
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        reason = 'timeout after %d s' % timeout_s
+                        break
+                    if now - last_touch >= 2.0:
+                        self.touch_ignore()
+                        last_touch = now
+                    try:
+                        r, _, _ = self.select_fn(list(in_fds.keys()), [], [], min(1.0, max(0.05, remaining)))
+                    except InterruptedError:
+                        continue
+                    if os.path.exists(self.wake_path):
+                        self.unlink_quiet(self.wake_path)
+                        reason = 'wake file'
+                        break
+                    hit = False
+                    for fd in r:
+                        try:
+                            data = os.read(fd, EV.size * 64)
+                        except OSError as e:
+                            if getattr(e, 'errno', None) in (errno.EBADF, errno.ENXIO, errno.EIO):
+                                try:
+                                    os.close(fd)
+                                except OSError:
+                                    pass
+                                in_fds.pop(fd, None)
+                            continue
+                        for off in range(0, len(data) - EV.size + 1, EV.size):
+                            _, _, typ, code, val = EV.unpack_from(data, off)
+                            if typ != EV_KEY or val != 1 or code not in (KEY_POWER, KEY_VOLUP, KEY_VOLDOWN):
+                                continue
+                            if self.mono() - t0 < min_dwell:
+                                self.log('ignored early button code=%d during %.1fs minimum dwell' % (code, min_dwell))
+                                continue
+                            kname = {KEY_POWER: 'power', KEY_VOLUP: 'vol+', KEY_VOLDOWN: 'vol-'}.get(code, str(code))
+                            reason = 'button %s' % kname
+                            hit = True
+                            break
+                        if hit:
+                            break
+                    if hit:
+                        break
+            except SleepInterrupted:
+                reason = 'signal'
+            self.log('standby waking: %s' % reason)
+        except SleepInterrupted:
+            reason = 'signal'
+        except Exception as e:
+            reason = 'error: %s' % e
+            rc_final = 1
+            self.log('standby exception: %s\n%s' % (e, traceback.format_exc()))
+        finally:
+            self.set_state('standby-restore')
+            try:
+                ok, msg = self.kms_ctl('ON', timeout=4.0, tries=3)
+                self.kms_blanked = False
+                self.log('panel restore (ON): ok=%s %s' % (ok, msg), to_kmsg=True)
+                if not ok:
+                    self.log('WARNING: panel restore via socket failed; manual recovery: sudo /usr/bin/q2kms on')
+            except Exception as e:
+                self.log('panel restore exception: %s' % e)
+            try:
+                self.unmute_audio(self.audio_token)
+            except Exception as e:
+                self.log('audio restore exception: %s' % e)
+            self.audio_token = None
+            try:
+                self.close_fds(in_fds)
+            except Exception:
+                pass
+            try:
+                # Keep q2buttons ignoring button events during a short cooldown so the wake press cannot also
+                # trigger Steam's power menu (or long-press poweroff) on release.
+                self.touch_ignore()
+                self.sleep(1.0)
+            except Exception:
+                pass
+            try:
+                self.drop_ignore()
+            except Exception:
+                pass
+            self.set_state('idle')
+            self.log('standby finished (%s, rc=%d)' % (reason, rc_final), to_kmsg=True)
+        return rc_final
+
+    # ---- RTC self-wake alarm (sysfs wakealarm + /dev/rtc0 ioctl fallback) --------------------------
+
+    def rtc_arm_sysfs(self, delta_s):
+        wa = self.p('/sys/class/rtc/rtc0/wakealarm')
+        if not os.path.exists(wa):
+            return False
+        # Write 0 first: wakealarm_store returns -EBUSY for a new time if an alarm is already enabled.
+        self.write_bytes(wa, b'0\n')
+        # "+N" is relative to RTC's own hardware clock (immune to system wall-clock offset).
+        self.write_bytes(wa, ('+%d\n' % int(delta_s)).encode('ascii'))
+        rb = self.read_text(wa) or ''
+        if rb.isdigit() and int(rb) > 0:
+            self.log('RTC wakealarm armed via sysfs for +%d s (wakealarm=%s)' % (delta_s, rb))
+            return True
+        raise PreflightError('sysfs wakealarm read-back not enabled: %r' % rb)
+
+    def rtc_arm_ioctl(self, delta_s):
+        dev = self.p('/dev/rtc0')
+        if not os.path.exists(dev):
+            return False
+        fd = os.open(dev, os.O_RDWR | os.O_CLOEXEC)
+        try:
+            tbuf = bytearray(36)
+            self.ioctl_fn(fd, RTC_RD_TIME, tbuf, True)
+            now_vals = struct.unpack(RTC_TIME_FMT, bytes(tbuf))
+            target = rtc_time_to_epoch(now_vals) + int(delta_s)
+            abuf = bytearray(pack_wkalrm(1, target))
+            self.ioctl_fn(fd, RTC_WKALM_SET, abuf, True)
+            rbuf = bytearray(40)
+            self.ioctl_fn(fd, RTC_WKALM_RD, rbuf, True)
+            fields = struct.unpack(RTC_WKALRM_FMT, bytes(rbuf))
+            if fields[0] == 1 and rtc_time_to_epoch(fields[2:]) == target:
+                self.log('RTC wakealarm armed via /dev/rtc0 ioctl for +%d s (verified)' % delta_s)
+                return True
+            raise PreflightError('RTC_WKALM_RD verification failed (enabled=%d)' % fields[0])
+        finally:
+            os.close(fd)
+
+    def arm_rtc(self, delta_s):
+        try:
+            if self.rtc_arm_sysfs(delta_s):
+                return True
+        except (OSError, PreflightError) as e:
+            self.log('RTC sysfs wakealarm arm failed (%s) - trying /dev/rtc0 ioctl fallback' % e)
+        try:
+            if self.rtc_arm_ioctl(delta_s):
+                return True
+        except (OSError, PreflightError) as e:
+            self.log('RTC ioctl wakealarm arm failed: %s' % e)
+        raise PreflightError('could not arm and verify an RTC self-wake alarm; refusing deep suspend without self-wake')
+
+    def disarm_rtc(self):
+        errors = []
+        wa = self.p('/sys/class/rtc/rtc0/wakealarm')
+        if os.path.exists(wa):
+            try:
+                self.write_bytes(wa, b'0\n')
+                rb = self.read_text(wa) or ''
+                if rb == '' or not rb.isdigit():
+                    self.log('RTC wakealarm disarmed via sysfs')
+                    return True
+            except OSError as e:
+                errors.append(str(e))
+        dev = self.p('/dev/rtc0')
+        if os.path.exists(dev):
+            try:
+                fd = os.open(dev, os.O_RDWR | os.O_CLOEXEC)
+                try:
+                    tbuf = bytearray(36)
+                    self.ioctl_fn(fd, RTC_RD_TIME, tbuf, True)
+                    now = rtc_time_to_epoch(struct.unpack(RTC_TIME_FMT, bytes(tbuf)))
+                    abuf = bytearray(pack_wkalrm(0, now + 300))
+                    self.ioctl_fn(fd, RTC_WKALM_SET, abuf, True)
+                finally:
+                    os.close(fd)
+                self.log('RTC wakealarm disarmed via /dev/rtc0 ioctl')
+                return True
+            except OSError as e:
+                errors.append(str(e))
+        self.log('WARNING: RTC wakealarm disarm failed (%s) - alarm was one-shot and harmless' % '; '.join(errors))
+        return False
+
+    # ---- preflight diagnostics / blockers ---------------------------------------------------------
+
+    def read_suspend_stats(self):
+        d = self.p('/sys/power/suspend_stats')
+        out = {}
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return out
+        for n in names:
+            v = self.read_text(os.path.join(d, n))
+            if v is not None and '\n' not in v and len(v) < 120:
+                out[n] = v
+        return out
+
+    def log_power_state_snapshot(self, label):
+        wl = self.read_text(self.p('/sys/power/wake_lock'))
+        wc = self.read_text(self.p('/sys/power/wakeup_count'))
+        self.log('%s: wake_lock=%r wakeup_count=%r' % (label, (wl or '')[:200], wc))
+
+    def ttyhs_holders(self):
+        # Return list of (pid, comm, tty_path) holding a non-console /dev/ttyHS* open.
+        holders = []
+        proc = self.p('/proc')
+        try:
+            pids = [d for d in os.listdir(proc) if d.isdigit()]
+        except OSError:
+            return holders
+        for pid_s in pids:
+            fdd = os.path.join(proc, pid_s, 'fd')
+            try:
+                fds = os.listdir(fdd)
+            except OSError:
+                continue
+            for f in fds:
+                try:
+                    tgt = os.readlink(os.path.join(fdd, f))
+                except OSError:
+                    continue
+                if tgt.startswith('/dev/ttyHS') and tgt[len('/dev/ttyHS'):].isdigit():
+                    try:
+                        comm = self.read_text(os.path.join(proc, pid_s, 'comm')) or ''
+                    except Exception:
+                        comm = ''
+                    holders.append((int(pid_s), comm, tgt))
+                    break
+        return holders
+
+    def handle_bt_preflight(self):
+        holders = self.ttyhs_holders()
+        if not holders:
+            return False
+        if not self.flag_on('sleepbt_off'):
+            raise PreflightError(
+                'non-console UART open (%s): qcom_geni_serial_sys_suspend_noirq returns -EBUSY when a ttyHS port is open, '
+                'so deep suspend would abort at suspend_noirq.  Cleanest fix: touch /var/lib/q2/nobt and reboot into the '
+                'RAM-only deep test (BT never opens ttyHS0).  Or touch /var/lib/q2/sleepbt_off to let q2sleep detach '
+                'q2btattach for this test and re-attach it on resume.' % holders)
+        self.log('sleepbt_off: releasing ttyHS* from %s (stopping bluetooth.service, SIGTERM q2btattach)' % holders)
+        self._run(['systemctl', 'stop', 'bluetooth.service'], timeout=15)
+        pids = sorted(set(h[0] for h in holders))
+        for pid in pids:
+            if pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        t0 = self.mono()
+        while self.ttyhs_holders() and self.mono() - t0 < 5.0:
+            self.sleep(0.25)
+        rem = self.ttyhs_holders()
+        for pid, _, _ in rem:
+            if pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        t0 = self.mono()
+        while self.ttyhs_holders() and self.mono() - t0 < 3.0:
+            self.sleep(0.25)
+        rem = self.ttyhs_holders()
+        if rem:
+            raise PreflightError('ttyHS* still held open after sleepbt_off attempts: %s' % rem)
+        self.log('ttyHS* released cleanly')
+        return True
+
+    def stop_island_for_deep(self):
+        rc, _, _ = self._run(['systemctl', 'is-active', '--quiet', 'q2-island.service'], timeout=10)
+        if rc != 0:
+            self.log('q2-island.service is not active - no island stop needed')
+            return False
+        self.set_state('stopping-island')
+        self.log('stopping q2-island.service cleanly (closes SyncBoss streams, disarms MCU prox, unmounts read-only island)')
+        rc, out, err = self._run(['systemctl', 'stop', 'q2-island.service'], timeout=85)
+        self.log('q2-island.service stop rc=%d %s %s' % (rc, (out or '').strip()[-200:], (err or '').strip()[-200:]))
+        self.sleep(1.0)
+        return True
+
+    # ---- prox wake (optional, /var/lib/q2/sleepprox) -----------------------------------------------
+
+    def find_persist_part(self):
+        pd = self.p('/dev/disk/by-partlabel/persist')
+        if os.path.exists(pd):
+            return os.path.realpath(pd)
+        sysblk = self.p('/sys/class/block')
+        try:
+            for name in sorted(os.listdir(sysblk)):
+                txt = self.read_text(os.path.join(sysblk, name, 'uevent')) or ''
+                if 'PARTNAME=persist\n' in txt + '\n':
+                    return self.p('/dev/' + name)
+        except OSError:
+            pass
+        return None
+
+    def read_prox_cal_readonly(self):
+        """Read the 4 PROX_PS_* files from persist via losetup -r + ext4 ro,noload; unmount and detach loop at once."""
+        part = self.find_persist_part()
+        if not part:
+            raise RuntimeError('persist block device not found (/dev/disk/by-partlabel/persist)')
+        rc, out, err = self._run(['losetup', '-r', '-f', '--show', part], timeout=15)
+        loop_dev = (out or '').strip().splitlines()[-1].strip() if (out or '').strip() else ''
+        if rc != 0 or not loop_dev.startswith('/dev/loop'):
+            raise RuntimeError('losetup -r failed for persist: rc=%d %s' % (rc, (err or '').strip()[:160]))
+        mp = os.path.join(self.run_dir, 'persist')
+        mounted = False
+        cal = {}
+        try:
+            os.makedirs(mp, exist_ok=True)
+            rc, _, err = self._run(['mount', '-t', 'ext4', '-o', 'ro,noload', loop_dev, mp], timeout=20)
+            if rc != 0:
+                raise RuntimeError('read-only ro,noload mount of persist failed: rc=%d %s' % (rc, (err or '').strip()[:160]))
+            mounted = True
+            for name in PROX_FW_NAMES:
+                fp = os.path.join(mp, name)
+                if os.path.islink(fp):
+                    tgt = os.readlink(fp)
+                    if not tgt.startswith('/'):
+                        fp = os.path.normpath(os.path.join(mp, tgt))
+                    else:
+                        raise RuntimeError('%s on persist is an absolute symlink (%s) - refusing' % (name, tgt))
+                raw = self.read_bytes(fp)
+                v = parse_cal_bytes(raw)
+                # Serve canonical decimal ASCII bytes (<16 B), what kernel kstrtou32 expects
+                cal[name] = str(v).encode('ascii')
+            self.log('prox cal read from persist (read-only loop, unmounted immediately): %s' %
+                     ', '.join('%s=%s' % (k, cal[k].decode('ascii')) for k in PROX_FW_NAMES))
+        finally:
+            if mounted:
+                rc1, _, _ = self._run(['umount', mp], timeout=15)
+                if rc1 != 0:
+                    self.sleep(0.5)
+                    rc2, _, _ = self._run(['umount', mp], timeout=15)
+                    if rc2 != 0:
+                        self.log('WARNING: persist umount retry failed (loop left attached, never written)')
+            rc_d1, _, _ = self._run(['losetup', '-d', loop_dev], timeout=10)
+            if rc_d1 != 0:
+                self.sleep(0.3)
+                self._run(['losetup', '-d', loop_dev], timeout=10)
+            try:
+                os.rmdir(mp)
+            except OSError:
+                pass
+        return cal
+
+    def serve_firmware_once(self, fw_root, cal, served):
+        """One pass over /sys/class/firmware/* serving ONLY the 4 PROX_PS_* names; refusing everything else with -1."""
+        try:
+            entries = sorted(os.listdir(fw_root))
+        except OSError:
+            return 0
+        n = 0
+        for d in entries:
+            if d == 'timeout' or d in served:
+                continue
+            ddir = os.path.join(fw_root, d)
+            lp = os.path.join(ddir, 'loading')
+            if not os.path.isfile(lp):
+                continue
+            name = d.replace('!', '/')
+            try:
+                if name in cal:
+                    self.write_bytes(lp, b'1\n')
+                    self.write_bytes(os.path.join(ddir, 'data'), cal[name])
+                    self.write_bytes(lp, b'0\n')
+                    self.log('prox firmware served %s (%d bytes)' % (name, len(cal[name])))
+                else:
+                    # Refuse fast so no unrelated requester stalls on a 30 s timeout; never uploads an image.
+                    self.write_bytes(lp, b'-1\n')
+                    self.log('prox firmware window refused non-prox request %s (-1)' % name)
+                served.add(d)
+                n += 1
+            except OSError as e:
+                self.log('prox firmware handling error on %s: %s' % (name, e))
+                served.add(d)
+        return n
+
+    def open_prox_powerstate(self, cal):
+        """Open /dev/syncboss_powerstate0 while serving cal over /sys/class/firmware; return open fd (kept open)."""
+        fw_root = self.p('/sys/class/firmware')
+        fw_timeout = os.path.join(fw_root, 'timeout')
+        old_fwt = self.read_text(fw_timeout)
+        if old_fwt is not None:
+            try:
+                self.write_bytes(fw_timeout, b'30\n')
+            except OSError:
+                pass
+        stop_open = {}
+        open_done = threading.Event()
+
+        def _opener():
+            try:
+                fd = os.open(self.p(PROX_DEV), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                stop_open['fd'] = fd
+                if stop_open.get('abandon'):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    stop_open.pop('fd', None)
+            except Exception as e:
+                stop_open['err'] = e
+            finally:
+                open_done.set()
+
+        th = threading.Thread(target=_opener, name='q2sleep-prox-open', daemon=True)
+        th.start()
+        served = set()
+        deadline = self.mono() + 35.0
+        try:
+            while not open_done.is_set() and self.mono() < deadline:
+                self.serve_firmware_once(fw_root, cal, served)
+                if open_done.is_set():
+                    break
+                self.sleep(0.02)
+            th.join(timeout=5.0)
+        finally:
+            if old_fwt is not None:
+                try:
+                    self.write_bytes(fw_timeout, (old_fwt + '\n').encode('ascii'))
+                except OSError:
+                    pass
+            if not open_done.is_set():
+                stop_open['abandon'] = True
+        if 'fd' not in stop_open:
+            raise RuntimeError('opening %s failed or timed out: %s' % (PROX_DEV, stop_open.get('err', 'timeout')))
+        fd = stop_open['fd']
+        # With streaming_client_count == 0 after open(), syncboss_suspend/resume are no-ops and only our fd keeps
+        # mcu_client_count >= 1 (regulators on, MCU asleep with prox armed).  Drain initial powerstate_last_evt.
+        try:
+            b = os.read(fd, 4096)
+            self.log('powerstate0 initial fifo read: %d bytes (kept open across suspend)' % len(b))
+        except OSError:
+            pass
+        self.log('prox wake armed: holding /dev/syncboss_powerstate0 fd %d open (uncover then cover prox to test)' % fd,
+                 to_kmsg=True)
+        return fd
+
+    def setup_prox_wake(self):
+        try:
+            cal = self.read_prox_cal_readonly()
+        except Exception as e:
+            self.log('prox cal unavailable (%s) - NOT opening powerstate0 (protects sticky prox_cal_read_attempted); '
+                     'continuing deep with power-button + RTC wake' % e)
+            return None
+        try:
+            return self.open_prox_powerstate(cal)
+        except Exception as e:
+            self.log('prox powerstate0 open failed (%s) - continuing deep with power-button + RTC wake' % e)
+            return None
+
+    # ---- Tier 2: experimental deep (mem) suspend --------------------------------------------------
+
+    def run_deep(self):
+        reason = 'completed'
+        rc_final = 0
+        rtc_armed = False
+        prox_fd = None
+        island_stopped_by_us = False
+        bt_stopped = False
+        cfg_dropin = self.p('/run/systemd/sleep.conf.d/zz-q2sleep.conf')
+        cfg_written = False
+        orig_mem_sleep_current = None
+        rtc_timeout = self.flag_int('sleeptimeout', 120, 20, 1800)
+        mode = self.mem_sleep_mode()
+
+        self.set_state('deep-preflight')
+        self.log('deep test starting (EXPERIMENTAL / UNVERIFIED ON HARDWARE): MemorySleepMode=%s, RTC self-wake=%ds' %
+                 (mode, rtc_timeout), to_kmsg=True)
+        try:
+            # 1. Kernel support checks before touching island or audio
+            st = self.read_text(self.p('/sys/power/state'))
+            # state_show brackets the currently selected label, e.g. "s2idle [mem]"; strip brackets before token match.
+            if not st or 'mem' not in [t.strip('[]') for t in st.split()]:
+                raise PreflightError('/sys/power/state does not offer mem (%r)' % st)
+            ms = self.read_text(self.p('/sys/power/mem_sleep'))
+            if ms is None:
+                raise PreflightError('/sys/power/mem_sleep missing (kernel suspend mode selector unavailable)')
+            labels = [t.strip('[]') for t in ms.split()]
+            if mode not in labels:
+                raise PreflightError('/sys/power/mem_sleep does not offer %s (%r)' % (mode, ms))
+            for t in ms.split():
+                if t.startswith('[') and t.endswith(']'):
+                    orig_mem_sleep_current = t.strip('[]')
+            ss = self.p(SYSTEMD_SLEEP)
+            if not os.path.exists(ss):
+                raise PreflightError('%s missing on rootfs' % SYSTEMD_SLEEP)
+            autosleep = self.read_text(self.p('/sys/power/autosleep'))
+            if autosleep and autosleep != 'off':
+                raise PreflightError('/sys/power/autosleep is %r (expected off)' % autosleep)
+            rct, _, _ = self._run(['systemctl', 'is-active', '--quiet', 'q2-testguard.service'], timeout=10)
+            if rct == 0:
+                raise PreflightError('q2-testguard.service is active (q2_test=1): refusing deep suspend so its 90 s '
+                                     'D-state watchdog cannot sysrq-reboot during/after suspend')
+            bt_stopped = self.handle_bt_preflight()
+
+            # 2. Set mem_sleep mode + runtime sleep.conf drop-in (overrides q2-nosuspend.conf AllowSuspend=no for
+            #    systemd-sleep; lives in /run tmpfs and is removed in finally).
+            ms_path = self.p('/sys/power/mem_sleep')
+            if os.path.exists(ms_path):
+                self.write_bytes(ms_path, (mode + '\n').encode('ascii'))
+                after_ms = self.read_text(ms_path) or ''
+                if ('[' + mode + ']') not in after_ms.split():
+                    raise PreflightError('failed to select %s in /sys/power/mem_sleep (now %r)' % (mode, after_ms))
+            os.makedirs(os.path.dirname(cfg_dropin), exist_ok=True)
+            conf = ('[Sleep]\nAllowSuspend=yes\nAllowHibernation=no\nAllowSuspendThenHibernate=no\n'
+                    'AllowHybridSleep=no\nSuspendState=mem\nMemorySleepMode=%s\n' % mode).encode('ascii')
+            self.write_bytes(cfg_dropin, conf)
+            cfg_written = True
+
+            # 3. Baseline diagnostics & RTC self-wake timer (mandatory before we commit to suspending)
+            self.log_power_state_snapshot('pre-deep (before island stop)')
+            lpm_sd = self.read_text(self.p('/sys/module/lpm_levels/parameters/sleep_disabled'))
+            self.log('/sys/module/lpm_levels/parameters/sleep_disabled=%r (CPU-idle gate only; left unchanged)' % lpm_sd)
+            self.stats_before = self.read_suspend_stats()
+            self.log('suspend_stats before: %s' % json.dumps(self.stats_before, sort_keys=True))
+            self.arm_rtc(rtc_timeout)
+            rtc_armed = True
+            self.make_ignore()
+
+            # 4. Cleanly stop tracking island (closes SyncBoss streams so syncboss_suspend is a no-op, MCU powers down)
+            island_stopped_by_us = self.stop_island_for_deep()
+            self.log_power_state_snapshot('pre-deep (after island stop)')
+
+            # 5. Optional proximity wake fd (held open across suspend so MCU stays powered with prox armed)
+            if self.flag_on('sleepprox'):
+                prox_fd = self.setup_prox_wake()
+            else:
+                self.log('prox wake not requested (no sleepprox flag) - MCU left off; power button + RTC alarm wake')
+
+            # 6. Flush logs to disk, then enter real kernel suspend via systemd-sleep
+            self._run(['sync'], timeout=20)
+            self.set_state('deep-suspending')
+            self.log('entering systemd-sleep suspend now (RTC self-wake at +%d s if not woken sooner)' % rtc_timeout,
+                     to_kmsg=True)
+            rc, out, err = self._run([ss, 'suspend'], timeout=max(600, rtc_timeout * 3))
+            self.kmsg('q2sleep: systemd-sleep returned rc=%d' % rc)
+            self.log('systemd-sleep returned rc=%d\nstdout:\n%s\nstderr:\n%s' % (rc, out, err), to_kmsg=True)
+            self.set_state('resuming')
+            reason = 'systemd-sleep rc=%d' % rc
+            if rc != 0:
+                rc_final = rc if rc > 0 and rc < 128 else 1
+
+            stats_after = self.read_suspend_stats()
+            self.log('suspend_stats after: %s' % json.dumps(stats_after, sort_keys=True))
+            # Dump relevant kernel log lines to a file so an untethered test is fully diagnosable afterwards.
+            drc, dout, _ = self._run(['dmesg'], timeout=10)
+            if drc == 0 and dout:
+                lines = dout.splitlines()[-4000:]
+                pm_lines = [l for l in lines if any(k in l.lower() for k in (
+                    'q2sleep', 'pm:', 'suspend', 'resume', 'wakeup', 'wake', 'syncboss', 'sde', 'psci', 'failed', 'rtc'))]
+                try:
+                    out_p = self.p('/var/log/q2/sleep-dmesg.txt')
+                    self.write_bytes(out_p, ('\n'.join(pm_lines[-600:]) + '\n').encode('utf-8', 'replace'))
+                    self.log('kernel PM/wake log lines written to /var/log/q2/sleep-dmesg.txt (%d lines)' % len(pm_lines[-600:]))
+                except OSError as e:
+                    self.log('could not write sleep-dmesg.txt: %s' % e)
+        except SleepInterrupted:
+            reason = 'interrupted by signal'
+            self.log('deep interrupted by signal before/during sleep call')
+        except PreflightError as e:
+            reason = 'preflight refused: %s' % e
+            rc_final = 2
+            self.log('DEEP REFUSED (nothing suspended): %s' % reason, to_kmsg=True)
+        except Exception as e:
+            reason = 'exception: %s' % e
+            rc_final = 1
+            self.log('deep exception: %s\n%s' % (e, traceback.format_exc()), to_kmsg=True)
+        finally:
+            # Every restore step is independent so no single failure can strand screen, alarm, prox or island.
+            self.set_state('deep-restore')
+            try:
+                if rtc_armed:
+                    self.disarm_rtc()
+            except Exception as e:
+                self.log('RTC disarm exception: %s' % e)
+            try:
+                if prox_fd is not None:
+                    try:
+                        os.set_blocking(prox_fd, False)
+                        data = os.read(prox_fd, 4096)
+                        self.log('powerstate0 post-resume fifo read: %d bytes' % len(data))
+                    except OSError:
+                        pass
+                    os.close(prox_fd)
+                    prox_fd = None
+                    self.log('closed powerstate0 fd (prox disabled, MCU power-down vote released before island restart)',
+                             to_kmsg=True)
+            except Exception as e:
+                self.log('prox fd close exception: %s' % e)
+            try:
+                if orig_mem_sleep_current and orig_mem_sleep_current != mode:
+                    ms_path = self.p('/sys/power/mem_sleep')
+                    if os.path.exists(ms_path):
+                        self.write_bytes(ms_path, (orig_mem_sleep_current + '\n').encode('ascii'))
+                        self.log('restored /sys/power/mem_sleep to %s' % orig_mem_sleep_current)
+            except Exception as e:
+                self.log('mem_sleep restore exception: %s' % e)
+            try:
+                if cfg_written:
+                    self.unlink_quiet(cfg_dropin)
+                    try:
+                        os.rmdir(os.path.dirname(cfg_dropin))
+                    except OSError:
+                        pass
+                    self.log('removed runtime sleep.conf drop-in')
+            except Exception as e:
+                self.log('runtime drop-in cleanup exception: %s' % e)
+            try:
+                if bt_stopped:
+                    self.sleep(1.0)
+                    btatt = self.p('/usr/bin/q2btattach')
+                    if os.path.exists(btatt) and os.path.exists(self.p('/dev/ttyHS0')) and not self.ttyhs_holders():
+                        if not self.flag_on('nobt'):
+                            out_f = open(self.log_path, 'a')
+                            try:
+                                self.popen_fn([btatt, '/dev/ttyHS0', '8'], stdout=out_f, stderr=subprocess.STDOUT,
+                                              start_new_session=True)
+                            finally:
+                                # popen child holds its own dup of the fd after spawn; close our handle
+                                try:
+                                    out_f.close()
+                                except Exception:
+                                    pass
+                            self.log('sleepbt_off: restarted q2btattach for BT re-attach (best-effort)')
+                            self.sleep(2.0)
+                    self._run(['systemctl', 'start', '--no-block', 'bluetooth.service'], timeout=15)
+                    self.log('sleepbt_off: bluetooth.service start issued')
+            except Exception as e:
+                self.log('BT restore exception: %s' % e)
+            try:
+                if island_stopped_by_us:
+                    # Critical: q2island-wait exits 0 immediately if /run/q2island.done exists!
+                    self.unlink_quiet(self.p('/run/q2island.done'))
+                    self.log('removed /run/q2island.done before restarting q2-island.service')
+                    rc_i, _, err_i = self._run(['systemctl', 'start', '--no-block', 'q2-island.service'], timeout=15)
+                    self.log('q2-island.service restart --no-block rc=%d %s' % (rc_i, (err_i or '').strip()[:120]))
+            except Exception as e:
+                self.log('island restart exception: %s' % e)
+            try:
+                self.touch_ignore()
+                self.sleep(1.5)
+                self.drop_ignore()
+            except Exception:
+                self.drop_ignore()
+            self.set_state('idle')
+            self.log('deep cycle finished (%s, rc=%d)' % (reason, rc_final), to_kmsg=True)
+        return rc_final
+
+    # ---- status / CLI entry -----------------------------------------------------------------------
+
+    def status_text(self):
+        lines = ['q2sleep status (read-only)']
+        for f in ('sleepstandby', 'allowsuspend', 'sleepprox', 'sleepbt_off', 'sleepnomute', 'nobt'):
+            lines.append('  /var/lib/q2/%-14s %s' % (f, 'present' if self.has_flag(f) else 'absent'))
+        stimeout = self.read_text(os.path.join(self.q2_dir, 'sleeptimeout'))
+        smode = self.read_text(os.path.join(self.q2_dir, 'sleepmode'))
+        lines.append('  sleeptimeout=%r sleepmode=%r' % (stimeout, smode))
+        envs = {k: v for k, v in os.environ.items() if k.startswith('Q2SLEEP_')}
+        lines.append('  env overrides: %s' % (json.dumps(envs, sort_keys=True) if envs else 'none'))
+        lines.append('  active mode from flags: %s' % self.mode_from_flags())
+        lines.append('  state file: %r' % self.read_text(self.state_path))
+        lines.append('  /sys/power/state: %r' % self.read_text(self.p('/sys/power/state')))
+        lines.append('  /sys/power/mem_sleep: %r' % self.read_text(self.p('/sys/power/mem_sleep')))
+        lines.append('  rtc wakealarm: %r' % self.read_text(self.p('/sys/class/rtc/rtc0/wakealarm')))
+        lines.append('  ttyHS open holders: %s' % (self.ttyhs_holders() or 'none'))
+        lines.append('  log: /var/log/q2/sleep.txt   wake standby now: sudo q2sleep wake   force unblank: sudo q2kms on')
+        return '\n'.join(lines)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cmd = argv[0] if argv else 'status'
+    s = SleepSession()
+    if cmd == 'status':
+        print(s.status_text())
+        return 0
+    if cmd == 'wake':
+        os.makedirs(s.run_dir, exist_ok=True)
+        s.write_bytes(s.wake_path, (str(time.time()) + '\n').encode('ascii'))
+        print('q2sleep: wake requested (%s)' % s.p('/run/q2sleep/wake'))
+        return 0
+    if cmd not in ('systemd', 'standby', 'deep'):
+        sys.stderr.write('usage: q2sleep [systemd|standby|deep|wake|status]\n')
+        return 64
+
+    s.install_signals()
+    try:
+        if not s.acquire_lock():
+            msg = 'another q2sleep instance is running (%s); refusing concurrent run' % getattr(s, 'lock_error', 'lock busy')
+            s.log(msg)
+            sys.stderr.write('q2sleep: %s\n' % msg)
+            return 2
+        try:
+            if cmd == 'systemd':
+                m = s.mode_from_flags()
+                if m == 'none':
+                    s.log('refusing systemd sleep: neither /var/lib/q2/sleepstandby nor /var/lib/q2/allowsuspend is present')
+                    return 1
+                return s.run_standby() if m == 'standby' else s.run_deep()
+            if cmd == 'standby':
+                return s.run_standby()
+            return s.run_deep()
+        finally:
+            s.release_lock()
+    finally:
+        s.restore_signals()
+
+
+if __name__ == '__main__':
+    sys.exit(main())
+Q2SLEEP_EOF
+chmod 755 "$NR/usr/bin/q2sleep"
+SLEEP_OPT=""
+if [ -e /var/lib/q2/sleepstandby ] || [ -e "$NR/var/lib/q2/sleepstandby" ]; then SLEEP_OPT=standby
+elif [ -e /var/lib/q2/allowsuspend ] || [ -e "$NR/var/lib/q2/allowsuspend" ]; then SLEEP_OPT=deep; fi
+rm -f "$NR/etc/systemd/sleep.conf.d/q2-sleep-test.conf"
+rm -f "$NR/etc/systemd/system/systemd-suspend.service.d/q2-sleep.conf"
+if [ -z "$SLEEP_OPT" ]; then
+  printf '[Sleep]\nAllowSuspend=no\nAllowHibernation=no\nAllowSuspendThenHibernate=no\nAllowHybridSleep=no\n' > "$NR/etc/systemd/sleep.conf.d/q2-nosuspend.conf"
+else
+  rm -f "$NR/etc/systemd/sleep.conf.d/q2-nosuspend.conf"
+  printf '[Sleep]\nAllowSuspend=yes\nAllowHibernation=no\nAllowSuspendThenHibernate=no\nAllowHybridSleep=no\nSuspendState=mem\nMemorySleepMode=deep\n' > "$NR/etc/systemd/sleep.conf.d/q2-sleep-test.conf"
+  mkdir -p "$NR/etc/systemd/system/systemd-suspend.service.d"
+  cat > "$NR/etc/systemd/system/systemd-suspend.service.d/q2-sleep.conf" <<'Q2SUSPDROP'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/q2sleep systemd
+TimeoutStartSec=86400
+Q2SUSPDROP
+  for _st in sleep.target suspend.target; do
+    if [ -L "/run/systemd/system/$_st" ] && [ "$(readlink /run/systemd/system/$_st)" = "/dev/null" ]; then rm -f "/run/systemd/system/$_st"; fi
+  done
+fi
 cat > "$NR/etc/systemd/system/q2-buttons.service" <<'Q2BUTTONS_UNIT'
 [Unit]
 Description=Quest 2: power and volume buttons like the Steam Frame

@@ -14,7 +14,6 @@ Flow (never writes anything except `boot_a` flash; never touches misc/boot_b/dtb
   5. Connect over proven ACM serial (~10-20s) -> verify all invariants + on-flash sha256 + GPT attrs.
   6. Power headset OFF cleanly and watch >=60s that it STAYS off (kernel SysRq power-off fallback).
 """
-import hashlib
 import json
 import shutil
 import subprocess
@@ -28,8 +27,8 @@ sys.path.insert(0, str(BASE))
 import q2power
 import do_power_install_and_off as d
 
-IMAGE_PATH = BASE / 'out/boot_a_power_20261225_180845/boot_steamos.img'
-IMAGE_SHA = '5ff0a989d5ccc4b1d6a22576514c047805b7f4f5bfb8ed6d04aaff5df05425af'
+IMAGE_PATH = None
+IMAGE_SHA = None
 SERIAL = '1WMHHA69DN3026'
 
 
@@ -207,9 +206,9 @@ def attempt_once(tee):
 
 
 def main():
-    assert hashlib.sha256(IMAGE_PATH.read_bytes()).hexdigest() == IMAGE_SHA, 'v2 image sha mismatch'
-    mf = json.loads((IMAGE_PATH.parent / 'BUILD_MANIFEST.json').read_text(encoding='utf-8'))
-    assert mf['boot_img_sha256'] == IMAGE_SHA and mf['flash_target_partition_only'] == 'boot_a'
+    global IMAGE_PATH, IMAGE_SHA
+    IMAGE_PATH, IMAGE_SHA, mf = d.prepare_image()
+    assert mf['gptfix_sha256'] == d.pbap.GPTFIX_SHA and mf['flash_target_partition_only'] == 'boot_a'
 
     log_dir = BASE / 'logs' / f'recover_v2_{datetime.now().strftime("%Y%m%d_%H%M%S")}'
     log_dir.mkdir(parents=True, exist_ok=True)

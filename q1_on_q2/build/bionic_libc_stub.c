@@ -25,3 +25,7 @@ void strcmp(void) {}
 void strncmp(void) {}
 void __libc_init(void) {}
 void abort(void) {}
+void dprintf(void) {}
+void socketpair(void) {}
+void recv(void) {}
+void pause(void) {}

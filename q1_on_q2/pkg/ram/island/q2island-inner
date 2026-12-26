@@ -272,7 +272,7 @@ fwloader() {
     for d in /sys/class/firmware/*/; do
       [ -f "$d/loading" ] || continue; n=$(basename "$d" | tr '!' '/'); b=$(basename "$n")
       if echo "$b" | grep -qiE "$BLOCK"; then echo -1 > "$d/loading"; echo "q2fw-refused $n" > /dev/kmsg; log "  FIRMWARE REFUSED: $n"; continue; fi
-      f=""; for c in $R/vendor/firmware_mnt/image/$n $R/vendor/firmware/$n $R/odm/firmware/$n $R/vendor/firmware_mnt/$n; do [ -f "$c" ] && { f=$c; break; }; done
+      f=""; for c in $R/vendor/firmware_mnt/image/$n $R/vendor/firmware/$n $R/odm/firmware/$n $R/vendor/firmware_mnt/$n $R/persist/$n; do [ -f "$c" ] && { f=$c; break; }; done
       if [ -n "$f" ]; then echo 1 > "$d/loading"; cat "$f" > "$d/data"; echo 0 > "$d/loading"; log "  firmware served: $n"
       else echo -1 > "$d/loading"; log "  firmware not found: $n"; fi
     done
@@ -390,6 +390,31 @@ start mrsystem "$SYSLP" /system_ext/bin/mrsystemservice; sleep 0.8
 mkdir "$R/q2/tracklib" || abort "tracklib"
 ln -s /system_ext/lib64/libripcclient.oculus.so "$R/q2/tracklib/libripcsystem.so" || abort "RuntimeIPC alias"
 start tracking "$SYSLP:/q2/tracklib:/odm/lib64:/vendor/lib64" /odm/bin/trackingservice
+
+# q1q2: Meta's V2 MemoryBroker daemon (IMemoryBrokerService/default), supervised with RAM-only staging/logs.
+cp "$BIN/q2mbbroker" "$R/q2/q2mbbroker" && chmod 755 "$R/q2/q2mbbroker" || abort "copy q2mbbroker"
+(
+  # Supervisor: fresh process per registerService() call (one-shot __cxa_guard + addService assert in Meta's code).
+  first=1
+  while [ ! -e "$RUN/stop" ]; do
+    if [ "$first" = 1 ]; then first=0; else
+      sleep 2
+      [ -e "$RUN/stop" ] && break
+      # Restart ONLY our own libossdk client (q2track_ossdk serve) after a broker restart so it re-acquires
+      # broker shared memory in a fresh process; trackingservice recovers natively via HostConnection callbacks.
+      for d in /proc/[0-9]*; do
+        [ "$(cat "$d/comm" 2>/dev/null)" = "q2track_ossdk" ] || continue
+        tr '\000' ' ' < "$d/cmdline" 2>/dev/null | grep -q ' serve ' && kill -9 "${d#/proc/}" 2>/dev/null || true
+      done
+      sleep 2
+    fi
+    /usr/bin/env -i PATH=/system/bin:/system_ext/bin:/vendor/bin:/odm/bin LD_LIBRARY_PATH="$SYSLP:/q2/tracklib:/odm/lib64:/vendor/lib64" LD_PRELOAD=/q2/libq2island.so ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata /usr/bin/chroot "$R" /q2/q2mbbroker >> "$O/mbbroker.log" 2>&1
+    mrc=$?
+    echo "$(date +%T.%3N) q2mbbroker exited rc=$mrc" >> "$O/mbbroker_restarts.txt"
+    [ -e "$RUN/stop" ] && break
+  done
+) &
+PIDS="$PIDS $!"; log "started q2mbbroker supervisor (pid $!) -> IMemoryBrokerService/default"
 
 # q1q2: our native libossdk client (Quest1-SteamOS q1trackd model) -> /dev/shm/q2ossdk.
 cp "$BIN/q2track_ossdk" "$R/data/local/tmp/q2track_ossdk" && chmod 755 "$R/data/local/tmp/q2track_ossdk" || abort "copy q2track_ossdk"

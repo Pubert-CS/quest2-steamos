@@ -18,6 +18,11 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 CONFIRM_PHRASE = 'FLASH-BOOT_A-AFTER-RAM-TEST'
 LIMIT = 80 * 1024 * 1024
+GPTFIX_SHA = '2156e4cf085a2f3761421ccfca1426e0213b22b49cf4e19e56c5580ddf4ac373'
+
+
+def gpt_manifest_ok(manifest):
+    return manifest.get('gptfix_sha256') == GPTFIX_SHA
 
 
 def run(args, timeout=60):
@@ -36,7 +41,8 @@ def run(args, timeout=60):
 
 def main():
     ap = argparse.ArgumentParser(description='Flash verified Q1-Touch image to boot_a ONLY (after RAM pass)')
-    ap.add_argument('--image', default=None, help='path to boot_steamos.img (default: newest q1_on_q2/out/boot_a_q1touch_*/boot_steamos.img)')
+    ap.add_argument('--image', default=None, help='path to boot_steamos.img (default: newest GPT-verified package_boot_a* output)')
+    ap.add_argument('--no-gpt-fix', action='store_true', help='UNSAFE: flash an image without the current GPT repair (prints a manual-restore warning)')
     ap.add_argument('--serial', default=None, help='fastboot device serial if more than one is connected')
     ap.add_argument('--confirm', default='', help=f'must equal {CONFIRM_PHRASE}')
     ap.add_argument('--yes', action='store_true', help='skip second interactive prompt (confirm flag still required)')
@@ -51,7 +57,9 @@ def main():
     if args.image:
         img = Path(args.image).resolve()
     else:
-        cands = sorted((BASE / 'out').glob('boot_a_q1touch_*/boot_steamos.img'), key=lambda p: p.stat().st_mtime, reverse=True)
+        cands = sorted(list((BASE / 'out').glob('boot_a_power_*/boot_steamos.img'))
+                       + list((BASE / 'out').glob('boot_a_q1touch_*/boot_steamos.img')),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
         if not cands:
             raise SystemExit('No built boot_a image found. Run BUILD_BOOT_A.bat first.')
         img = cands[0].resolve()
@@ -67,10 +75,16 @@ def main():
 
     mf_path = img.parent / 'BUILD_MANIFEST.json'
     if not mf_path.exists():
-        raise SystemExit(f'Missing {mf_path} - only images built and verified by package_boot_a.py can be flashed.')
+        raise SystemExit(f'Missing {mf_path} - only images built and verified by package_boot_a*.py can be flashed.')
     mf = json.loads(mf_path.read_text(encoding='utf-8'))
     if mf.get('boot_img_sha256') != sha or mf.get('flash_target_partition_only') != 'boot_a':
         raise SystemExit('Image sha256 does not match BUILD_MANIFEST.json boot_img_sha256 / boot_a target.')
+    if not args.no_gpt_fix and not gpt_manifest_ok(mf):
+        raise SystemExit('Refusing image without the current boot_a GPT repair (missing/mismatched gptfix_sha256). '
+                         'Rebuild with either current packer, or explicitly pass --no-gpt-fix after making a manual GPT-restore plan.')
+    if args.no_gpt_fix:
+        print('WARNING: --no-gpt-fix allows fastboot flash boot_a to clear slot priority/tries without automatic restoration. '
+              'You MUST restore 0x0077000000000000 on boot_a manually or XBL may fall back to fastboot.')
 
     fb = shutil.which('fastboot')
     if not fb:

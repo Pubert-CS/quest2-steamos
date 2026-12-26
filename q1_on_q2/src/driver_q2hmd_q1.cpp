@@ -21,6 +21,7 @@ char *strstr(const char *, const char *);
 size_t strlen(const char *);
 int memcmp(const void *, const void *, size_t);
 void *memset(void *, int, size_t);
+void *memcpy(void *, const void *, size_t);
 void *malloc(size_t);
 void free(void *);
 int snprintf(char *, size_t, const char *, ...);
@@ -369,18 +370,33 @@ static bool tw_map()
 	g_tw = (volatile uint8_t *)m;
 	return true;
 }
+// SteamVR predicts DriverPose_t from poseTimeOffset with vecAngularVelocity in qRotation's (device-local)
+// frame: Q1's on-device SteamVR spin test (Quest1-SteamOS docs/controllers-native.md, 2026-12-06) measured
+// 4.2 deg mean error in qRotation's frame at 50 ms ahead vs 9.2 deg in base/world space (1.1 vs 4.0 deg at
+// 20 ms).  libossdk's head angular_velocity (+0x2c) is ALREADY head-local (metapose.c, q2ossdk_shm.h), so
+// rotating it by q into world predicted turns about the wrong axis when the head was tilted.
+// Q2VR_HMDVEL_LOCAL=0 (or live file /dev/shm/q2-hmdvel-local / /var/lib/q2/hmdvel_local = 0) restores the
+// legacy world rotation for A/B.  g_pred_pct default stays 75 (commit 5acc8e0: 0.71 deg lag at both 75 and
+// 100, 146 vs 189 wobbles at 32 ms photon time; live /var/lib/q2/predict and Q2VR_PRED_PCT unchanged).
 static volatile int g_pred_pct = 75;
+static volatile int g_hmdvel_local = 1;
 static void pred_poll()
 {
-	static int env_def = -1;
+	static int env_def = -1, hvl_def = -1;
 	if (env_def < 0) { env_def = envi("Q2VR_PRED_PCT", 75); g_pred_pct = env_def; }
+	if (hvl_def < 0) { hvl_def = envi("Q2VR_HMDVEL_LOCAL", 1) ? 1 : 0; g_hmdvel_local = hvl_def; }
+	int pv = env_def;
 	int fd = open("/var/lib/q2/predict", 0);
-	if (fd < 0) { g_pred_pct = env_def; return; }
-	char b[8] = { 0 }; long n = read(fd, b, 7); close(fd);
-	int v = env_def;
-	if (n > 0 && b[0] >= '0' && b[0] <= '9') { v = 0; for (int i = 0; i < n && b[i] >= '0' && b[i] <= '9'; i++) v = v * 10 + (b[i] - '0'); }
-	if (v < 0) v = 0; if (v > 100) v = 100;
-	if (v != g_pred_pct) { Log("q2hmd: head prediction %d%% of the turn rate\n", v); g_pred_pct = v; }
+	if (fd >= 0) {
+		char b[8] = { 0 }; long n = read(fd, b, 7); close(fd);
+		if (n > 0 && b[0] >= '0' && b[0] <= '9') { pv = 0; for (int i = 0; i < n && b[i] >= '0' && b[i] <= '9'; i++) pv = pv * 10 + (b[i] - '0'); }
+	}
+	if (pv < 0) pv = 0; if (pv > 100) pv = 100;
+	if (pv != g_pred_pct) { Log("q2hmd: head prediction %d%% of the turn rate\n", pv); g_pred_pct = pv; }
+	int hv = read_int_file("/dev/shm/q2-hmdvel-local", -123456789);
+	if (hv == -123456789) hv = read_int_file("/var/lib/q2/hmdvel_local", hvl_def);
+	hv = hv ? 1 : 0;
+	if (hv != g_hmdvel_local) { Log("q2hmd: head angular velocity %s (Q2VR_HMDVEL_LOCAL)\n", hv ? "device-local (qRotation frame)" : "legacy world-rotated"); g_hmdvel_local = hv; }
 }
 static void tw_predict(const double o[8], double t, double q[4])
 {
@@ -425,83 +441,140 @@ static_assert(offsetof(struct q2ossdk_shm, haptic_amplitude) == 0x1e8, "shm hapt
 static_assert(offsetof(struct q2ossdk_shm, haptic_until_ns) == 0x1f0, "shm haptic_until offset");
 
 static volatile uint8_t *g_map;
-static struct q2ossdk_shm g_sh;
-static volatile int g_sh_lock;
-static bool g_sh_hdr_ok;
-static int64_t g_sh_change_ns, g_last_open_try, g_last_unmap_ns;
+static volatile int g_map_meta_lock;
+static int64_t g_last_open_try, g_last_liveness_ns, g_map_change_ns;
+static uint64_t g_map_seen_updates;
+// Mappings replaced by remap are retired here and only munmap'd 32 remaps later (>=48 s at the 1.5 s
+// remap throttle), so no thread holding a previously loaded g_map pointer can ever fault on unmapped pages.
+static void *g_retired[32];
+static int g_retired_n, g_retired_pos;
 static const char *shm_path(void)
 {
 	const char *p = getenv("Q2OSSDK_SHM");
 	return p && *p ? p : Q2OSSDK_SHM_PATH_DEFAULT;
 }
-static void shm_open_map(void)
+static void *shm_map_file(void)
 {
 	int fd = open(shm_path(), 2 /*O_RDWR*/ | 02000000 /*O_CLOEXEC*/);
-	if (fd < 0) return;
+	if (fd < 0) return nullptr;
 	void *m = mmap(0, 4096, 3 /*PROT_READ|PROT_WRITE*/, 1 /*MAP_SHARED*/, fd, 0);
 	close(fd);
-	if (m == (void *)-1) return;
-	g_map = (volatile uint8_t *)m;
-	Log("q2hmd: mapped %s for head/controller poses, buttons and haptics\n", shm_path());
+	return m == (void *)-1 ? nullptr : m;
 }
-static void shm_poll(void)
+static void shm_retire_map(void *old)
 {
-	int64_t now = now_ns();
-	if (!g_map) {
-		if (now - g_last_open_try < 250000000LL) return;
-		g_last_open_try = now;
-		shm_open_map();
-		if (!g_map) return;
+	if (!old) return;
+	void *victim = nullptr;
+	spin_lock(&g_map_meta_lock);
+	if (g_retired_n < 32) {
+		g_retired[g_retired_n++] = old;
+	} else {
+		victim = g_retired[g_retired_pos];
+		g_retired[g_retired_pos] = old;
+		g_retired_pos = (g_retired_pos + 1) & 31;
 	}
-	volatile uint32_t *seqp = (volatile uint32_t *)(g_map + offsetof(struct q2ossdk_shm, seq));
+	spin_unlock(&g_map_meta_lock);
+	if (victim) munmap(victim, 4096);
+}
+// Direct seqlock snapshot straight from the live mapping (no intermediate shared-cache copy and no spinlock
+// serialization between pose_thread, vrserver's GetPose callers and haptics).
+static bool shm_read_direct(struct q2ossdk_shm *out)
+{
+	volatile uint8_t *map = __atomic_load_n(&g_map, __ATOMIC_ACQUIRE);
+	if (!map || !out) return false;
+	volatile uint32_t *seqp = (volatile uint32_t *)(map + offsetof(struct q2ossdk_shm, seq));
 	for (int k = 0; k < 2000; k++) {
 		uint32_t s0 = __atomic_load_n(seqp, __ATOMIC_ACQUIRE);
 		if (s0 & 1) continue;
-		struct q2ossdk_shm tmp;
-		const volatile uint8_t *src = (const volatile uint8_t *)g_map;
-		uint8_t *dst = (uint8_t *)&tmp;
-		for (size_t i = 0; i < sizeof(tmp); i++) dst[i] = src[i];
+		if (!s0) return false;
+		memcpy(out, (const void *)map, sizeof(*out));
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
-		if (__atomic_load_n(seqp, __ATOMIC_ACQUIRE) == s0) {
-			if (!s0) break;
-			spin_lock(&g_sh_lock);
-			bool changed = !g_sh_hdr_ok || tmp.update_ns != g_sh.update_ns || tmp.updates != g_sh.updates;
-			if (changed) g_sh_change_ns = now;
-			const uint8_t *s = (const uint8_t *)&tmp;
-			uint8_t *d = (uint8_t *)&g_sh;
-			for (size_t i = 0; i < sizeof(g_sh); i++) d[i] = s[i];
-			g_sh_hdr_ok = (tmp.magic == Q2OSSDK_MAGIC && tmp.version == Q2OSSDK_VERSION);
-			spin_unlock(&g_sh_lock);
-			break;
+		if (__atomic_load_n(seqp, __ATOMIC_ACQUIRE) == s0)
+			return out->magic == Q2OSSDK_MAGIC && out->version == Q2OSSDK_VERSION;
+	}
+	return false;
+}
+// If the writer is preempted mid-seqlock (seq stuck odd for longer than the spin budget), fall back to the
+// last complete snapshot rather than dropping poseIsValid for a tick; pose_compute's sh_age window still
+// bounds how old a snapshot can be used.  Normal reads never touch this cache.
+static struct q2ossdk_shm g_last_good_sh;
+static volatile int g_last_good_lock;
+static bool g_last_good_valid;
+static bool shm_read_or_last_good(struct q2ossdk_shm *out)
+{
+	if (shm_read_direct(out)) {
+		spin_lock(&g_last_good_lock);
+		memcpy(&g_last_good_sh, out, sizeof(*out));
+		g_last_good_valid = true;
+		spin_unlock(&g_last_good_lock);
+		return true;
+	}
+	spin_lock(&g_last_good_lock);
+	bool ok = g_last_good_valid;
+	if (ok) memcpy(out, &g_last_good_sh, sizeof(*out));
+	spin_unlock(&g_last_good_lock);
+	return ok;
+}
+// Mapping lifecycle maintenance (throttled internally; safe to call from any thread, never unmaps a live
+// mapping out from under readers).
+static void shm_poll(void)
+{
+	int64_t now = now_ns();
+	volatile uint8_t *map = __atomic_load_n(&g_map, __ATOMIC_ACQUIRE);
+	if (!map) {
+		spin_lock(&g_map_meta_lock);
+		bool try_open = (now - g_last_open_try >= 250000000LL);
+		if (try_open) g_last_open_try = now;
+		spin_unlock(&g_map_meta_lock);
+		if (!try_open) return;
+		void *m = shm_map_file();
+		if (!m) return;
+		volatile uint8_t *prev = __atomic_exchange_n(&g_map, (volatile uint8_t *)m, __ATOMIC_ACQ_REL);
+		if (prev) shm_retire_map((void *)prev);
+		spin_lock(&g_map_meta_lock);
+		g_map_change_ns = now; g_map_seen_updates = 0; g_last_liveness_ns = now;
+		spin_unlock(&g_map_meta_lock);
+		Log("q2hmd: mapped %s for head/controller poses, buttons and haptics\n", shm_path());
+		return;
+	}
+	spin_lock(&g_map_meta_lock);
+	bool check = (now - g_last_liveness_ns >= 100000000LL);
+	if (check) g_last_liveness_ns = now;
+	spin_unlock(&g_map_meta_lock);
+	if (!check) return;
+
+	struct q2ossdk_shm tmp;
+	bool ok = shm_read_direct(&tmp);
+	spin_lock(&g_map_meta_lock);
+	if (ok && (g_map_change_ns == 0 || tmp.updates != g_map_seen_updates)) {
+		g_map_change_ns = now;
+		g_map_seen_updates = tmp.updates;
+	}
+	int64_t chg = g_map_change_ns;
+	spin_unlock(&g_map_meta_lock);
+
+	// Daemon restarts rename() a fresh inode over the shm path: remap once stale for >1.5 s.
+	if (chg && now - chg > 1500000000LL) {
+		void *m = shm_map_file();
+		if (m) {
+			volatile uint8_t *prev = __atomic_exchange_n(&g_map, (volatile uint8_t *)m, __ATOMIC_ACQ_REL);
+			if (prev) shm_retire_map((void *)prev);
+			spin_lock(&g_map_meta_lock);
+			g_map_change_ns = now;
+			g_map_seen_updates = 0;
+			spin_unlock(&g_map_meta_lock);
+			Log("q2hmd: q2ossdk updates stale >1.5 s - remapped shm\n");
 		}
 	}
-	// Daemon restarts rename() a fresh inode over the shm path: remap once stale for >1.5 s.
-	if (g_sh_change_ns && now - g_sh_change_ns > 1500000000LL && now - g_last_unmap_ns > 1000000000LL) {
-		g_last_unmap_ns = now;
-		void *old = (void *)g_map;
-		g_map = 0;
-		if (old) munmap(old, 4096);
-		Log("q2hmd: q2ossdk updates stale >1.5 s - unmapped (will reopen)\n");
-	}
-}
-static bool shm_copy(struct q2ossdk_shm *out)
-{
-	spin_lock(&g_sh_lock);
-	const uint8_t *s = (const uint8_t *)&g_sh;
-	uint8_t *d = (uint8_t *)out;
-	for (size_t i = 0; i < sizeof(struct q2ossdk_shm); i++) d[i] = s[i];
-	bool ok = g_sh_hdr_ok && g_map != 0;
-	spin_unlock(&g_sh_lock);
-	return ok;
 }
 // Client -> daemon haptic request: write amplitude & until first, release fence, then haptic_seq.
 static void shm_write_haptic(int slot, float amp, int64_t until_ns)
 {
 	if (slot < 0 || slot > 1) return;
-	if (!g_map) { shm_poll(); if (!g_map) return; }
+	volatile uint8_t *b = __atomic_load_n(&g_map, __ATOMIC_ACQUIRE);
+	if (!b) { shm_poll(); b = __atomic_load_n(&g_map, __ATOMIC_ACQUIRE); if (!b) return; }
 	if (!amp || amp < 0.0f) amp = 0.0f;
 	if (amp > 1.0f) amp = 1.0f;
-	volatile uint8_t *b = g_map;
 	*(volatile float *)(b + offsetof(struct q2ossdk_shm, haptic_amplitude) + slot * sizeof(float)) = amp;
 	*(volatile int64_t *)(b + offsetof(struct q2ossdk_shm, haptic_until_ns) + slot * sizeof(int64_t)) = amp > 0.0f ? until_ns : 0;
 	__atomic_thread_fence(__ATOMIC_RELEASE);
@@ -598,6 +671,7 @@ public:
 	VRInputComponentHandle_t haptic = k_ulInvalidInputComponentHandle;
 	VRInputComponentHandle_t poseComp[PC_COUNT];
 	float lastVal[C_COUNT];
+	float lastBattery = -1.0f;
 	HmdMatrix34_t lastMat[PC_COUNT];
 	bool matSet[PC_COUNT];
 	DriverPose_t lastPose;
@@ -606,7 +680,7 @@ public:
 
 	// Per-hand tracking state (only touched by pose_thread)
 	bool havePose = false, seenTracked = false, systemWasDown = false, systemIgnored = false;
-	int64_t lastSampleNs = 0, lastSampleWallNs = 0, lastValidWallNs = 0;
+	int64_t lastSampleNs = 0, lastSampleWallNs = 0, lastValidWallNs = 0, lastPoseTsNs = 0;
 	double lastPos[3] = {0, 0, 0}, lastQuat[4] = {1, 0, 0, 0};
 	double movingUntil = 0, lastBtnLog = 0;
 	uint32_t lastLoggedBtn = 0xffffffffu;
@@ -686,6 +760,7 @@ public:
 			if (poseComp[i] != k_ulInvalidInputComponentHandle) g_input->UpdatePoseComponent(poseComp[i], &m, 0);
 			lastMat[i] = m; matSet[i] = true;
 		}
+		lastBattery = -1.0f;
 		activated = true;
 		Log("q2hmd: %s Touch controller activated (device %u, model %s)\n", left ? "left" : "right", id, mname);
 		return VRInitError_None;
@@ -733,15 +808,18 @@ public:
 		int64_t ts = c.pose.predicted_ns != 0 ? c.pose.predicted_ns : c.pose.sample_ns;
 		bool stale_pred = (c.pose.sample_ns > 0 && ts - c.pose.sample_ns > 100000000LL);
 
+		// A sample predicted >100 ms ahead is libossdk extrapolating a frozen source sample (Q1 Q1_META_STALE_MS):
+		// do not adopt its pose/position or refresh pose liveness with it.  sample_ns still tracks raw sample flow.
 		if (c.connected && pvalid) {
-			lastValidWallNs = now;
 			if (!stale_pred) {
+				lastValidWallNs = now;
 				double q[4] = { qw, qx, qy, qz }; qnormalize(q);
 				for (int i = 0; i < 4; i++) lastQuat[i] = q[i];
 				for (int i = 0; i < 3; i++) {
 					double v = c.pose.position[i];
 					lastPos[i] = (v == v && v > -100.0 && v < 100.0) ? v : lastPos[i];
 				}
+				lastPoseTsNs = ts;
 				havePose = true;
 			}
 			if (c.pose.sample_ns != lastSampleNs || !lastSampleWallNs) {
@@ -753,7 +831,7 @@ public:
 		bool sample_fresh = lastSampleWallNs && (now - lastSampleWallNs <= 100000000LL);
 
 		// Q1: heading/position tracked in 6DoF; searching until first position-tracked pose, latch held over occlusion.
-		bool pos_tracked_now = pvalid && ((c.pose.status & Q2OSSDK_POS_TRACKED) != 0);
+		bool pos_tracked_now = pvalid && !stale_pred && ((c.pose.status & Q2OSSDK_POS_TRACKED) != 0);
 		if (pos_tracked_now) seenTracked = true;
 		if (!c.connected || (now - lastValidWallNs > 1000000000LL && lastValidWallNs != 0) || !havePose) seenTracked = false;
 		bool show_pose = holding && seenTracked;
@@ -776,9 +854,17 @@ public:
 		float v0 = c.pose.linear_velocity[0], v1 = c.pose.linear_velocity[1], v2 = c.pose.linear_velocity[2];
 		if (sample_fresh && (w0*w0 + w1*w1 + w2*w2 > 2.5*2.5 || v0*v0 + v1*v1 + v2*v2 > 0.8*0.8))
 			movingUntil = now_s + 0.15;
-		EVRSettingsError serr = VRSettingsError_None;
-		bool ignoreMoving = g_settings ? g_settings->GetBool("driver_q2hmd", "ignoreSystemWhileMoving", &serr) : true;
-		if (ignoreMoving && serr != VRSettingsError_None) ignoreMoving = true;
+		// Settings string is static; cache once per second instead of 2x per 2 ms loop (only called from pose_thread).
+		static int64_t cfg_ns;
+		static bool ignore_moving_cache = true;
+		if (!cfg_ns || now - cfg_ns >= 1000000000LL) {
+			cfg_ns = now;
+			EVRSettingsError serr = VRSettingsError_None;
+			bool im = g_settings ? g_settings->GetBool("driver_q2hmd", "ignoreSystemWhileMoving", &serr) : true;
+			if (im && serr != VRSettingsError_None) im = true;
+			ignore_moving_cache = im;
+		}
+		bool ignoreMoving = ignore_moving_cache;
 
 		float system = sysRaw ? 1.f : 0.f;
 		if (system > 0.f && !systemWasDown) systemIgnored = ignoreMoving && (now_s < movingUntil);
@@ -802,8 +888,10 @@ public:
 		Set(C_STICK_CLICK, bStick ? 1.f : 0.f);
 		Set(C_STICK_TOUCH, tStick ? 1.f : 0.f);
 		Set(C_THUMBREST_TOUCH, tTh ? 1.f : 0.f);
-		if (c.battery >= 0.0f && c.battery <= 1.0f && container)
+		if (c.battery >= 0.0f && c.battery <= 1.0f && container && c.battery != lastBattery) {
+			lastBattery = c.battery;
 			setVal<float>(container, Prop_DeviceBatteryPercentage_Float, c.battery, k_unFloatPropertyTag);
+		}
 
 		// Log raw button changes (capped rate) so live button tests reveal exact bit numbers on 2.10.
 		if (b != lastLoggedBtn && now - lastBtnLog > 60000000LL) {
@@ -834,6 +922,13 @@ public:
 				double lv = c.pose.linear_velocity[i];
 				p.vecVelocity[i] = (lv == lv && lv > -30.0 && lv < 30.0) ? lv * k.vs : 0.0;
 			}
+		}
+		// Negative-only pose age of the orientation/position being published (0 while holding stale >0.1 s).
+		static int pto = envi("Q2VR_POSEAGE", 1);
+		p.poseTimeOffset = 0.0;
+		if (pto && show_pose && lastPoseTsNs > 0) {
+			double age = (double)(now - lastPoseTsNs) * 1e-9;
+			if (age > 0.0 && age < 0.1) p.poseTimeOffset = -age;
 		}
 		if (show_pose) {
 			p.poseIsValid = true; p.result = TrackingResult_Running_OK;
@@ -896,7 +991,8 @@ public:
 	void PollIpd()
 	{
 		if (!cont) return;
-		struct q2ossdk_shm sh; bool have = shm_copy(&sh);
+		shm_poll();
+		struct q2ossdk_shm sh; bool have = shm_read_direct(&sh);
 		int newPos = ipdpos_file(envi("Q2VR_IPDPOS", 2));
 		if (newPos != ipd_pos_now) {
 			ipd_pos_now = newPos;
@@ -951,13 +1047,17 @@ public:
 
 	static void *pose_thread(void *a)
 	{
-		Q2Hmd *h = (Q2Hmd *)a; q2ts ts = { 0, 2000000 }; // 500 Hz
+		Q2Hmd *h = (Q2Hmd *)a;
+		const int64_t period_ns = 2000000LL; // 500 Hz absolute grid (no body-time drift)
+		int64_t next = now_ns();
 		while (h->id != k_unTrackedDeviceIndexInvalid) {
 			shm_poll();
 			struct q2ossdk_shm sh;
-			bool have = shm_copy(&sh);
-			DriverPose_t p = h->GetPose();
-			g_host->TrackedDevicePoseUpdated(h->id, p, sizeof p);
+			bool have = shm_read_direct(&sh);
+			DriverPose_t p = pose_compute(have ? &sh : nullptr);
+			uint32_t hid = h->id;
+			if (hid != k_unTrackedDeviceIndexInvalid)
+				g_host->TrackedDevicePoseUpdated(hid, p, sizeof p);
 			if (have) {
 				int64_t n = now_ns();
 				Q2Touch *l = __atomic_load_n(&g_ctldev[0], __ATOMIC_ACQUIRE);
@@ -965,37 +1065,57 @@ public:
 				if (l) l->Update(&sh, n);
 				if (r) r->Update(&sh, n);
 			}
-			nanosleep(&ts, 0);
+			next += period_ns;
+			int64_t now = now_ns();
+			if (next < now) next = now + period_ns; // overrun: re-phase cleanly, never burst catch-up
+			int64_t rem = next - now;
+			if (rem > 0) { q2ts ts = { (long)(rem / 1000000000LL), (long)(rem % 1000000000LL) }; nanosleep(&ts, 0); }
 		}
 		return 0;
 	}
 
-	DriverPose_t GetPose() override
+	// Compute from one coherent shm snapshot.  Public GetPose() and pose_thread share the same pure math;
+	// static state below is serialized by hp_lock (previously GetPose raced pose_thread on last_hp and friends).
+	static DriverPose_t pose_compute(const struct q2ossdk_shm *sh)
+	{
+		static volatile int hp_lock;
+		DriverPose_t out;
+		spin_lock(&hp_lock);
+		out = pose_compute_locked(sh);
+		spin_unlock(&hp_lock);
+		return out;
+	}
+
+	static DriverPose_t pose_compute_locked(const struct q2ossdk_shm *sh)
 	{
 		static int64_t prev_sample_ns, last_adv_wall_ns;
 		static bool meta_ever_ok, said_meta, said_imu;
 		static DriverPose_t last_hp;
 		static bool have_last_hp;
+		static int pto = envi("Q2VR_POSEAGE", 1);
+		static int neck = envi("Q2VR_NECK", 1);
 		DriverPose_t p = last_hp;
 		p.qWorldFromDriverRotation.w = 1; p.qDriverFromHeadRotation.w = 1;
 		if (!have_last_hp) { p.qRotation.w = 1; p.qRotation.x = p.qRotation.y = p.qRotation.z = 0; p.vecPosition[0] = p.vecPosition[2] = 0; p.vecPosition[1] = 1.6; }
 		p.vecVelocity[0] = p.vecVelocity[1] = p.vecVelocity[2] = 0;
 		p.vecAngularVelocity[0] = p.vecAngularVelocity[1] = p.vecAngularVelocity[2] = 0;
+		p.poseTimeOffset = 0;
 		p.willDriftInYaw = false; p.deviceIsConnected = true;
 		p.poseIsValid = false; p.result = TrackingResult_Running_OutOfRange;
 
-		struct q2ossdk_shm sh;
-		bool have = shm_copy(&sh);
+		bool have = sh != nullptr;
 		int64_t now = now_ns();
-		if (have && sh.head.valid) {
-			const struct q2ossdk_pose &h = sh.head;
+		if (have && sh->head.valid) {
+			const struct q2ossdk_pose &h = sh->head;
 			double qw = h.orientation[3], qx = h.orientation[0], qy = h.orientation[1], qz = h.orientation[2];
 			double qn = qw*qw + qx*qx + qy*qy + qz*qz;
-			double sh_age = (double)(now - sh.update_ns) * 1e-9;
+			double sh_age = (double)(now - sh->update_ns) * 1e-9;
 			int64_t ts = h.predicted_ns != 0 ? h.predicted_ns : h.sample_ns;
 			bool stale_pred = (h.sample_ns > 0 && ts - h.sample_ns > 100000000LL);
-			if (qn > 0.5 && qn < 2.0 && sh_age > -0.1 && sh_age < 0.3) {
-				if (h.sample_ns > 0 && !stale_pred && (h.sample_ns != prev_sample_ns || !last_adv_wall_ns)) {
+			// stale_pred: libossdk extrapolated a frozen (>100 ms old) sample to now - drop it like Q1_META_STALE_MS
+			// instead of letting the view spin round and round on the last velocity.
+			if (qn > 0.5 && qn < 2.0 && !stale_pred && sh_age > -0.1 && sh_age < 0.3) {
+				if (h.sample_ns > 0 && (h.sample_ns != prev_sample_ns || !last_adv_wall_ns)) {
 					prev_sample_ns = h.sample_ns;
 					last_adv_wall_ns = now;
 				}
@@ -1013,9 +1133,11 @@ public:
 					double v = h.position[i];
 					p.vecPosition[i] = (v == v && v > -100.0 && v < 100.0) ? v : (i == 1 ? 1.6 : 0.0);
 				}
-				if (envi("Q2VR_POSEAGE", 1)) {
-					double off = (double)(ts - now) * 1e-9;
-					p.poseTimeOffset = dclamp(off, -0.1, 0.1);
+				// Negative-only age (driver_q2hmd.cpp desk-357 / Q1): pose is for ts, which is age seconds before now.
+				// held timewarp poses were already predicted to tns+photon, so their time offset stays 0.
+				if (pto && !held) {
+					double age = (double)(now - ts) * 1e-9;
+					if (age > 0.0 && age < 0.1) p.poseTimeOffset = -age;
 				}
 				// Freshness by sample_ns advancing: zero velocities >100 ms without a new sample, hold pose ~300 ms, then OutOfRange.
 				bool vel_fresh = last_adv_wall_ns && (now - last_adv_wall_ns < 100000000LL);
@@ -1023,9 +1145,11 @@ public:
 				if (vel_fresh && !held) {
 					double ps = g_pred_pct / 100.0;
 					double wl[3] = { (double)h.angular_velocity[0], (double)h.angular_velocity[1], (double)h.angular_velocity[2] };
-					double ww[3]; qrot(q, wl, ww); // head-local angular velocity -> world (Q1 2026-11-03 measurement)
+					double ww[3];
+					const double *ws = wl;   // default: head-local rate directly, in qRotation's frame
+					if (!g_hmdvel_local) { qrot(q, wl, ww); ws = ww; }   // A/B legacy: world rotation
 					for (int i = 0; i < 3; i++) {
-						double w = ww[i];
+						double w = ws[i];
 						p.vecAngularVelocity[i] = (w == w && w > -100.0 && w < 100.0) ? w * ps : 0.0;
 						double lv = h.linear_velocity[i];
 						p.vecVelocity[i] = (lv == lv && lv > -20.0 && lv < 20.0) ? lv : 0.0;
@@ -1049,14 +1173,17 @@ public:
 				p.qRotation.w = w; p.qRotation.x = x; p.qRotation.y = y; p.qRotation.z = z;
 				q2ts n; clock_gettime(1, &n);
 				double age = (n.tv_sec + n.tv_nsec * 1e-9) - o[4];
-				if (envi("Q2VR_POSEAGE", 1) && age > 0 && age < 0.1) p.poseTimeOffset = -age;
+				if (pto && age > 0 && age < 0.1) p.poseTimeOffset = -age;
 				double ps = g_pred_pct / 100.0;
-				double vx = held ? 0 : o[5] * ps, vy = held ? 0 : o[6] * ps, vz = held ? 0 : o[7] * ps;
-				double tx = 2 * (y * vz - z * vy), ty = 2 * (z * vx - x * vz), tz = 2 * (x * vy - y * vx);
-				p.vecAngularVelocity[0] = vx + w * tx + (y * tz - z * ty);
-				p.vecAngularVelocity[1] = vy + w * ty + (z * tx - x * tz);
-				p.vecAngularVelocity[2] = vz + w * tz + (x * ty - y * tx);
-				if (envi("Q2VR_NECK", 1)) {
+				double vl[3] = { held ? 0 : o[5] * ps, held ? 0 : o[6] * ps, held ? 0 : o[7] * ps };
+				if (g_hmdvel_local) {
+					// q2headtrack / metapose write o[5..7] in the head's own frame (qRotation's frame).
+					for (int i = 0; i < 3; i++) p.vecAngularVelocity[i] = vl[i];
+				} else {
+					double q4[4] = { w, x, y, z }, vw[3]; qrot(q4, vl, vw);
+					for (int i = 0; i < 3; i++) p.vecAngularVelocity[i] = vw[i];
+				}
+				if (neck) {
 					const double nk[3] = { 0, 0.075, -0.0805 };
 					double ux = 2 * (y * nk[2] - z * nk[1]), uy = 2 * (z * nk[0] - x * nk[2]), uz = 2 * (x * nk[1] - y * nk[0]);
 					p.vecPosition[0] += ux * w + (y * uz - z * uy);
@@ -1071,6 +1198,17 @@ public:
 		}
 		return p;
 	}
+
+	DriverPose_t GetPose() override
+	{
+		// Read the live daemon seqlock directly so vrserver callers never get pose_thread's last cached copy;
+		// only if the daemon is caught mid-write use the last complete snapshot.
+		struct q2ossdk_shm sh;
+		bool have = shm_read_or_last_good(&sh);
+		if (!have || !g_map) { shm_poll(); have = shm_read_or_last_good(&sh); }
+		return pose_compute(have ? &sh : nullptr);
+	}
+
 };
 
 // ---- Select our vrcompositor dashboard bindings for oculus_touch (Q1 SelectDashboardBindings) -------
@@ -1187,6 +1325,7 @@ public:
 		hmd = nullptr; frames = 0; ctl_added = false;
 		g_ctldev[0] = g_ctldev[1] = nullptr;
 		knobs_init_once();
+		pred_poll();
 		if (!g_host || !g_props || !g_input) {
 			Log("q2hmd: missing required interfaces (host %p props %p input %p)\n", (void *)g_host, (void *)g_props, (void *)g_input);
 			return VRInitError_Init_InterfaceNotFound;
