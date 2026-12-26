@@ -690,10 +690,12 @@ for s in /sys/block/sd*; do
   [ -e "$s" ] || continue; readlink -f "$s" | grep -q '/usb[0-9]*/' || continue
   for p in $(lsblk -nlo NAME /dev/$(basename $s) | tail -n +2); do
     case "$(blkid -o value -s PARTLABEL /dev/$p 2>/dev/null)" in rootfs-A) SRC=/dev/$p;; var-A) VARP=/dev/$p;; esac
+    [ "$(blkid -o value -s PARTUUID /dev/$p 2>/dev/null)" = 20262026-01 ] && SRC=/dev/$p   # desk-431: a drive made with steamos-install/steamos_fetch.py
   done
   [ -n "$SRC" ] && { DISK=/dev/$(basename $s); break; }
 done
-[ -n "$SRC" ] || die "no USB drive with a SteamOS image (partition rootfs-A) found"
+[ -n "$SRC" ] || die "no USB drive with a SteamOS image (partition rootfs-A, or made with steamos_fetch.py) found"
+[ "$(findmnt -nvo SOURCE /)" != "$SRC" ] || die "$SRC is the running system"
 mkdir -p /run/q2os/root /run/q2os/var
 blockdev --setro $DISK 2>/dev/null; blockdev --setro $SRC 2>/dev/null; [ -n "$VARP" ] && blockdev --setro $VARP 2>/dev/null
 mount -t btrfs -o ro,nologreplay $SRC /run/q2os/root 2>/dev/null || mount -o ro $SRC /run/q2os/root || die "cannot mount $SRC read-only"
@@ -947,8 +949,10 @@ def adjust(f, step, lo, hi, dflt, what, restart):
     log('%s now %s%s' % (what, new, ' - VR restarts in 3 s' if restart else ''))
     if restart: vr_restart_soon()
 def ipd_default():
-    try: return {'1': 58, '3': 68}.get(open('/var/lib/q2/ipdpos').read().strip(), 63)
-    except Exception: return 63
+    for f in ('/var/lib/q2/ipdpos', '/run/q2ipdpos'):      # set by hand, else what the slider's sensor said when VR started
+        try: return {'1': 58, '3': 68}.get(open(f).read().strip(), 63)
+        except Exception: pass
+    return 63
 HOT[26] = ('eye separation -1 mm', lambda: adjust('ipdmm', -1, 40, 80, ipd_default, 'eye separation (mm)', False))   # [
 HOT[27] = ('eye separation +1 mm', lambda: adjust('ipdmm', 1, 40, 80, ipd_default, 'eye separation (mm)', False))    # ]
 HOT[39] = ('pictures apart 4 px', lambda: adjust('eyeshift', -4, -200, 200, lambda: 0, 'eye picture shift (px, + = toward the nose)', False))   # ;
@@ -3209,7 +3213,16 @@ CTLCOMP=$(echo "$CTL" | awk '/^TYPE/{print $4}'); CTLMODEL=$(echo "$CTL" | awk '
 CTLMODEL=${CTLMODEL:-oculus_quest2_controller_}
 CTLMODEL=$(cat /var/lib/q2/ctlmodel 2>/dev/null | tr -cd "a-z0-9_" | grep . || echo "$CTLMODEL")   # desk-382: /var/lib/q2/ctlmodel = render model prefix (left/right appended)
 L "controller type: ${CTLTYPE:-oculus_touch (default)} ${CTLPROF}"
-IPDPOS=$(cat /var/lib/q2/ipdpos 2>/dev/null | tr -cd 123 | head -c 1); IPDPOS=${IPDPOS:-2}
+# desk-431: the IPD slider position from the headset's own sensor, as Meta reads it (libiad-utils.so): the reading against this
+# headset's factory calibration (persist, copied by q2fw), the nearest of the three positions.  /var/lib/q2/ipdpos overrides
+# it; without a reading or a calibration it is 2.  Read when VR starts: SteamVR takes the lens model only then.
+IPDRAW=$(cat /sys/bus/i2c/devices/2-0056/adc_raw_value /sys/bus/iio/devices/iio:device*/in_voltage_ipd_sensor_input 2>/dev/null | head -n 1)
+IPDAUTO=$(cd /var/lib/q2/ipdcal 2>/dev/null && awk -v r="$IPDRAW" 'FNR == 1 { a[++n] = $1 + 0 }
+  END { if (n < 3 || r !~ /^[0-9]+$/ || (a[2] - a[1]) * (a[3] - a[2]) <= 0) exit
+        t = (r - a[1]) / (a[3] - a[1]); if (t < -0.25 || t > 1.25) exit
+        print (r - (a[1] + a[2]) / 2) * (a[3] - a[1]) < 0 ? 1 : (r - (a[2] + a[3]) / 2) * (a[3] - a[1]) < 0 ? 2 : 3 }' IPD_MIN_ADC IPD_MID_ADC IPD_MAX_ADC 2>/dev/null)
+IPDPOS=$(cat /var/lib/q2/ipdpos 2>/dev/null | tr -cd 123 | head -c 1); IPDPOS=${IPDPOS:-${IPDAUTO:-2}}; echo "$IPDPOS" > /run/q2ipdpos
+L "IPD slider: sensor ${IPDRAW:-not readable}, calibration $(cat /var/lib/q2/ipdcal/IPD_M??_ADC 2>/dev/null | tr '\n' ' ')(max mid min) -> position ${IPDAUTO:-unknown}"
 OLDLENS=$(cat /var/lib/q2/oldlens 2>/dev/null | tr -cd 01 | head -c 1); OLDLENS=${OLDLENS:-0}
 VRHZ=$(cat /var/lib/q2/vrhz 2>/dev/null | tr -cd 0-9); VRHZ=${VRHZ:-72}   # desk-382: 72 Hz by default (the 2D theater needs ~12 ms GPU per frame: 13.9 ms at 72 Hz, 11.1 at 90); 90 or 45 in /var/lib/q2/vrhz
 # desk-377: vrhz 72 switches the panel itself to 72 Hz (frame length 6144 lines instead of 4916, Meta's 72 Hz JDI
@@ -3241,7 +3254,7 @@ PHOTON=$(cat /var/lib/q2/photonms 2>/dev/null | tr -cd 0-9); PHOTON=${PHOTON:-$P
 mkdir -p /etc/security/limits.d; printf '%s - rtprio 95\n%s - nice -20\n' $U $U > /etc/security/limits.d/90-q2vr.conf
 for p in $(pgrep -x q2blit); do chrt -f -p 60 $p 2>/dev/null; done
 L "timing: SteamVR at $VRHZ Hz (panel $PANELHZ Hz), vsync-to-photons $PHOTON ms; q2blit: $(tail -n 3 /tmp/q2-blit.log 2>/dev/null | tr '\n' ' ' | cut -c1-120)"
-L "lens: Meta Quest 2 model, IPD slider position $IPDPOS (echo 1/2/3 > /var/lib/q2/ipdpos to change; old model: echo 1 > /var/lib/q2/oldlens)"
+L "lens: Meta Quest 2 model, IPD slider position $IPDPOS (echo 1/2/3 > /var/lib/q2/ipdpos to set it by hand; old model: echo 1 > /var/lib/q2/oldlens)"
 L "starting vrserver for ${T}s (driver $D, ICD $ICD)"
 EYESWAP=$(cat /var/lib/q2/eyeswap 2>/dev/null | tr -cd 01 | head -c 1); EYESWAP=${EYESWAP:-0}
 L "speed: render scale $SSCALE (Ctrl+Alt+O: 1.0/0.85/0.7/0.55), prediction $PHOTON ms (Ctrl+Alt+P: 16/22/28/34)"
@@ -6415,6 +6428,9 @@ def mine():
                             os.makedirs(FW + '/wlan/qca_cld', exist_ok=True)
                             shutil.copyfile(os.path.join(r, fn), FW + '/wlan/qca_cld/wlan_mac.bin')
                             log('persist: wlan_mac.bin found (%s)' % r.replace('/mnt/q2persist', ''))
+                        elif fn in ('IPD_MIN_ADC', 'IPD_MID_ADC', 'IPD_MAX_ADC') and r == '/mnt/q2persist':   # desk-431: for q2vrtest
+                            os.makedirs('/var/lib/q2/ipdcal', exist_ok=True)
+                            shutil.copyfile(os.path.join(r, fn), '/var/lib/q2/ipdcal/' + fn)
                 sh('umount', '/mnt/q2persist')
         except Exception as e:
             log('persist: %s' % e)

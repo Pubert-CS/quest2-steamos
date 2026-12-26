@@ -145,14 +145,14 @@ static float crom(float t)
 	return 0.5f * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u);
 }
 static int IPDPOS = 2;
-static float T_IN = 1.0f, T_OUT = 1.1504f, T_UP = 1.1106f, T_DN = 1.1918f, LENS_IN = 0.0011f;
+static float T_IN = 1.0f, T_OUT = 1.1504f, T_UP = 1.1106f, T_DN = 1.1918f, LENS_IN = 0.0002f;
 static float g_lens_adj_m;   // Q2VR_LENSADJ offset preserved when IPD position changes live
 static const float LENS_UP = 0.00125f, PITCH = 0.06018085f / 1832.0f, MPT = 0.0389f;
 static void set_ipdpos(int p)
 {
 	IPDPOS = p < 1 ? 1 : p > 3 ? 3 : p;
-	static const float tin[3] = { 0.9004f, 1.0f, 1.0f }, tout[3] = { 1.2799f, 1.1504f, 0.9325f }, lin[3] = { 0.0026f, 0.0011f, -0.0020f };
-	T_IN = tin[IPDPOS - 1]; T_OUT = tout[IPDPOS - 1]; LENS_IN = lin[IPDPOS - 1] + g_lens_adj_m;
+	static const float tin[3] = { 0.9004f, 1.0f, 1.0f }, tout[3] = { 1.2799f, 1.1504f, 0.9325f }, iad[3] = { 0.058f, 0.063f, 0.068f };
+	T_IN = tin[IPDPOS - 1]; T_OUT = tout[IPDPOS - 1]; LENS_IN = (0.06340085f - iad[IPDPOS - 1]) * 0.5f + g_lens_adj_m;   // Meta's values, see image/src/hmd/driver_q2hmd.cpp
 }
 static float cr10(float rsq)
 {

@@ -103,11 +103,14 @@ def patch_island_texts(persistent=False):
     probe_cmd = f'timeout 15 {chroot_env} /usr/bin/chroot "$R" /data/local/tmp/q2track_ossdk probe'
     serve_cmd = f'{chroot_env} /usr/bin/chroot "$R" /data/local/tmp/q2track_ossdk serve 500'
     done_dir = '$O' if persistent else '/run/q1q2'
+    nobroker = '/var/lib/q2/nombroker' if persistent else '/run/q1q2/nombroker'
     ossdk_block = f'''
 # q1q2: our native libossdk client (Quest1-SteamOS q1trackd model) -> /dev/shm/q2ossdk.
 cp "{bin_dir}/q2track_ossdk" "$R/data/local/tmp/q2track_ossdk" && chmod 755 "$R/data/local/tmp/q2track_ossdk" || abort "copy q2track_ossdk"
 (
   # Supervisor: keep `serve 500` running (restarts after 5 s on unexpected exit while island runs).
+  # Starts once the tracker has given its memory to the broker (at most 30 s): asking before that is refused.
+  n=0; while [ $n -lt 30 ] && [ ! -e {nobroker} ] && ! grep -q '^registerSharedMemory' "$O/mbroker.log" 2>/dev/null; do sleep 1; n=$((n+1)); done; sleep 1
   first=1
   while [ ! -e "$RUN/stop" ]; do
     if [ "$first" = 1 ]; then first=0; else sleep 5; [ -e "$RUN/stop" ] && break; fi
@@ -129,7 +132,24 @@ PIDS="$PIDS $!"; log "started q2track_ossdk supervisor (pid $!) -> /dev/shm/q2os
 ) &
 PIDS="$PIDS $!"
 '''
-    s = s.replace(track_line, track_line + ossdk_block, 1)
+    # desk-431: Meta's memory broker, before the tracker: without it libossdk only reads zeros (src/q2mbroker.c).
+    # The file {nobroker} turns it off.  hands.txt: does Meta's own test client see hands?  (no hands in SteamVR yet)
+    cli = f'timeout 5 {chroot_env} /usr/bin/chroot "$R" /system_ext/bin/trackinginterface_cli'
+    broker_block = f'''if [ ! -e {nobroker} ]; then
+  cp "{bin_dir}/q2mbroker" "$R/data/local/tmp/q2mbroker" && chmod 755 "$R/data/local/tmp/q2mbroker" || abort "copy q2mbroker"
+  start mbroker "$SYSLP" /data/local/tmp/q2mbroker; sleep 0.5
+fi
+'''
+    ossdk_block += f'''(
+  sleep 70
+  for i in 1 2 3; do
+    [ -e "$RUN/stop" ] && break
+    echo "== $(date +%T)"; {cli} handsenabled; {cli} gethandtrackingdata 0 json; {cli} getcontrollertrackingdata 0 json; sleep 20
+  done > "$O/hands.txt" 2>&1
+) &
+PIDS="$PIDS $!"
+'''
+    s = s.replace(track_line, broker_block + track_line + ossdk_block, 1)
 
     # Remove hands.new resolver + q2metapose launch
     m_start = '# desk-247: hand Meta\'s head pose to the SteamVR driver (/dev/shm/q2pose)'
@@ -201,6 +221,7 @@ def write_island_outputs(out_dir, persistent=False):
         ast.parse(logd)
         write_rel('island/q2logd.py', logd)
         write_rel('island/q2track_ossdk', (BASE / 'build/q2track_ossdk').read_bytes())
+        write_rel('island/q2mbroker', (BASE / 'build/q2mbroker').read_bytes())
         write_rel('island/q2island', w)
         write_rel('island/q2island-inner', s)
         sh_check(OUT / 'island/q2island', 'sh')

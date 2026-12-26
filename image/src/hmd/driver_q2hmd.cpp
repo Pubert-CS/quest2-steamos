@@ -64,16 +64,20 @@ static float crom(float t)
 // config function @0x1e3f00; method and Quest 1 numbers: nicolas-riera/quest1-steamos docs/quest1-lens.md, credit):
 //   Oculus SDK LensConfig CatmullRom10, K = LA[] above (same table), MaxR 1, MetersPerTanAngleAtCenter 0.0389 m,
 //   eye panel 1832 x 1920 px = 0.06018 x 0.06307 m (32.85 um pixels), lens 1.25 mm above the eye-panel centre and,
-//   per IPD slider position, 2.6 / 1.1 / -2.0 mm toward the nose (fitted to the runtime's per-IPD FOV table:
-//   inner/outer 42/52, 45/49, 45/43 deg; up 48, down 50 deg).  Chromatic: red 0.996-0.007 r2, blue 1.006+0.020 r2.
+//   per IPD slider position, (63.4 mm - lens distance) / 2 toward the nose: 2.7 / 0.2 / -2.3 mm (LENS_IN).  FOV per
+//   position: inner/outer 42/52, 45/49, 45/43 deg; up 48, down 50 deg.  Chromatic: red 0.996-0.007 r2, blue 1.006+0.020 r2.
+// desk-431: the lens offsets were 2.6 / 1.1 / -2.0, fitted to that FOV table; at position 2 (the default) each eye's picture
+// was 0.9 mm = 1.3 deg off, in opposite directions.  Meta's own numbers, stock firmware 52371960023100150, odm partition:
+// ro.iad.iad_center=0.06340085 with FusedPanelIad::getRenderOffsetFromCenter (libiad-utils.so), and the display's
+// vendor.display.cac_ipd_adjust_0..2 = 82 / 6 / -70 px, the same distances.
 static int IPDPOS = 2;
-static float T_IN = 1.0f, T_OUT = 1.1504f, T_UP = 1.1106f, T_DN = 1.1918f, LENS_IN = 0.0011f;
+static float T_IN = 1.0f, T_OUT = 1.1504f, T_UP = 1.1106f, T_DN = 1.1918f, LENS_IN = 0.0002f;
 static const float LENS_UP = 0.00125f, PITCH = 0.06018085f / 1832.0f, MPT = 0.0389f;
 static void set_ipdpos(int p)
 {
 	IPDPOS = p < 1 ? 1 : p > 3 ? 3 : p;
-	static const float tin[3] = { 0.9004f, 1.0f, 1.0f }, tout[3] = { 1.2799f, 1.1504f, 0.9325f }, lin[3] = { 0.0026f, 0.0011f, -0.0020f };
-	T_IN = tin[IPDPOS - 1]; T_OUT = tout[IPDPOS - 1]; LENS_IN = lin[IPDPOS - 1];
+	static const float tin[3] = { 0.9004f, 1.0f, 1.0f }, tout[3] = { 1.2799f, 1.1504f, 0.9325f }, iad[3] = { 0.058f, 0.063f, 0.068f };
+	T_IN = tin[IPDPOS - 1]; T_OUT = tout[IPDPOS - 1]; LENS_IN = (0.06340085f - iad[IPDPOS - 1]) * 0.5f;
 }
 static float cr10(float rsq)
 {
@@ -671,17 +675,21 @@ public:
 			if (nv) Log("q2hmd: %s controller: model->controller offset %.1f %.1f %.1f deg, %.3f %.3f %.3f m (ctl_model2raw)\n", slot ? "right" : "left", v[0], v[1], v[2], v[3], v[4], v[5]);
 		}
 		{   // desk-251: /var/lib/q2/meta_ctl_offset "rx ry rz tx ty tz" (deg, m, given for the LEFT hand; the right hand
-			// gets the mirror image: ry, rz and tx flipped): Meta's controller pose -> SteamVR controller frame.  Default none.
+			// gets the mirror image: ry, rz and tx flipped): Meta's controller pose -> SteamVR controller frame.  "0" = none.
+			// desk-431: the default was none.  Meta's pose points along the aim ray; SteamVR's Touch models have that ray (openxr_aim)
+			// at -39.4 deg about x and (0.007, -0.0389, 0.0095) m, and its inverse is 39.4 deg, (-0.007, 0.036, 0.017).  z = -0.04 is
+			// what the Quest 1 port tuned by eye (q1_on_q2/src/driver_q2hmd_q1.cpp).  Not yet checked on a Quest 2.
 			int fd = open("/var/lib/q2/meta_ctl_offset", 0); char b[160]; long n = fd >= 0 ? read(fd, b, sizeof b - 1) : 0; if (fd >= 0) close(fd);
 			double v[6] = { 0, 0, 0, 0, 0, 0 }; int nv = 0;
 			if (n > 0) { b[n] = 0; const char *s = b; while (*s && nv < 6) { while (*s == ' ' || *s == '\n' || *s == '\t') s++; if (!*s) break;
 				double sg = 1, x = 0, sc = 1; if (*s == '-') { sg = -1; s++; } while (*s >= '0' && *s <= '9') x = x * 10 + (*s++ - '0'); if (*s == '.') { s++; while (*s >= '0' && *s <= '9') { x = x * 10 + (*s++ - '0'); sc *= 10; } }
 				v[nv++] = sg * x / sc; while (*s && *s != ' ' && *s != '\n' && *s != '\t') s++; } }
+			if (!nv) { v[0] = 39.4; v[3] = -0.007; v[4] = 0.035; v[5] = -0.04; }
 			if (slot) { v[1] = -v[1]; v[2] = -v[2]; v[3] = -v[3]; }
 			const double D = 3.14159265358979 / 360;
 			double qx[4] = { q_cos(v[0] * D), q_sin(v[0] * D), 0, 0 }, qy[4] = { q_cos(v[1] * D), 0, q_sin(v[1] * D), 0 }, qz[4] = { q_cos(v[2] * D), 0, 0, q_sin(v[2] * D) }, t1[4];
 			qmul(qz, qy, t1); qmul(t1, qx, mo_q); mo_t[0] = v[3]; mo_t[1] = v[4]; mo_t[2] = v[5];
-			Log("q2hmd: %s controller: Meta pose offset %.1f %.1f %.1f deg, %.3f %.3f %.3f m%s\n", slot ? "right" : "left", v[0], v[1], v[2], v[3], v[4], v[5], nv ? " (meta_ctl_offset)" : " (none)");
+			Log("q2hmd: %s controller: Meta pose offset %.1f %.1f %.1f deg, %.3f %.3f %.3f m%s\n", slot ? "right" : "left", v[0], v[1], v[2], v[3], v[4], v[5], nv ? " (meta_ctl_offset)" : " (default)");
 		}
 		Log("q2hmd: %s controller (%s, %s, model %s) activated id %u, %d input components\n", slot ? "right" : "left", type,
 		    prof && *prof ? prof : "{oculus}/input/touch_profile.json", rm, id, nc);

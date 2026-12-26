@@ -6,11 +6,20 @@ name: probe-steamos-rootfs
 # 'probe' artifact.
 
 on:
+  push:
+    paths:
+      - .github/workflows/probe-steamos-rootfs.yml
   workflow_dispatch:
     inputs:
       bundle_url:
         description: "RAUC bundle URL"
-        default: "https://steamdeck-images.steamos.cloud/vr/20260921.6090922/deckard-20260921.6090922-0.5.0.raucb"
+        default: "https://steamdeck-images.steamos.cloud/vr/20261217.6101148/deckard-20261217.6101148-0.5.12.raucb"
+
+permissions:
+  contents: read
+
+env:
+  BUNDLE: ${{ inputs.bundle_url || 'https://steamdeck-images.steamos.cloud/vr/20261217.6101148/deckard-20261217.6101148-0.5.12.raucb' }}
 
 jobs:
   probe:
@@ -25,12 +34,12 @@ jobs:
       - name: Check the bundle URL
         shell: bash
         run: |
-          curl -sSI "${{ inputs.bundle_url }}" | head -n 15 | tee probe.txt
+          curl -sSI "$BUNDLE" | head -n 15 | tee probe.txt
 
       - name: Download the bundle (small)
         shell: bash
         run: |
-          curl -fsSL --retry 3 -o bundle.raucb "${{ inputs.bundle_url }}"
+          curl -fsSL --retry 3 -o bundle.raucb "$BUNDLE"
           ls -l bundle.raucb | tee -a probe.txt
           file bundle.raucb | tee -a probe.txt || true
           head -c 64 bundle.raucb | od -A d -t x1z | tee -a probe.txt
@@ -71,7 +80,7 @@ jobs:
         shell: bash
         run: |
           for u in \
-            "https://steamdeck-images.steamos.cloud/vr/20260921.6090922/deckard-20260921.6090922-0.5.0.castr" \
+            "${BUNDLE%.raucb}.castr" \
             "https://steamdeck-images.steamos.cloud/vr/chunks.castr"; do
             echo "== $u" | tee -a probe.txt
             curl -sSI "$u/" | head -n 3 | tee -a probe.txt

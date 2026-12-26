@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Cross-build q2track_ossdk (bionic, no NDK) and driver_q2hmd.so (freestanding glibc SteamVR driver)
-on Windows with clang + lld.  Run via: python -X utf8 -B build.py [all|track|driver]
+on Windows with clang + lld.  Run via: python -X utf8 -B build.py [all|track|broker|driver]
 """
 import os
 import subprocess
@@ -68,6 +68,22 @@ def build_track():
     ])
     verify_bionic(out, ['libc.so', 'libdl.so'])
     print('BUILT OK:', out, out.stat().st_size, 'bytes')
+
+
+def build_broker():
+    libs = []
+    for lib, syms in (('libc.so', 'dprintf syscall ftruncate mmap munmap close __libc_init memset memcpy'), ('libdl.so', 'dlopen dlsym')):
+        c = OUT / f'broker_{lib}.c'
+        c.write_text(''.join(f'void {s}(void) {{}}\n' for s in syms.split()), newline='\n')
+        libs.append(OUT / f'stub_broker_{lib}')
+        run(['clang', '--target=aarch64-linux-gnu', '-shared', '-nostdlib', '-fuse-ld=lld', '-fno-stack-protector',
+             '-fno-builtin', '-w', '-Wl,-soname,' + lib, '-o', libs[-1], c])
+    out = OUT / 'q2mbroker'
+    run(['clang', '--target=aarch64-linux-gnu', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-nostdinc', '-isystem', resource_inc(),
+         '-fPIE', '-pie', '-mno-outline-atomics', '-nostdlib', '-nostartfiles', '-ffreestanding', '-fno-stack-protector', '-fno-builtin',
+         '-fuse-ld=lld', '-Wl,--dynamic-linker=/system/bin/linker64', '-Wl,-z,now', '-Wl,-z,max-page-size=4096',
+         '-Wl,--hash-style=both', '-Wl,--no-undefined', '-Wl,--allow-shlib-undefined', '-o', out, SRC / 'q2mbroker.c', *libs])
+    verify_bionic(out, ['libc.so', 'libdl.so'])
 
 
 def verify_bionic(path, expected_needed):
@@ -149,5 +165,7 @@ if __name__ == '__main__':
     what = sys.argv[1] if len(sys.argv) > 1 else 'all'
     if what in ('all', 'track'):
         build_track()
+    if what in ('all', 'broker'):
+        build_broker()
     if what in ('all', 'driver'):
         build_driver()

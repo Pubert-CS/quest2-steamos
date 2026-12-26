@@ -91,7 +91,12 @@ Fix from a booted Linux shell (after `/sys/class/block` exists — running it in
 4. We built `q2mbalias` (`src/q2mbalias.c`, prebuilt `build/q2mbalias`) and verified live in RAM:
    - `q2mbalias alias` (`AServiceManager_addService` of `/native` as `...IMemoryBrokerService/default`) returned `0`; `q2mbalias unregister` reverts it.
    - With the alias active, `q2track_ossdk` reached the broker and `getSharedMemoryFileDescriptor` failed with `Status(-129, EX_TRANSACTION_FAILED): 'PERMISSION_DENIED: '` (binder transaction `-EPERM` before reaching the server method) and the parcel layout mismatch above.
-5. **Next planned step (Option B):** run the standalone `/system_ext/lib64/libmemorybroker.so` `memorybroker::registerService()` daemon inside the island chroot to register a real V2 `IMemoryBrokerService/default` (`AServiceManager_addService` at `0x1e780`), then check:
+5. **desk-431, built but not yet run on a headset: our own broker, `src/q2mbroker.c`** (`build/q2mbroker`, started by the island right before `trackingservice`; off: `/var/lib/q2/nombroker`, RAM test: `/run/q1q2/nombroker`).
+   - The broker has three calls; the tracker's `HostConnection` registers its regions there and only falls back to "private shared memory" when `/default` is missing. `tools/test_mbroker.c` checks our side on a PC.
+   - Meta's `registerService()` (Option B below) also needs the `appops`, package and volumetric-window services that only Android's `system_server` has, so it would refuse our clients.
+   - What to look at after a start: `island/mbroker.log` (`registerSharedMemory(...): 0` lines from the tracker, `getSharedMemoryFileDescriptor(...): ok` from `q2track_ossdk`), `island/trackossdk.log`, and `island/hands.txt` (Meta's `trackinginterface_cli`: hands enabled? hand and controller data).
+   - Hands: `libossdk` has `createHands`, over the same broker. SteamVR gets no hands yet; `hands.txt` decides what that needs.
+6. **Earlier plan (Option B):** run the standalone `/system_ext/lib64/libmemorybroker.so` `memorybroker::registerService()` daemon inside the island chroot to register a real V2 `IMemoryBrokerService/default` (`AServiceManager_addService` at `0x1e780`), then check:
    - `trackingservice`'s `HostConnection` (in `libhzos_trackinghost.meta.so`) reconnects/registers its regions with the public broker;
    - `libmemorybroker.so`'s AppOps / VR-focus access check (`"%s: client %s (%d) does not have access (app ops or VR focus)"`, `"Unknown native client with process name: %s, uid: %d"`) for our chroot client uid/process name.
 

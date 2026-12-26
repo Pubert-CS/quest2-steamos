@@ -105,3 +105,15 @@ fastboot reboot
 ```
 
 Quest OS needs a factory reset after this (Volume Down + Power, then "Factory reset" in the boot menu), because its storage now holds SteamOS. To come back to SteamOS later, start again from step 3.
+
+## Installing a newer SteamOS (not tested yet)
+
+The port was made on SteamOS 0.5.0. To try a newer one (the current system is kept for going back):
+
+1. Get its index: the `probe-steamos-rootfs` workflow downloads Valve's small bundle and saves `rootfs.img.caibx` and `manifest.raucm` as its `probe` artifact. The manifest has the image's SHA-256.
+2. Build the drive's image (about 10 GB of downloads) and write it to a USB drive as in step 2. For 0.5.12:
+   ```
+   python steamos-install/steamos_fetch.py --caibx rootfs.img.caibx --out disk.img --store https://steamdeck-images.steamos.cloud/vr/20261217.6101148/deckard-20261217.6101148-0.5.12.castr --store https://steamdeck-images.steamos.cloud/vr/chunks.castr --sha256 SHA256_FROM_THE_MANIFEST
+   ```
+3. Plug it into the running headset, run `sudo q2osinstall` and restart. Your home folder starts empty; the port's settings and Wi-Fi are kept.
+4. To go back: `sudo q2osinstall rollback`, then restart.

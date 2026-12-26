@@ -281,6 +281,7 @@ def main():
     }
     adds = {
         'usr/share/q2vr/island/q2track_ossdk': ((BASE / 'build/q2track_ossdk').read_bytes(), 0o100755),
+        'usr/share/q2vr/island/q2mbroker': ((BASE / 'build/q2mbroker').read_bytes(), 0o100755),
         'usr/share/q2vr/q1q2_touch': (b'', 0o40755),
         'usr/share/q2vr/q1q2_touch/q2_touch_profile.json': ((BASE / 'src/resources/input/q2_touch_profile.json').read_bytes(), 0o100644),
         'usr/share/q2vr/q1q2_touch/q2_touch_vrcompositor_bindings.json': ((BASE / 'src/resources/input/q2_touch_vrcompositor_bindings.json').read_bytes(), 0o100644),

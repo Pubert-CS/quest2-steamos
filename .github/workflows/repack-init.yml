@@ -4,6 +4,8 @@ name: repack-init
 # repository.  Kernel, device tree, cmdline and the rest of the ramdisk stay byte for byte as released.
 # Use build.sh / the full workflows only when the kernel, GPU drivers or prebuilt tools change.
 #
+# The q1-on-q2 release has the image for firmware 2.10 (main driver): tools/package_main_210.py also puts in the driver.
+#
 # Output: artifact "boot-images" with boot_steamos.img (internal storage) and boot_steamos_usb.img (USB first install),
 # whichever the release has.  Flash to the boot partition only (docs/INSTALL.md).
 
@@ -12,11 +14,13 @@ on:
     inputs:
       release_tag:
         description: "Release to take the base boot images from"
-        default: "v0.1"
+        default: "q1-on-q2-20261225"
   push:
     paths:
       - image/src/init/init
+      - image/prebuilt/driver_q2hmd.so
       - tools/repack_init.py
+      - tools/package_main_210.py
       - .github/workflows/repack-init.yml
 
 permissions:
@@ -28,6 +32,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # package_main_210.py merges init from an older commit
 
       - name: Check the init script parses
         run: sh -n image/src/init/init
@@ -35,16 +41,19 @@ jobs:
       - name: Download the released boot images
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'v0.1' }}
+          TAG: ${{ inputs.release_tag || 'q1-on-q2-20261225' }}
         run: |
           mkdir -p base out
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'boot_steamos.img' -p 'boot_steamos_usb.img' -D base
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'boot_steamos.img' -p 'boot_steamos_usb.img' -p 'final_prod_210_*_boot_steamos.img' -D base
           ls -l base
 
       - name: Put the repo's init into each image
         run: |
           for f in base/*.img; do
-            python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")"
+            case "$f" in
+              */final_prod_210_*) python3 tools/package_main_210.py "$f" out/main_210_boot_steamos.img ;;
+              *) python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")" ;;
+            esac
           done
           sha256sum out/*.img | tee out/SHA256SUMS
           ls -l out

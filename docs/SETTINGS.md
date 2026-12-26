@@ -17,7 +17,9 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | File                               | What it does                                                      |
 | ---------------------------------- | ----------------------------------------------------------------- |
 | `noautostart`                    | Don't start SteamVR and Steam at boot (you get the flat desktop)  |
-| `ipdpos` (`1`, `2` or `3`) | Matches the IPD slider position on the headset (default 2)        |
+| `ipdpos` (`1`, `2` or `3`) | IPD slider position by hand (default: read from the slider's sensor when VR starts; 2 if it can't be read) |
+| `meta_ctl_offset`                | Controller angle and position in SteamVR: `<rx> <ry> <rz degrees> <x> <y> <z metres>`, for the left hand (the right one is mirrored). Default `39.4 0 0 -0.007 0.035 -0.04`; `0` = Meta's pose unchanged |
+| `nombroker`                      | Q1-style build only: don't start the replacement for Meta's memory broker (then head and controllers read as zero) |
 | `oldlens`                        | Use the lens model of the very first Quest 2 batches              |
 | `allowsuspend`                   | Allow sleep (for testing: the headset does not wake up again yet) |
 | `nobuttons`                      | The handling of the power and volume buttons and the LED off      |

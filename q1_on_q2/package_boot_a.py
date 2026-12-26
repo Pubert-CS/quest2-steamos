@@ -170,6 +170,7 @@ def patch_init(init_text, driver_url_dir='/var/lib/q2/vr/q2hmd/resources/input')
     # 1. Copy q2track_ossdk into $NR/usr/share/q2vr/island alongside libq2island.so
     l_cp = '  cp /usr/share/q2vr/island/libq2island.so /usr/share/q2vr/island/q2islandhost /usr/share/q2vr/island/q2tsfind /usr/share/q2vr/island/q2logd.py /usr/share/q2vr/island/q2vintf.py /usr/share/q2vr/island/q2metapose /usr/share/q2vr/island/q2ctlinput "$NR/usr/share/q2vr/island/" && chmod 755 "$NR/usr/share/q2vr/island/"*'
     s = s.replace(l_cp, l_cp + '\n  cp /usr/share/q2vr/island/q2track_ossdk "$NR/usr/share/q2vr/island/q2track_ossdk" && chmod 755 "$NR/usr/share/q2vr/island/q2track_ossdk"'
+                  + '\n  cp /usr/share/q2vr/island/q2mbroker "$NR/usr/share/q2vr/island/q2mbroker" && chmod 755 "$NR/usr/share/q2vr/island/q2mbroker"'
                   + '\n  mkdir -p "$NR/usr/share/q2vr/q1q2_touch" && cp /usr/share/q2vr/q1q2_touch/q2_touch_*.json "$NR/usr/share/q2vr/q1q2_touch/"', 1)
     assert '$NR/usr/share/q2vr/island/q2track_ossdk' in s
     assert 'cp /usr/share/q2vr/q1q2_touch/q2_touch_*.json "$NR/usr/share/q2vr/q1q2_touch/"' in s
@@ -283,6 +284,7 @@ def main():
     # Driver name inside driver.vrdrivermanifest installed by q2vrtest is "q2hmd" -> filename driver_q2hmd.so matches.
     adds = {
         'usr/share/q2vr/island/q2track_ossdk': ((BASE / 'build/q2track_ossdk').read_bytes(), 0o100755),
+        'usr/share/q2vr/island/q2mbroker': ((BASE / 'build/q2mbroker').read_bytes(), 0o100755),
         'usr/share/q2vr/q1q2_touch': (b'', 0o40755),
         'usr/share/q2vr/q1q2_touch/q2_touch_profile.json': ((BASE / 'src/resources/input/q2_touch_profile.json').read_bytes(), 0o100644),
         'usr/share/q2vr/q1q2_touch/q2_touch_vrcompositor_bindings.json': ((BASE / 'src/resources/input/q2_touch_vrcompositor_bindings.json').read_bytes(), 0o100644),
