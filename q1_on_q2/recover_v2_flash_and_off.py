@@ -28,8 +28,8 @@ sys.path.insert(0, str(BASE))
 import q2power
 import do_power_install_and_off as d
 
-IMAGE_PATH = BASE / 'out/boot_a_power_20261225_180845/boot_steamos.img'
-IMAGE_SHA = '5ff0a989d5ccc4b1d6a22576514c047805b7f4f5bfb8ed6d04aaff5df05425af'
+IMAGE_PATH = None
+IMAGE_SHA = None
 SERIAL = '1WMHHA69DN3026'
 
 
@@ -82,15 +82,11 @@ def verify_v2(sh, port, tee):
     tee.log('boot_a sha256 output:\n' + sha_out)
     checks['flash_sha_ok'] = IMAGE_SHA in sha_out
 
-    # Power rules + volume PC-mode combo preserved
-    _, btn = run('q2buttons rules',
-                 "grep -c 'power button held 3.5 s' /usr/bin/q2buttons; "
-                 "grep -c 'def poweroff_now' /usr/bin/q2buttons; "
-                 "grep -c 'both_since and not combo_done' /usr/bin/q2buttons; "
-                 "grep -c 'AllowSuspend=no' /etc/systemd/sleep.conf.d/q2-nosuspend.conf")
-    nums = [int(x) for x in btn.split() if x.isdigit()]
-    tee.log('q2buttons counts: ' + repr(nums))
-    checks['buttons_ok'] = len(nums) == 4 and nums[0] >= 1 and nums[1] == 1 and nums[2] >= 1 and nums[3] == 1
+    # The image's button script; sleep refused by default
+    _, btn = run('q2buttons', "sha256sum /usr/bin/q2buttons; grep -c 'AllowSuspend=no' /etc/systemd/sleep.conf.d/q2-nosuspend.conf")
+    tee.log('q2buttons: ' + btn)
+    checks['buttons_ok'] = (hashlib.sha256((d.BASE.parent / 'image/src/prof/q2buttons').read_bytes()).hexdigest() in btn
+                            and btn.split()[-1:] == ['1'])
 
     _, sen = run('steamsentinel enabled', 'test -f /var/lib/q2/steamsentinel && echo SEN_OK')
     checks['sentinel_ok'] = 'SEN_OK' in sen
@@ -207,9 +203,9 @@ def attempt_once(tee):
 
 
 def main():
-    assert hashlib.sha256(IMAGE_PATH.read_bytes()).hexdigest() == IMAGE_SHA, 'v2 image sha mismatch'
-    mf = json.loads((IMAGE_PATH.parent / 'BUILD_MANIFEST.json').read_text(encoding='utf-8'))
-    assert mf['boot_img_sha256'] == IMAGE_SHA and mf['flash_target_partition_only'] == 'boot_a'
+    global IMAGE_PATH, IMAGE_SHA
+    IMAGE_PATH, IMAGE_SHA, mf = d.prepare_image()
+    assert mf['gptfix_sha256'] == d.pbap.GPTFIX_SHA and mf['flash_target_partition_only'] == 'boot_a'
 
     log_dir = BASE / 'logs' / f'recover_v2_{datetime.now().strftime("%Y%m%d_%H%M%S")}'
     log_dir.mkdir(parents=True, exist_ok=True)

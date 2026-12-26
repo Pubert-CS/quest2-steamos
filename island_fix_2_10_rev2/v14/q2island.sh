@@ -16,6 +16,11 @@ log() { echo "$(date +%T.%3N) $*" | tee -a $O/run.txt; }
 MODE=${1:-test}
 log "q2island $MODE (desk-251k) - Meta's tracking from this headset's own partitions, firmware paths blocked"
 SV="q2-ctltrack q2-blobs q2-camframe q2-camframe2 q2-camlive q2-camd q2-headtrack"
+# Sleep inhibitor policy (opt-in only; default holds the exact same block inhibitor as before):
+#   default: block sleep while tracking owns SyncBoss.  With /var/lib/q2/sleepstandby or /var/lib/q2/allowsuspend:
+#   omit the block inhibitor so logind Suspend can start systemd-suspend.service -> /usr/bin/q2sleep.
+INHIBIT="systemd-inhibit --what=sleep --mode=block --who=q2island --why=tracking"
+if [ -e /var/lib/q2/sleepstandby ] || [ -e /var/lib/q2/allowsuspend ]; then INHIBIT=""; fi
 # desk-250: also the ones that have not started YET (desk-249: Meta's tracker started early at boot, q2-camd and
 # q2-ctltrack came up after it and took the cameras -> Meta's camera service failed).  They are masked until the island
 # ends (runtime only - gone after a reboot) and the ones that were running or due to start are started again after.
@@ -32,15 +37,15 @@ n=0; while [ $n -lt 20 ] && fuser -s /dev/syncboss0 /dev/syncboss_stream0 /dev/v
 if fuser -s /dev/syncboss0 /dev/syncboss_stream0 /dev/video0 /dev/video1 2>/dev/null; then
   log "tracking hardware still in use ($(fuser -v /dev/syncboss0 /dev/video0 2>&1 | tr -s ' ' | tr '\n' '|')) - test skipped"
 else
-  if [ "$MODE" = live ]; then systemd-inhibit --what=sleep --mode=block --who=q2island --why=tracking unshare -m --propagation private /bin/bash "$BIN/q2island-inner" live; RC=$?
+  if [ "$MODE" = live ]; then $INHIBIT unshare -m --propagation private /bin/bash "$BIN/q2island-inner" live; RC=$?
     # desk-251d: Meta's tracker failed while the controllers were listed -> once more without them (head tracking only)
     if [ "$RC" != 0 ] && [ -e /run/q2island-ctl-listed ] && [ ! -e /run/q2island-noctl ]; then
       touch /run/q2island-noctl
       log "Meta's tracker failed with the controllers listed (rc=$RC) - starting it again WITHOUT controllers (head only, until reboot)"
       mkdir -p $O/try1; cp $O/*.log $O/*.txt /var/log/q2/metapose.txt $O/try1/ 2>/dev/null; cp -r $O/snap* $O/try1/ 2>/dev/null; tar -czf /var/log/q2/island_try1.bin -C $O try1 2>/dev/null
-      sleep 2; systemd-inhibit --what=sleep --mode=block --who=q2island --why=tracking unshare -m --propagation private /bin/bash "$BIN/q2island-inner" live; RC=$?
+      sleep 2; $INHIBIT unshare -m --propagation private /bin/bash "$BIN/q2island-inner" live; RC=$?
     fi
-  else timeout 240 systemd-inhibit --what=sleep --mode=block --who=q2island --why=tracking unshare -m --propagation private /bin/bash "$BIN/q2island-inner" test; RC=$?; fi
+  else timeout 240 $INHIBIT unshare -m --propagation private /bin/bash "$BIN/q2island-inner" test; RC=$?; fi
   python3 "$BIN/q2islandmount" down >> "$O/run.txt" 2>&1 || log "outer cleanup incomplete"
   log "island finished (rc=$RC)"
 fi

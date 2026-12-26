@@ -53,6 +53,28 @@ serial_shell() {
 
 fail() { log "ERROR: $*"; dmesg | tail -n 25 > /dev/kmsg 2>/dev/null; sleep 5; serial_shell; }
 
+# desk-430, desk-432: charging without booting (charge_only below, the Q1-style build's charger park):
+# the power button makes the file $1, the LED shows the level, and without a charger the headset switches off.
+charge_led() { for c in red:$1 green:$2 blue:$3; do echo none > /sys/class/leds/${c%:*}/trigger; echo ${c#*:} > /sys/class/leds/${c%:*}/brightness; done 2>/dev/null; }
+charge_key() {
+  key=$(grep -A 6 'Name="qpnp_pon"' /proc/bus/input/devices | grep -o 'event[0-9]*' | head -n 1)
+  [ -n "$key" ] && [ -c "/dev/input/$key" ] || return 1
+  # struct input_event: code at byte 18 (116 = KEY_POWER); a read error ends the loop too and boots
+  ( while c=$(dd bs=24 count=1 2>/dev/null | od -An -tu2 -j18 -N2 | tr -d ' \n'); [ -n "$c" ] && [ "$c" != 116 ]; do :; done; : > "$1" ) < "/dev/input/$key" &
+}
+charge_gone=0; charge_step=1
+charge_tick() {   # once a second
+  PS=/sys/class/power_supply
+  cap=$(cat $PS/bq27z561-0/capacity 2>/dev/null || cat $PS/battery/capacity 2>/dev/null); cap=${cap:-50}
+  if [ "$cap" -le 10 ]; then charge_led 255 0 0; elif [ "$cap" -ge 90 ]; then charge_led 0 255 0; else charge_led 255 70 0; fi
+  # off 5 s after the charger was pulled; 30 s if none was ever seen (its driver may still be starting)
+  case "$(cat $PS/usb/present 2>/dev/null)" in 1) charge_gone=0; charge_step=6 ;; 0) charge_gone=$((charge_gone+charge_step)) ;; esac
+  if [ $charge_gone -ge 30 ]; then
+    log "charger unplugged: off"; charge_led 0 0 0; [ -z "$NR" ] || touch "$NR/var/lib/q2/off-marker"
+    echo 1 > /proc/sys/kernel/sysrq; for c in s u o; do echo $c > /proc/sysrq-trigger; sleep 1; done; sleep 10
+  fi
+}
+
 # 1. display
 if [ -x /usr/bin/qscreen ]; then
   # default: draw straight into the bootloader's splash framebuffer (-S); qs_drm=1 uses the DRM driver instead
@@ -287,32 +309,18 @@ NR=/mnt/newroot
 # desk-430: switched off with the charger in, the PMIC powers straight back on and SteamOS booted again, so the headset
 # never stayed off.  A power-on by the charger after a deliberate power-off (off-marker) now only charges, dark, with the
 # LED on: the power button boots, unplugging switches off.  The marker goes first, so any restart from here boots normally.
-charge_led() { for c in red:$1 green:$2 blue:$3; do echo none > /sys/class/leds/${c%:*}/trigger; echo ${c#*:} > /sys/class/leds/${c%:*}/brightness; done 2>/dev/null; }
 charge_only() {
-  PS=/sys/class/power_supply; key=$(grep -A 6 'Name="qpnp_pon"' /proc/bus/input/devices | grep -o 'event[0-9]*' | head -n 1)
-  [ -n "$key" ] && [ -c "/dev/input/$key" ] && [ -r $PS/usb/present ] || { log "charge only: no power button or charger node - booting"; return; }
+  [ -r /sys/class/power_supply/usb/present ] && charge_key /run/q2key || { log "charge only: no power button or charger node - booting"; return; }
   log "started by the charger after a power-off ($1): charging only, press the power button to boot"
   bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -n 1); [ -n "$bl" ] && { blv=$(cat $bl/brightness); echo 0 > $bl/brightness; }
-  # struct input_event: code at byte 18 (116 = KEY_POWER); a read error ends the loop too and boots
-  ( while c=$(dd bs=24 count=1 2>/dev/null | od -An -tu2 -j18 -N2 | tr -d ' \n'); [ -n "$c" ] && [ "$c" != 116 ]; do :; done; : > /run/q2key ) < "/dev/input/$key" &
-  gone=0
-  while [ ! -e /run/q2key ]; do
-    cap=$(cat $PS/bq27z561-0/capacity 2>/dev/null || cat $PS/battery/capacity 2>/dev/null); cap=${cap:-50}
-    if [ "$cap" -le 10 ]; then charge_led 255 0 0; elif [ "$cap" -ge 90 ]; then charge_led 0 255 0; else charge_led 255 70 0; fi
-    if [ "$(cat $PS/usb/present 2>/dev/null)" = 0 ]; then gone=$((gone+1)); else gone=0; fi
-    if [ $gone -ge 5 ]; then
-      log "charger unplugged: off"; charge_led 0 0 0; touch "$NR/var/lib/q2/off-marker"
-      echo 1 > /proc/sys/kernel/sysrq; for c in s u o; do echo $c > /proc/sysrq-trigger; sleep 1; done; sleep 10
-    fi
-    sleep 1
-  done
+  while [ ! -e /run/q2key ]; do charge_tick; sleep 1; done
   [ -n "$bl" ] && echo "$blv" > $bl/brightness
   log "power button: booting"
 }
 if [ -e "$NR/var/lib/q2/off-marker" ]; then
   rm -f "$NR/var/lib/q2/off-marker"; sync
   why="$(getarg androidboot.mode) $(find /sys/devices -name power_on_reason -exec cat {} \; 2>/dev/null | head -n 1)"
-  case "$why" in charger*|*USB*|*"DC Charger"*|*CBL*) charge_only "$why" ;; esac
+  [ -n "$_Q2P_DONE" ] || case "$why" in charger*|*USB*|*"DC Charger"*|*CBL*) charge_only "$why" ;; esac
 fi
 
 # desk-196: install the read-only camera/SyncBoss inventory tool into the running SteamOS rootfs.
@@ -8639,6 +8647,7 @@ cat > "$NR/usr/bin/q2buttons" <<'Q2BUTTONS'
 #   volume buttons (KEY_VOLUMEUP: gpio-keys, KEY_VOLUMEDOWN: qpnp_pon): system volume +-5 %, repeats while held.
 #     No controller on and the dashboard (or the power menu) open: a tap is a click on what the centre dot points at,
 #     holding still changes the volume.  BOTH held 2 s -> PC mode with the logs (desk-309).
+#   While q2sleep has the headset asleep (desk-432, docs/SLEEP.md) a press only wakes it; the 8 s forced power-off stays.
 #   LED (desk-430): Meta's own colours and levels (config_notificationsBattery*ARGB in Quest OS 2.10's framework-res):
 #     charging FF4600, 90 % and up while charging 00FF00, 10 % and below FF0000, otherwise off.  /var/lib/q2/noled = hands off.
 # Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close", from here), ui (words "menu" "gaze", fresh within
@@ -8679,6 +8688,7 @@ class Keys:
             for code, k in s.vol.items():
                 if t >= k[0]: k[:] = t + REPEAT_S, False; out.append('vol+' if code == KEY_VOLUP else 'vol-')
         return out
+    def standby(s): s.done.add('menu'); s.vol.clear(); s.both = None; s.combo = False   # q2sleep: a press only wakes
     def busy(s): return s.power is not None or bool(s.vol)
 
 def led_color(cap, status):
@@ -8799,6 +8809,12 @@ def gaze(on):
         gaze_now = on
     except OSError: pass
 
+def sleeping():
+    # q2sleep keeps its PID here while it blanks the panel, and for a second after it; a dead one does not count
+    try:
+        with open('/proc/%d/cmdline' % int(rd('/run/q2sleep/ignore', '0')), 'rb') as f: return b'q2sleep' in f.read()
+    except (OSError, ValueError): return False
+
 t_force = 0.0
 def force_prepare():
     global t_force
@@ -8876,6 +8892,8 @@ def main():
         if asleep is not None and z - asleep > 0.5: woke = now; KEYS = Keys(force_s); log('woke up')
         asleep = z
         gaze('gaze' in ui())
+        slp = sleeping()
+        if slp: KEYS.standby()
         for fd in r:
             try: data = os.read(fd, EV.size * 64)
             except OSError: os.close(fd); fds.pop(fd, None); KEYS = Keys(force_s); continue
@@ -8883,7 +8901,9 @@ def main():
                 _, _, typ, code, val = EV.unpack_from(data, i)
                 if woke and now - woke < 1.5 and code == KEY_POWER: continue   # the press that woke it must not put it back to sleep
                 if typ != 1 or (code == KEY_POWER and stock is not None and stock.poll() is None): continue   # EV_KEY
+                if slp and code != KEY_POWER: continue
                 acts += KEYS.feed(code, val, now, bool(ui()))
+                if slp: KEYS.standby()
         for a in acts + KEYS.tick(now): act(a)
 
 if __name__ == '__main__': main()

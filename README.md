@@ -26,7 +26,7 @@ Last tested build: **desk-403** (November 2026).
 | Sound                                                   | Works                        | Speakers through the Kona sound modules; the volume buttons change the level                          |
 | Power menu                                              | Works                        | Shut down and Restart in Steam's power menu                                                            |
 | SSH over Wi-Fi                                          | Works (opt-in)               | Put public keys in `/var/lib/q2/authorized_keys` ([SETTINGS.md](docs/SETTINGS.md))                    |
-| Sleep                                                   | Doesn't work                 | Turned off on purpose: the headset does not wake up again                                              |
+| Sleep                                                   | Off by default (opt-in tests) | Default refuses sleep. Opt-in `sleepstandby` safe awake standby (screen dark, CPU on, button wake) and experimental, unverified `allowsuspend` kernel suspend - see [SLEEP.md](docs/SLEEP.md) |
 | Android apps (VRChat through Lepton)                    | Partly                       | Steam-launched Android apps run on their own network as on the Steam Frame: VRChat in VR and online, Open Brush at 72 fps. Memory is tight with VRChat |
 | Linux x86 games (through FEX)                           | Not tested                   | Windows x86 games do run through FEX inside Proton                                                     |
 | Firmware updates                                        | **Blocked on purpose** | Headset and controller firmware updates would brick the hardware                                       |

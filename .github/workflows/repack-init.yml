@@ -4,7 +4,9 @@ name: repack-init
 # repository.  Kernel, device tree, cmdline and the rest of the ramdisk stay byte for byte as released.
 # Use build.sh / the full workflows only when the kernel, GPU drivers or prebuilt tools change.
 #
-# The q1-on-q2 release has the image for firmware 2.10 (main driver): tools/package_main_210.py also puts in the driver.
+# The q1-on-q2 release has the image for firmware 2.10 (main driver): tools/package_main_210.py also puts in the driver,
+# the island scripts and the boot_a slot repair.  The "test" job runs the boot, power and sleep tests and builds the
+# Q1-style image with both packers (nothing is uploaded from it).
 #
 # Output: artifact "boot-images" with boot_steamos.img (internal storage) and boot_steamos_usb.img (USB first install),
 # whichever the release has.  Flash to the boot partition only (docs/INSTALL.md).
@@ -21,6 +23,9 @@ on:
       - image/prebuilt/driver_q2hmd.so
       - tools/repack_init.py
       - tools/package_main_210.py
+      - q1_on_q2/**
+      - island_fix_2_10_rev2/v14/**
+      - final_prod_210_20261225_152712/**
       - .github/workflows/repack-init.yml
 
 permissions:
@@ -63,3 +68,27 @@ jobs:
           name: boot-images
           path: out/
           if-no-files-found: error
+
+  test:
+    runs-on: windows-latest   # the q1_on_q2 tools and their tests are Windows programs
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Button and lens tests
+        run: |
+          python -X utf8 -B tools/test_q2buttons.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -X utf8 -B tools/test_eyes.py
+      - name: Sleep tests
+        run: python -X utf8 -B q1_on_q2/tests/test_review_sleep_regressions.py
+      - name: Boot, power and packer tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install pyelftools
+          gh release download q1-on-q2-20261225 -R $env:GITHUB_REPOSITORY -p 'base_5cbc_*_boot_steamos.img' -D base
+          $env:Q2_TEST_BASE_IMG = (Get-Item base/*.img).FullName
+          python -X utf8 -B q1_on_q2/tests/test_boot_power_gpt.py

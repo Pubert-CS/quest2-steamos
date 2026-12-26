@@ -19,6 +19,8 @@ import q2power
 
 
 def main():
+    # RAM-boot only a currently reviewed GPT-fixed image, never a retired pre-fix payload.
+    d.prepare_image()
     log_dir = BASE / 'logs' / f'power_finish_{datetime.now().strftime("%Y%m%d_%H%M%S")}'
     log_dir.mkdir(parents=True, exist_ok=True)
     tee = d.Tee(log_dir / 'transcript.log')

@@ -16,7 +16,7 @@ Safety:
 
 Usage:
   python q2power.py off                     # clean systemctl poweroff (with kernel poweroff fallback)
-  python q2power.py off --force             # immediate kernel poweroff (SysRq s -> u -> o), skips userspace hangs
+  python q2power.py off --force             # immediate kernel poweroff (SysRq s -> u -> reboot(POWER_OFF)), skips userspace hangs
   python q2power.py reboot                  # adb reboot equivalent
   python q2power.py bootloader              # adb reboot bootloader equivalent (straight to fastboot)
   python q2power.py off --port COM6          # pick a specific COM port
@@ -38,6 +38,11 @@ LINUX_REBOOT_MAGIC2 = 672274793
 LINUX_REBOOT_CMD_RESTART = 0x01234567
 LINUX_REBOOT_CMD_POWER_OFF = 0x4321FEDC
 LINUX_REBOOT_CMD_RESTART2 = 0xA1B2C3D4
+SYS_REBOOT_AARCH64 = 142
+
+
+class ChargeParkError(RuntimeError):
+    """The serial shell belongs to the non-systemd off-mode charger park, not SteamOS."""
 
 
 class DCB(ctypes.Structure):
@@ -168,7 +173,13 @@ def list_serial_ports():
 
 
 def pick_port(preferred=None):
-    """Pick the Quest USB serial port (VID_1D6B&PID_0104 preferred, else non-BT COM port)."""
+    """Pick the Quest USB serial port.
+
+    - Explicit `preferred` COM port is honored as requested.
+    - Otherwise ONLY an exact ACM gadget port (VID_1D6B&PID_0104) is auto-selected.
+    - Returns (None, ports) if no Quest ACM port is present — NEVER auto-picks another COM port
+      (another COM port could belong to an unrelated USB-serial adapter).
+    """
     ports = list_serial_ports()
     if preferred:
         for com, pnp, name in ports:
@@ -178,9 +189,7 @@ def pick_port(preferred=None):
     for com, pnp, name in ports:
         if 'VID_1D6B&PID_0104' in pnp.upper():
             return com, ports
-    if ports:
-        return ports[0][0], ports
-    return 'COM5', ports
+    return None, ports
 
 
 def clean_tty(raw):
@@ -301,6 +310,12 @@ class SerialShell:
         raise TimeoutError(f'Timed out waiting for shell: {cmd[:60]}')
 
 
+def shell_is_charge_park(sh):
+    """Detect the early-init charge-park shell without sending it any power/systemd command."""
+    rc, out = sh.exec("if [ -f /run/q2-charge-park ]; then echo Q2_CHARGE_PARK; fi")
+    return rc == 0 and 'Q2_CHARGE_PARK' in out
+
+
 def verify_q2_shell(sh, allow_any=False):
     rc, cmdline = sh.exec('cat /proc/cmdline')
     rc2, uid = sh.exec('id -u')
@@ -313,6 +328,8 @@ def verify_q2_shell(sh, allow_any=False):
             'This serial port did not report a Q2 SteamOS kernel cmdline '
             f'(got {cmdline[:120]!r}). Refusing to power it off (use --allow-any to override).'
         )
+    if shell_is_charge_park(sh):
+        raise ChargeParkError('Quest 2 is already in off-mode charger park; no systemd or poweroff command is needed.')
     return cmdline
 
 
@@ -333,29 +350,52 @@ def build_pre_shutdown_cmd():
 
 
 def direct_reboot_cmd(cmd_const, arg_bytes=None):
-    """Shell line running reboot(2) syscall via device /usr/bin/python3 (quote-free hex arg)."""
+    """Shell line running reboot(2) via raw syscall(SYS_reboot=142, magic1, magic2, cmd, arg) on aarch64.
+
+    Target glibc's reboot() takes ONE argument (`int cmd`): disassembly at libc.so.6 0xe6c60 sets
+    x0=0xFEE1DEAD, x1=0x28121969, x2=sxtw(w0), x8=142 and executes `svc #0` (x3 arg left untouched).
+    So calling glibc reboot with 4 arguments put caller's 1st arg (0xFEE1DEAD) into `cmd`, which hits
+    kernel `switch (cmd)` default -> -EINVAL (kernel/reboot.c:343-388), and callers ignored the return value
+    (or in Q2POWER_NOW_SH bootloader exited 0 doing nothing).
+    Using libc.syscall with explicit ctypes.c_long arguments passes all 5 arguments in x0..x4.
+
+    arg_bytes: for CMD_RESTART2 pass b'bootloader' (or b'' for normal restart2). CMD_RESTART2 with None
+    is normalized to b'' so strncpy_from_user never receives NULL (-EFAULT).
+    """
+    cmd_const = int(cmd_const)
+    if cmd_const == LINUX_REBOOT_CMD_RESTART2 and arg_bytes is None:
+        arg_bytes = b''
     if arg_bytes is None:
-        arg_expr = 'None'
+        arg_expr = 'ctypes.c_long(0)'
     else:
-        # Integer byte list -> zero quote characters inside outer "..." shell string
-        arg_expr = f'bytes({list(arg_bytes)})'
-    py = (f'import ctypes;libc=ctypes.CDLL(None);'
-          f'libc.reboot({LINUX_REBOOT_MAGIC1},{LINUX_REBOOT_MAGIC2},'
-          f'{cmd_const},{arg_expr})')
+        b = bytes(arg_bytes)
+        if len(b) > 255 or any(c < 32 or c > 126 for c in b):
+            raise ValueError(f'invalid restart argument bytes: {b!r}')
+        # Integer byte list -> zero quote/backslash characters inside outer "..." shell string
+        arg_expr = f'ctypes.c_char_p(bytes({list(b)}))'
+    py = (
+        'import ctypes,sys;libc=ctypes.CDLL(None,use_errno=True);'
+        'libc.syscall.restype=ctypes.c_long;'
+        f'r=libc.syscall(ctypes.c_long({SYS_REBOOT_AARCH64}),ctypes.c_long({LINUX_REBOOT_MAGIC1}),'
+        f'ctypes.c_long({LINUX_REBOOT_MAGIC2}),ctypes.c_long({cmd_const}),{arg_expr});'
+        "r!=0 and (sys.stderr.write('reboot syscall failed errno='+str(ctypes.get_errno())+chr(10)),sys.exit(1))"
+    )
+    assert '"' not in py and '\\' not in py and '\n' not in py
+    assert '.reboot(' not in py
     return f'/usr/bin/python3 -c "{py}"'
 
 
 def kernel_sysrq_poweroff_cmd():
-    # SysRq 'o' is registered by kernel/power/poweroff.c (CONFIG_MAGIC_SYSRQ=y verified in this kernel)
-    # and calls kernel_power_off() directly -> do_msm_poweroff() -> PMIC PS_HOLD shutdown.
-    # 's' syncs, 'u' remounts filesystems read-only first so btrfs/ext4 are clean.
-    # Sent straight to tty (no marker wait): the 'o' write never returns to userspace.
+    # SysRq 's' syncs and 'u' remounts filesystems read-only so btrfs/ext4 are clean; then issue
+    # reboot(2) LINUX_REBOOT_CMD_POWER_OFF -> kernel_power_off() -> pm_power_off (do_msm_poweroff, PS_HOLD).
+    # (kernel/reboot.c:361-362 calls kernel_power_off() directly; does not depend on SysRq 'o' registration
+    #  and does not depend on broken 1-arg glibc reboot().)
     return (
         'sync; '
         'echo 1 > /proc/sys/kernel/sysrq; '
         'echo s > /proc/sysrq-trigger; sleep 1; '
         'echo u > /proc/sysrq-trigger; sleep 1; '
-        'echo o > /proc/sysrq-trigger'
+        + direct_reboot_cmd(LINUX_REBOOT_CMD_POWER_OFF, None)
     )
 
 
@@ -377,8 +417,13 @@ def present_coms():
 
 
 def find_quest_vid_ports():
-    """Present USB serial ports whose PnP ID is our Linux ACM gadget (VID_1D6B&PID_0104)."""
+    """Present USB serial ports for the booted SteamOS ACM gadget (VID_1D6B&PID_0104)."""
     return {c.upper() for c, pnp, n in list_serial_ports() if 'VID_1D6B&PID_0104' in pnp.upper()}
+
+
+def find_charge_park_ports():
+    """Present early-init charger-park ACM ports (VID_1D6B&PID_0105), a successful off-state endpoint."""
+    return {c.upper() for c, pnp, n in list_serial_ports() if 'VID_1D6B&PID_0105' in pnp.upper()}
 
 
 def watch_disconnect_and_stayoff(port, timeout_s, stayoff_s):
@@ -403,6 +448,11 @@ def watch_disconnect_and_stayoff(port, timeout_s, stayoff_s):
     print(f'Watching {stayoff_s:.0f}s to make sure it STAYS powered off (does not re-boot)...')
     while time.monotonic() - t1 < stayoff_s:
         coms = present_coms()
+        parks = find_charge_park_ports()
+        if parks:
+            dt = time.monotonic() - t0
+            print(f'[{dt:5.1f}s] Quest 2 reached off-mode charger park ({sorted(parks)}); leaving it parked.')
+            return True
         qvid = find_quest_vid_ports()
         if pu in coms or qvid:
             dt = time.monotonic() - t0
@@ -421,6 +471,13 @@ def run_off(args):
         print('Clean cmd: systemctl poweroff (detached)')
         print('Force fallback cmd:', kernel_sysrq_poweroff_cmd())
         return 0
+    parks = find_charge_park_ports()
+    if parks and not port:
+        print(f'SUCCESS: Quest 2 is already in off-mode charger park ({sorted(parks)}); no power command sent.')
+        return 0
+    if not port:
+        print('ERROR: No Quest ACM serial port (VID_1D6B&PID_0104) present and no --port given; refusing to guess a COM port.')
+        return 3
 
     # Step 1: clean systemd poweroff (unless --force)
     if not args.force:
@@ -431,6 +488,9 @@ def run_off(args):
                 print('Sending clean `systemctl poweroff` (lets Steam save settings & unmount btrfs)...')
                 sh.power_sent = True
                 sh._write(b'systemctl poweroff\r')
+        except ChargeParkError as e:
+            print(f'SUCCESS: {e}')
+            return 0
         except Exception as e:
             print(f'Could not run systemctl poweroff cleanly over serial: {e}')
             print('Falling back to direct kernel poweroff (SysRq sync -> remount-RO -> poweroff)...')
@@ -443,7 +503,7 @@ def run_off(args):
 
         # Clean poweroff either never dropped USB, or headset rebooted during shutdown.
         if not args.no_fallback:
-            print('\nClean poweroff did not stay off — running kernel-level SysRq poweroff fallback now.')
+            print('\nClean poweroff did not stay off — running direct kernel poweroff syscall fallback now.')
             print('(If it already rebooted, this will shut down the fresh boot immediately once serial is back.)')
             return do_force_poweroff(port, args, wait_boot=True)
 
@@ -454,12 +514,17 @@ def run_off(args):
 
 
 def do_force_poweroff(port, args, wait_boot=False):
-    # Try specified/preferred port first, then any currently present Quest serial port
+    # Try specified port (or VID port) first, then ONLY other present Quest VID_1D6B&PID_0104 ports.
+    # Never open arbitrary non-Quest COM ports (could belong to other hardware).
     deadline = time.monotonic() + (45 if wait_boot else args.wait_port)
-    candidates_tried = set()
     while time.monotonic() < deadline:
-        ports = list_serial_ports()
-        order = [port] + [c for c, _, _ in ports if c.upper() != port.upper()]
+        vid_ports = sorted(find_quest_vid_ports())
+        order = []
+        if port:
+            order.append(port.upper())
+        for c in vid_ports:
+            if c not in order:
+                order.append(c)
         for p in order:
             try:
                 with SerialShell(p) as sh:
@@ -468,22 +533,23 @@ def do_force_poweroff(port, args, wait_boot=False):
                             'echo 0 > /proc/sys/kernel/panic 2>/dev/null || true; '
                             'echo 0 > /proc/sys/kernel/panic_on_oops 2>/dev/null || true; '
                             'systemctl stop q2-testguard.service >/dev/null 2>&1 || true', timeout=10)
-                    print(f'Sending immediate kernel power-off (SysRq sync + remount read-only + poweroff) on {p}...')
+                    print(f'Sending immediate kernel power-off (sync + remount RO + reboot(POWER_OFF) syscall) on {p}...')
                     sh.power_sent = True
                     sh._write(kernel_sysrq_poweroff_cmd().encode('ascii') + b'\r')
                     time.sleep(2.5)
                     port = p
-                    # Give SysRq s/u a moment to finish before expecting USB drop
                     break
-            except Exception as e:
-                last = str(e)
+            except ChargeParkError as e:
+                print(f'SUCCESS: {e}')
+                return 0
+            except Exception:
                 continue
         else:
             time.sleep(1.0)
             continue
         break
     else:
-        print(f'ERROR: Could not reach a Q2 root serial shell to force power off ({port} and other ports tried).')
+        print(f'ERROR: Could not reach a Q2 root serial shell to force power off ({port} and Quest VID ports tried).')
         print('If the headset is completely frozen: hold Power + Volume Down for ~10 s to get to the bootloader')
         print('(that is a hard reset, not a clean power-off), or unplug USB and let it sit.')
         return 3
@@ -498,76 +564,82 @@ def do_force_poweroff(port, args, wait_boot=False):
 
 def run_reboot_like(args, mode):
     port, _ = pick_port(args.port)
+    force = bool(getattr(args, 'force', False))
     label = 'reboot' if mode == 'reboot' else 'reboot to bootloader (fastboot)'
     print(f'Target: {label} via {port}')
+
+    if mode == 'bootloader':
+        # Clean systemd path is proven end-to-end on target systemd 257.7: systemctl writes
+        # /run/systemd/reboot-param=bootloader, systemd-shutdown calls syscall(142,...,RESTART2,"bootloader").
+        # Fallback (--force) uses direct raw syscall(142, MAGIC1, MAGIC2, RESTART2, "bootloader").
+        cmd_str = direct_reboot_cmd(LINUX_REBOOT_CMD_RESTART2, b'bootloader') if force else 'systemctl reboot --reboot-argument=bootloader'
+    else:
+        cmd_str = direct_reboot_cmd(LINUX_REBOOT_CMD_RESTART, None) if force else 'systemctl reboot'
+
     if args.dry_run:
         print('Pre:', build_pre_shutdown_cmd())
-        if mode == 'bootloader':
-            print('Cmd:', direct_reboot_cmd(LINUX_REBOOT_CMD_RESTART2, b'bootloader'))
-        elif args.force:
-            print('Cmd:', direct_reboot_cmd(LINUX_REBOOT_CMD_RESTART2, b''))
-        else:
-            print('Cmd: systemctl reboot (detached)')
+        print('Cmd:', cmd_str)
         return 0
+
+    if not port:
+        print('ERROR: No Quest ACM serial port (VID_1D6B&PID_0104) present and no --port given; refusing to guess a COM port.')
+        return 3
+
+    fb_exe = None
+    if mode == 'bootloader':
+        import shutil
+        import subprocess
+        fb_exe = shutil.which('fastboot')
+        if not fb_exe:
+            print('ERROR: `fastboot` not found on PATH; refusing to reboot into bootloader without a way to verify fastboot arrival.')
+            return 4
 
     with open_with_retry(port, args.wait_port) as sh:
         verify_q2_shell(sh, args.allow_any)
         sh.exec(build_pre_shutdown_cmd(), timeout=15)
         sh.power_sent = True
-        if mode == 'bootloader':
-            cmd = direct_reboot_cmd(LINUX_REBOOT_CMD_RESTART2, b'bootloader')
-            print('Sending reboot-to-bootloader syscall (passes "bootloader" restart mode to PMIC)...')
-            sh._write(cmd.encode('ascii') + b'\r')
-            time.sleep(2.0)
-        elif args.force:
-            cmd = direct_reboot_cmd(LINUX_REBOOT_CMD_RESTART2, b'')
-            print('Sending immediate kernel reboot syscall...')
-            sh._write(cmd.encode('ascii') + b'\r')
-            time.sleep(2.0)
-        else:
-            print('Sending clean `systemctl reboot`...')
-            sh._write(b'systemctl reboot\r')
+        print('Sending: ' + cmd_str)
+        sh._write(cmd_str.encode('ascii') + b'\r')
+        time.sleep(2.0)
 
     if mode == 'bootloader':
-        import shutil
-        import subprocess
-        print('Watching for serial drop, then fastboot device (up to 60s)...')
+        bootloader_timeout = float(getattr(args, 'bootloader_timeout', 60.0))
+        print(f'Polling `fastboot devices` for up to {bootloader_timeout:.0f}s to confirm arrival at bootloader...')
         t0 = time.monotonic()
         saw_drop = False
-        fb_exe = shutil.which('fastboot')
-        while time.monotonic() - t0 < 60:
+        while time.monotonic() - t0 < bootloader_timeout:
+            try:
+                r = subprocess.run([fb_exe, 'devices'], capture_output=True, text=True, timeout=5)
+                out = (r.stdout or '').strip()
+                if r.returncode == 0 and out:
+                    print(f'Fastboot device detected:\n{out}')
+                    return 0
+            except Exception:
+                pass
             coms = present_coms()
-            if port.upper() not in coms:
-                if not saw_drop:
-                    print(f'[{time.monotonic()-t0:5.1f}s] Serial dropped — rebooting into bootloader.')
-                    saw_drop = True
-                if fb_exe:
-                    try:
-                        r = subprocess.run([fb_exe, 'devices'], capture_output=True, text=True, timeout=4)
-                        if r.stdout.strip():
-                            print(f'Fastboot device detected:\n{r.stdout.strip()}')
-                            return 0
-                    except Exception:
-                        pass
+            if port.upper() not in coms and not saw_drop:
+                saw_drop = True
+                print(f'[{time.monotonic() - t0:5.1f}s] Serial {port} dropped; waiting for fastboot USB...')
             time.sleep(0.8)
-        print('Headset should be at the bootloader ("Fastboot" screen). Note: fastboot mode exposes a fastboot USB device, not COM serial.')
-        return 0
+        print(f'ERROR: Timed out after {bootloader_timeout:.0f}s — no fastboot device enumerated in `fastboot devices`.')
+        return 1
 
-    print(f'Watching for {port} to drop and come back (up to 120s)...')
+    reboot_timeout = float(getattr(args, 'reboot_timeout', 120.0))
+    print(f'Watching for {port} to drop and come back (up to {reboot_timeout:.0f}s)...')
     t0 = time.monotonic()
     saw_drop = False
-    while time.monotonic() - t0 < 120:
+    while time.monotonic() - t0 < reboot_timeout:
         coms = present_coms()
         if port.upper() not in coms:
             if not saw_drop:
-                print(f'[{time.monotonic()-t0:5.1f}s] USB serial dropped.')
-                saw_drop = True
+                print(f'[{time.monotonic() - t0:5.1f}s] USB serial dropped.')
+            saw_drop = True
         else:
             if saw_drop and time.monotonic() - t0 > 5:
-                print(f'[{time.monotonic()-t0:5.1f}s] Headset is back on USB ({port}).')
+                print(f'[{time.monotonic() - t0:5.1f}s] Headset is back on USB ({port}).')
                 return 0
         time.sleep(0.5)
-    print('Timed out waiting for serial to return — check the headset screen.')
+    print(f'ERROR: Timed out after {reboot_timeout:.0f}s waiting for serial to drop and return — check the headset screen.')
     return 1
 
 
@@ -586,11 +658,13 @@ def main():
     )
     ap.add_argument('action', nargs='?', default='off', choices=['off', 'poweroff', 'reboot', 'bootloader'],
                     help='off (default), reboot, or bootloader')
-    ap.add_argument('--port', help='Specific COM port (default: auto-detect VID_1D6B&PID_0104 or non-Bluetooth serial)')
+    ap.add_argument('--port', help='Specific COM port (default: auto-detect VID_1D6B&PID_0104 only, never guesses other COM ports)')
     ap.add_argument('--force', action='store_true',
-                    help='Skip systemctl and call kernel poweroff/reboot directly after syncing filesystems')
+                    help='Skip systemctl and call kernel poweroff/reboot directly via reboot(2) syscall after syncing filesystems')
     ap.add_argument('--no-fallback', action='store_true',
-                    help='Do not fall back to kernel SysRq poweroff if systemctl poweroff hangs')
+                    help='Do not fall back to direct kernel poweroff if systemctl poweroff hangs')
+    ap.add_argument('--bootloader-timeout', type=float, default=60.0, help='Seconds to wait for fastboot device after bootloader reboot (default 60)')
+    ap.add_argument('--reboot-timeout', type=float, default=120.0, help='Seconds to wait for serial drop+return after reboot (default 120)')
     ap.add_argument('--timeout', type=float, default=40.0, help='Seconds to wait for USB serial to drop (default 40)')
     ap.add_argument('--stayoff', type=float, default=40.0, help='Seconds to verify headset stays off (default 40)')
     ap.add_argument('--wait-port', type=float, default=25.0, help='Seconds to retry opening a busy serial port (default 25)')

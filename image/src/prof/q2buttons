@@ -10,6 +10,7 @@
 #   volume buttons (KEY_VOLUMEUP: gpio-keys, KEY_VOLUMEDOWN: qpnp_pon): system volume +-5 %, repeats while held.
 #     No controller on and the dashboard (or the power menu) open: a tap is a click on what the centre dot points at,
 #     holding still changes the volume.  BOTH held 2 s -> PC mode with the logs (desk-309).
+#   While q2sleep has the headset asleep (desk-432, docs/SLEEP.md) a press only wakes it; the 8 s forced power-off stays.
 #   LED (desk-430): Meta's own colours and levels (config_notificationsBattery*ARGB in Quest OS 2.10's framework-res):
 #     charging FF4600, 90 % and up while charging 00FF00, 10 % and below FF0000, otherwise off.  /var/lib/q2/noled = hands off.
 # Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close", from here), ui (words "menu" "gaze", fresh within
@@ -50,6 +51,7 @@ class Keys:
             for code, k in s.vol.items():
                 if t >= k[0]: k[:] = t + REPEAT_S, False; out.append('vol+' if code == KEY_VOLUP else 'vol-')
         return out
+    def standby(s): s.done.add('menu'); s.vol.clear(); s.both = None; s.combo = False   # q2sleep: a press only wakes
     def busy(s): return s.power is not None or bool(s.vol)
 
 def led_color(cap, status):
@@ -170,6 +172,12 @@ def gaze(on):
         gaze_now = on
     except OSError: pass
 
+def sleeping():
+    # q2sleep keeps its PID here while it blanks the panel, and for a second after it; a dead one does not count
+    try:
+        with open('/proc/%d/cmdline' % int(rd('/run/q2sleep/ignore', '0')), 'rb') as f: return b'q2sleep' in f.read()
+    except (OSError, ValueError): return False
+
 t_force = 0.0
 def force_prepare():
     global t_force
@@ -247,6 +255,8 @@ def main():
         if asleep is not None and z - asleep > 0.5: woke = now; KEYS = Keys(force_s); log('woke up')
         asleep = z
         gaze('gaze' in ui())
+        slp = sleeping()
+        if slp: KEYS.standby()
         for fd in r:
             try: data = os.read(fd, EV.size * 64)
             except OSError: os.close(fd); fds.pop(fd, None); KEYS = Keys(force_s); continue
@@ -254,7 +264,9 @@ def main():
                 _, _, typ, code, val = EV.unpack_from(data, i)
                 if woke and now - woke < 1.5 and code == KEY_POWER: continue   # the press that woke it must not put it back to sleep
                 if typ != 1 or (code == KEY_POWER and stock is not None and stock.poll() is None): continue   # EV_KEY
+                if slp and code != KEY_POWER: continue
                 acts += KEYS.feed(code, val, now, bool(ui()))
+                if slp: KEYS.standby()
         for a in acts + KEYS.tick(now): act(a)
 
 if __name__ == '__main__': main()

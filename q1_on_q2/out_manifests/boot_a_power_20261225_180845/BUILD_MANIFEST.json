@@ -1,5 +1,8 @@
 {
-  "purpose": "Persistent Q1-Touch + full power-button/shutdown/serial/GPT-attrs fix - BOOT_A ONLY",
+  "purpose": "HISTORICAL BROKEN PRE-FIX IMAGE - DO NOT FLASH OR RAM-BOOT",
+  "status": "broken-do-not-flash",
+  "do_not_flash": true,
+  "broken_reason": "Uses defective q2gptfix_boot_a 415f585b and runs GPT repair after /proc,/sys,/dev mount moves; flashing can clear boot_a attributes and leave a fastboot loop.",
   "base_sha256": "db5f9c094f8431cc0103754aa292771e419d3d7f69dcfcf3a90bc8102b824871",
   "previous_q1touch_boot_a_sha256": "cc13f5b537c5cc8dc43208fa510855b2227cb2ee5a6d7bb3581b9af88ac4edec",
   "boot_img_sha256": "5ff0a989d5ccc4b1d6a22576514c047805b7f4f5bfb8ed6d04aaff5df05425af",
@@ -29,5 +32,5 @@
   "gptfix_sha256": "415f585b1bba4f0ba737bc3c191577280a7e28d50beda807ad9de6c915601edb",
   "init_sha256": "ed2fbaf772c9459a32e4f460e7812862de8c1359aba1bff374786c83ee48dce6",
   "flash_target_partition_only": "boot_a",
-  "gpt_attr_note": "fastboot flash boot_a clears boot_a GPT prio/tries bits; init restores 0x0077000000000000 via verified q2gptfix_boot_a on boot"
+  "gpt_attr_note": "BROKEN: this image cannot reliably restore boot_a GPT attributes because its helper is defective and its init runs repair after moving /proc,/sys,/dev. Do not use this image."
 }

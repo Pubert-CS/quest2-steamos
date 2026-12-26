@@ -103,6 +103,8 @@ Every game goes through `q2launchwrap`. It removes the port's layer settings fro
 - **Staying off:** with a charger connected, the headset powers itself on again. Every deliberate power-off leaves `/var/lib/q2/off-marker`; if the charger then starts the headset, the boot script only charges (dark, LED on) until the power button is pressed, and switches off when the charger is unplugged.
 - **No controllers:** while the dashboard or the power menu is open and no controller is on, a dot marks the centre of the view and a tap on a volume key clicks there. Holding the key still changes the volume.
 - **LED:** orange while charging, green from 90 %, red at 10 % and below, otherwise off (the colours in Quest OS's `framework-res`).
+- **Sleep:** refused by default. Opt-in `sleepstandby` (screen dark, processor on) or `allowsuspend` (experimental, unverified `mem` suspend) runs `q2sleep` ([SLEEP.md](SLEEP.md)). Meanwhile a button press only wakes the headset; `q2buttons` sees that from `q2sleep`'s process ID in `/run/q2sleep/ignore`. The forced power-off keeps working.
+- **Slot repair:** `fastboot flash boot_a` clears the slot's priority in the partition table, and the headset may then stay in fastboot. The 2.10 images restore it at every start with `q2gptfix_boot_a`, which writes only that field.
 - Sound: the speakers run through the Kona sound modules (`q2audio.tar.gz`), with the audio DSP's firmware read from the headset's own partitions.
 
 ## Android apps (Lepton)

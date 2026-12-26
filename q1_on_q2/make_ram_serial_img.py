@@ -5,9 +5,10 @@ Base: verified Q1-Touch boot_a image (kernel + cmdline + ramdisk unchanged excep
 one extra /sbin/q2gptfix_boot_a binary inside the ramdisk).
 
 Two RAM-only additions:
-1. Early in `init` (after /proc /sys devtmpfs and /run tmpfs are mounted): run `/sbin/q2gptfix_boot_a`
-   to restore `boot_a` GPT priority=7 / tries=7 (only the 8-byte attributes field of boot_a's GPT entry,
-   primary + backup, CRC32s updated and verified). Fixes the 'slot A retries ran out -> fastboot' loop.
+1. Late in `init` (in Hook B just before switch_root, after UFS block devices have probed, with a 15x1s retry
+   loop — NOT early at t=2.4s before `/sys/class/block` is populated): run `/sbin/q2gptfix_boot_a` to restore
+   `boot_a` GPT priority=7 / tries=7 (only the 8-byte attributes field of boot_a's GPT entry, primary + backup,
+   CRC32s updated and verified). Fixes the 'slot A retries ran out -> fastboot' loop.
 2. Just before switch_root: write a systemd runtime unit + script into tmpfs `/run` (which `init`
    `mount --move`s into the new root's `/run`, so NOTHING persistent is written to /etc or /usr on disk)
    that brings up USB ACM serial (`VID_1D6B&PID_0104`, ttyGS0) with an auto root shell (`agetty -a root`)
@@ -79,25 +80,15 @@ def main():
     assert 'sbin/q2gptfix_boot_a' not in old_map
     init_old = next(e['payload'] for e in ents if e['name'] == 'init').decode('utf-8')
 
-    # Hook A: after /run tmpfs mount (line 19 `mount -t tmpfs tmpfs /run`) and log() definition (line 23)
+    # No early GPT hook: at t~2.4s internal UFS `/sys/class/block` is not enumerated yet (observed rc=2).
     anchor_a = 'log() { echo "q2-init: $*" > /dev/kmsg 2>/dev/null; echo "q2-init: $*"; }\n'
     assert init_old.count(anchor_a) == 1
-    hook_a = anchor_a + (
-        '\n# q1q2 RAM serial+GPT-fix helper (RAM-booted only, never flashed):\n'
-        '# Restore boot_a GPT priority/tries bits so subsequent flash boots of boot_a never drop to fastboot.\n'
-        'if [ -x /sbin/q2gptfix_boot_a ]; then\n'
-        '  /sbin/q2gptfix_boot_a > /tmp/q2gptfix.log 2>&1\n'
-        '  RC_GPT=$?\n'
-        '  cat /tmp/q2gptfix.log > /dev/kmsg 2>/dev/null || true\n'
-        '  log "q1q2 gptfix rc=$RC_GPT: $(tail -n 1 /tmp/q2gptfix.log 2>/dev/null)"\n'
-        'fi\n'
-    )
-    init_s = init_old.replace(anchor_a, hook_a, 1)
+    init_s = init_old
 
-    # Hook B: before switching root -> runtime units in /run (tmpfs, moved to newroot's /run)
+    # Hook B: before switching root -> runtime units in /run (tmpfs, moved to newroot's /run) + late GPT fix
     anchor_b = 'log "switching root (mode=$ROOTMODE); init=$INIT"'
     assert init_s.count(anchor_b) == 1
-    hook_b = (
+    hook_b_serial = (
         '# q1q2 RAM-only runtime serial unit (written to tmpfs /run only; zero /etc or /usr writes):\n'
         'mkdir -p /run/systemd/system/multi-user.target.wants\n'
         "cat > /run/q1q2_serial.sh <<'Q1Q2SER_EOF'\n" + SERIAL_SH + "Q1Q2SER_EOF\n"
@@ -115,8 +106,23 @@ def main():
         'WantedBy=multi-user.target\n'
         'Q1Q2UNIT_EOF\n'
         'ln -sf ../q1q2-serial.service /run/systemd/system/multi-user.target.wants/q1q2-serial.service\n'
-    ) + anchor_b
+    )
+    hook_b_gpt = (
+        '# q1q2 RAM-only late boot_a GPT attr restore (after UFS probe, before switch_root; attr field only):\n'
+        'if [ -x /sbin/q2gptfix_boot_a ]; then\n'
+        '  for _gq in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do\n'
+        '    /sbin/q2gptfix_boot_a > /tmp/q2gptfix_boot.log 2>&1\n'
+        '    _grc=$?\n'
+        '    [ "$_grc" = 0 ] && break\n'
+        '    sleep 1\n'
+        '  done\n'
+        '  cat /tmp/q2gptfix_boot.log > /dev/kmsg 2>/dev/null || true\n'
+        '  log "q1q2 late gptfix rc=${_grc:-na}: $(tail -n 1 /tmp/q2gptfix_boot.log 2>/dev/null)"\n'
+        'fi\n'
+    )
+    hook_b = hook_b_serial + hook_b_gpt + anchor_b
     init_new_s = init_s.replace(anchor_b, hook_b, 1)
+    assert '\r' not in init_new_s
     init_new = init_new_s.encode('utf-8')
 
     new_img = pba.repack_boot(raw, init_new, {}, {'sbin/q2gptfix_boot_a': (fix_bin, 0o100755)})

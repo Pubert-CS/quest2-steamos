@@ -1,22 +1,40 @@
 #!/usr/bin/env python3
 """Main-driver boot image for headsets on firmware 2.10: the release's final_prod_210_v14_7fbdc74f_boot_steamos.img with this
-repository's init and SteamVR driver.  Kernel, tracker scripts (v14) and everything else stay byte for byte.  Never flashes.
+repository's init, SteamVR driver and island scripts, and the boot_a slot repair: "fastboot flash boot_a" clears the slot's
+priority, and without the repair the headset can end up in fastboot.  Everything else stays byte for byte.  Never flashes.
 
     python tools/package_main_210.py final_prod_210_v14_7fbdc74f_boot_steamos.img out/boot_steamos.img
+
+Writes BUILD_MANIFEST.json next to the image (q1_on_q2/flash_boot_a.py wants it).
 """
-import hashlib, subprocess, sys, tempfile
+import json, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'q1_on_q2'))
 import package_boot_a_power as p
+pba = p.pba
 
 src, out = Path(sys.argv[1]), Path(sys.argv[2])
-if hashlib.sha256(src.read_bytes()).hexdigest() != '7fbdc74f9939c635e468a99c2a04646a5c1ec5af28d7320bbe6a10638d8ad938':
+raw = src.read_bytes()
+if p.sha(raw) != '7fbdc74f9939c635e468a99c2a04646a5c1ec5af28d7320bbe6a10638d8ad938':
     sys.exit('not the release image final_prod_210_v14_7fbdc74f_boot_steamos.img')
+prod, gptfix = pba.PROD_INIT.read_bytes(), pba.GPTFIX_BIN.read_bytes()
+assert p.sha(prod) == json.loads(pba.PROD_MANIFEST.read_text())['source_init_sha256'] and p.sha(gptfix) == pba.GPTFIX_SHA
+
+init = pba.patch_gpt_init(p.merge_main_init(prod)).encode()
+puts = {'usr/share/q2vr/driver_q2hmd.so': (ROOT / 'image/prebuilt/driver_q2hmd.so').read_bytes()}
+puts |= {'usr/share/q2vr/island/' + n: (pba.V14 / n).read_bytes() for n in ('q2island.sh', 'q2island-inner.sh')}
+adds = {'sbin/q2gptfix_boot_a': (gptfix, 0o100755)}
+img = pba.repack_boot(raw, init, puts, adds)
+(k0, t0, rd0, _), (k1, t1, rd1, _) = pba.unpack_boot(raw), pba.unpack_boot(img)
+assert k0 == k1 and t0 == t1
+pba.verify_cpio_integrity(rd0, rd1, init, puts, adds)
+
 out.parent.mkdir(parents=True, exist_ok=True)
-with tempfile.TemporaryDirectory() as t:
-    init = Path(t) / 'init'
-    init.write_bytes(p.merge_main_init(p.pba.PROD_INIT.read_bytes()).encode())
-    sys.exit(subprocess.run([sys.executable, ROOT / 'tools/repack_init.py', '--in', src, '--init', init, '--out', out,
-                             '--put', f"usr/share/q2vr/driver_q2hmd.so={ROOT / 'image/prebuilt/driver_q2hmd.so'}"]).returncode)
+out.write_bytes(img)
+(out.parent / 'BUILD_MANIFEST.json').write_text(json.dumps({
+    'purpose': 'main driver, firmware 2.10 - BOOT_A ONLY', 'base_sha256': p.sha(raw), 'boot_img_sha256': p.sha(img), 'boot_img_size': len(img),
+    'kernel_sha256': p.sha(k1), 'init_sha256': p.sha(init), 'source_init_sha256': p.sha(prod), 'gptfix_sha256': pba.GPTFIX_SHA,
+    'puts_sha256': {n: p.sha(b) for n, b in puts.items()}, 'flash_target_partition_only': 'boot_a'}, indent=2) + '\n', newline='\n')
+print(f'wrote {out}: {len(img)} bytes, sha256 {p.sha(img)}')
