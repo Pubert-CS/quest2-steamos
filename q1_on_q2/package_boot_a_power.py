@@ -439,6 +439,7 @@ def main():
 
     puts = {
         'usr/share/q2vr/driver_q2hmd.so': (BASE / 'build/driver_q2hmd.so').read_bytes(),
+        'usr/share/q2vr/libq2vrdisplay.so': (ROOT / 'image/prebuilt/libq2vrdisplay.so').read_bytes(),   # same lens values as the driver
         'usr/share/q2vr/island/q2island.sh': w.encode('utf-8'),
         'usr/share/q2vr/island/q2island-inner.sh': s.encode('utf-8'),
         'usr/share/q2vr/island/libq2island.so': libshim,

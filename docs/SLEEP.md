@@ -48,6 +48,9 @@ If you create `/var/lib/q2/sleepstandby` after boot, restart `q2-island.service`
 inhibitor and unmask the targets. Or simply run `sudo q2sleep standby` directly over serial - it needs neither flags
 nor inhibitor changes.
 
+The main driver's 2.10 image (`tools/package_main_210.py`) keeps the released tracker scripts, so its inhibitor always
+holds and the Sleep button does nothing there; `sudo q2sleep standby` works.
+
 ### RAM-only environment overrides (zero persistent `/var/lib/q2` flag writes)
 
 For direct root runs over serial/SSH (`q2sleep standby` or `q2sleep deep`), these environment variables act like the

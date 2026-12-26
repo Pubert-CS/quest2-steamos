@@ -51,6 +51,11 @@ What it does:
 
 `initramfs/init-steamos` and `scripts/build_initramfs.sh` belong to the images that `build-quest2-steamos` packs for itself (USB only, from the early stage of the project). `build.sh` only takes the kernel from that workflow, so they are not part of the release images.
 
+## Main images (`image/src/island/`) vs firmware 2.10 `v14` images
+
+- `image/build.sh` (and `repack-init` when run on a release's `boot_steamos.img` / `boot_steamos_usb.img`) packs `image/src/island/q2island.sh`, `image/src/island/q2island-inner.sh` and the matching `q2islandhost` from `image/src/island/host.c` **together**, alongside `driver_q2hmd.so` and `libq2vrdisplay.so`. Single-controller announcement (each controller announced as it connects) and the one-time 60 s head-pose tracker restart (`desk-430`) are in this set, so those three tracker files must ship together.
+- `tools/package_main_210.py` (and `repack-init`'s `main_210_boot_steamos.img` built from `final_prod_210_v14_*_boot_steamos.img`) deliberately **keeps the `v14` tracker scripts and `q2islandhost` from `island_fix_2_10_rev2/v14/` byte for byte** and only replaces `init`, `usr/share/q2vr/driver_q2hmd.so` and `usr/share/q2vr/libq2vrdisplay.so` (driver and display layer always use the same lens model). It also adds the slot repair (`sbin/q2gptfix_boot_a`), because `fastboot flash boot_a` clears the slot's priority. It verifies this after packing. Do not copy `image/src/island/` scripts or `q2islandhost` into a `v14` 2.10 image.
+
 ## The base image
 
 `boot_steamos_desk204_phaseb4_caps_mmu.img` is a boot image from an earlier stage of the project. It stays frozen so builds start from the same point. It provides:

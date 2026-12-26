@@ -1415,6 +1415,8 @@ class TestFullOfflinePacker(unittest.TestCase):
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'out', '.test_tmp', 'pkg'))
             shutil.copytree(REPO_ROOT / 'final_prod_210_20261225_152712', td / 'final_prod_210_20261225_152712')
             shutil.copytree(REPO_ROOT / 'island_fix_2_10_rev2/v14', td / 'island_fix_2_10_rev2/v14')
+            (td / 'image/prebuilt').mkdir(parents=True)
+            shutil.copyfile(REPO_ROOT / 'image/prebuilt/libq2vrdisplay.so', td / 'image/prebuilt/libq2vrdisplay.so')
             for rel in ('image/src/init/init', 'image/src/prof/q2buttons'):   # merge_main_init: these and git's history
                 (td / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO_ROOT / rel, td / rel)
@@ -1470,6 +1472,8 @@ class TestFullOfflinePacker(unittest.TestCase):
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'out', '.test_tmp', 'pkg'))
             shutil.copytree(REPO_ROOT / 'final_prod_210_20261225_152712', td / 'final_prod_210_20261225_152712')
             shutil.copytree(REPO_ROOT / 'island_fix_2_10_rev2/v14', td / 'island_fix_2_10_rev2/v14')
+            (td / 'image/prebuilt').mkdir(parents=True)
+            shutil.copyfile(REPO_ROOT / 'image/prebuilt/libq2vrdisplay.so', td / 'image/prebuilt/libq2vrdisplay.so')
             base_copy = td / 'base_boot_steamos.img'
             shutil.copyfile(BASE_IMG_CANDIDATE, base_copy)
             out_dir = td / 'out_regular'
