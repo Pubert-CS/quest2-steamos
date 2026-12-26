@@ -4,10 +4,9 @@ name: repack-init
 # repository.  Kernel, device tree, cmdline and the rest of the ramdisk stay byte for byte as released.
 # Use build.sh / the full workflows only when the kernel, GPU drivers or prebuilt tools change.
 #
-# The q1-on-q2 release has the image for firmware 2.10 (main driver): tools/package_main_210.py also puts in the driver.
-#
-# Output: artifact "boot-images" with boot_steamos.img (internal storage) and boot_steamos_usb.img (USB first install),
-# whichever the release has.  Flash to the boot partition only (docs/INSTALL.md).
+# The q1-on-q2 release has the image for firmware 2.10 (main driver): tools/package_main_210.py puts in the init, driver
+# and display layer, keeping the v14 tracker scripts byte for byte (image/src/island/ scripts belong to image/build.sh).
+# Main (non-2.10) images from releases that have them also get image/src/island/ scripts paired with q2islandhost.
 
 on:
   workflow_dispatch:
@@ -18,7 +17,14 @@ on:
   push:
     paths:
       - image/src/init/init
+      - image/src/prof/q2buttons
       - image/prebuilt/driver_q2hmd.so
+      - image/prebuilt/libq2vrdisplay.so
+      - image/src/island/q2island.sh
+      - image/src/island/q2island-inner.sh
+      - image/prebuilt/island/q2islandhost
+      - final_prod_210_20261225_152712/init
+      - q1_on_q2/package_boot_a_power.py
       - tools/repack_init.py
       - tools/package_main_210.py
       - .github/workflows/repack-init.yml
@@ -35,8 +41,11 @@ jobs:
         with:
           fetch-depth: 0   # package_main_210.py merges init from an older commit
 
-      - name: Check the init script parses
-        run: sh -n image/src/init/init
+      - name: Check the scripts parse
+        run: |
+          sh -n image/src/init/init
+          sh -n image/src/island/q2island.sh
+          bash -n image/src/island/q2island-inner.sh
 
       - name: Download the released boot images
         env:
@@ -52,7 +61,15 @@ jobs:
           for f in base/*.img; do
             case "$f" in
               */final_prod_210_*) python3 tools/package_main_210.py "$f" out/main_210_boot_steamos.img ;;
-              *) python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")" ;;
+              *)
+                # Main image/build.sh images use image/src/island/ scripts + q2islandhost together (not for v14 2.10 images).
+                python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")" \
+                  --put "usr/share/q2vr/driver_q2hmd.so=image/prebuilt/driver_q2hmd.so" \
+                  --put "usr/share/q2vr/libq2vrdisplay.so=image/prebuilt/libq2vrdisplay.so" \
+                  --put "usr/share/q2vr/island/q2island.sh=image/src/island/q2island.sh" \
+                  --put "usr/share/q2vr/island/q2island-inner.sh=image/src/island/q2island-inner.sh" \
+                  --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost"
+                ;;
             esac
           done
           sha256sum out/*.img | tee out/SHA256SUMS
