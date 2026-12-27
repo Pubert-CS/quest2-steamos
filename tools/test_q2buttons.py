@@ -40,6 +40,7 @@ assert c(10, 'Discharging') == c(5, 'Charging') == (255, 0, 0) and c(50, 'Discha
 init = (R / 'init/init').read_text(encoding='utf-8')
 body = init.split("<<'Q2BUTTONS'\n", 1)[1].split('\nQ2BUTTONS\n', 1)[0] + '\n'
 assert body == src, 'src/init/init and src/prof/q2buttons differ'
+assert '[ ! -e "$NR/var/lib/q2/nobuttons" ] || rm -f "$NR/etc/systemd/logind.conf.d/q2-buttons.conf"' in init, 'nobuttons must give the power button back to logind'
 
 # power menu: wherever the head looks when it opens, looking at a tile's centre picks that tile
 dash = init.split("<<'Q2VRDASH_EOF'\n", 1)[1].split('\nQ2VRDASH_EOF\n', 1)[0]

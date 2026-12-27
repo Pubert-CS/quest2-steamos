@@ -8974,6 +8974,9 @@ OOMScoreAdjust=-900
 WantedBy=multi-user.target
 Q2BUTTONS_UNIT
 ln -sf ../q2-buttons.service "$NR/etc/systemd/system/multi-user.target.wants/q2-buttons.service"
+# The flag is on the new root: the check of /var/lib/q2/nobuttons above looks in the initramfs and never finds it, which left
+# the power button to nobody (q2buttons exits, logind ignores the key).
+[ ! -e "$NR/var/lib/q2/nobuttons" ] || rm -f "$NR/etc/systemd/logind.conf.d/q2-buttons.conf"
 # desk-430: every deliberate power-off (Steam's menu, systemctl, the power menu) leaves the mark charge_only looks for, and
 # a kernel oops during the shutdown no longer turns it into a restart (panic_on_oops, set by q2testguard).
 # desk-433: written as the shutdown begins, not when its turn to stop came: a crash or hang before that lost it.
