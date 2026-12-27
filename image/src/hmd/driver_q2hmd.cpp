@@ -21,6 +21,8 @@ int nanosleep(const q2ts *, q2ts *);
 int clock_gettime(int, q2ts *);
 typedef unsigned long q2thread;
 int pthread_create(q2thread *, const void *, void *(*)(void *), void *);
+struct q2sched { int prio; };
+int sched_setscheduler(int, int, const q2sched *);
 }
 void *operator new(size_t n) { return malloc(n); }
 void operator delete(void *p) noexcept { free(p); }
@@ -43,6 +45,16 @@ static void Log(const char *fmt, ...)
 	if (g_log) g_log->Log(b);
 }
 
+// Lock shared by the pose thread (real-time) and vrserver's own threads calling GetPose: a waiter sleeps instead of
+// spinning on, so the real-time one cannot keep a normal one that holds the lock off its CPU.
+struct Lock {
+	volatile int *l;
+	explicit Lock(volatile int *p) : l(p) { for (int n = 0; __atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE); n++) if (n > 200) { q2ts t = { 0, 20000 }; nanosleep(&t, 0); } }
+	~Lock() { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+};
+static volatile int g_poselock;   // head pose state (read_pose, timewarp, turn-rate history, g_mctl) and each controller's pose
+
+static long mono_ns() { q2ts n; clock_gettime(1 /*CLOCK_MONOTONIC*/, &n); return n.tv_sec * 1000000000L + n.tv_nsec; }
 static int envi(const char *n, int d) { const char *v = getenv(n); if (!v || !*v) return d; int r = 0; while (*v >= '0' && *v <= '9') r = r * 10 + (*v++ - '0'); return r; }
 
 // The display is the panel as scanned out: 1920 x 3664 portrait, eyes stacked (left eye = rows 0..1831).
@@ -271,6 +283,17 @@ static void pred_poll()
 	if (fd >= 0) { char b[8] = { 0 }; long n = read(fd, b, 7); close(fd); if (n > 0 && b[0] >= '0' && b[0] <= '9') { v = 0; for (int i = 0; i < n && b[i] >= '0' && b[i] <= '9'; i++) v = v * 10 + (b[i] - '0'); } }
 	if (v > 100) v = 100;
 	if (v != g_pred_pct) { Log("q2hmd: head prediction %d%% of the turn rate\n", v); g_pred_pct = v; }
+}
+// Which frame the angular velocities go to SteamVR in.  SteamVR turns qRotation by them on the RIGHT (the device's own
+// axes); given in world axes, as until desk-433, a turn with the head tilted was predicted about a wrong axis, and the
+// picture swam and shook.  Measured with SteamVR on a Quest 1 (Quest1-SteamOS, spin test): 50 ms ahead 4.2 deg average
+// error with device axes, 9.2 with world axes; 20 ms 1.1 / 4.0.  /var/lib/q2/hmdvel_local = 0: world axes again (live)
+static volatile int g_vel_local = 1;
+static void vel_poll()
+{
+	int fd = open("/var/lib/q2/hmdvel_local", 0), v = 1;
+	if (fd >= 0) { char b[4] = { 0 }; if (read(fd, b, 3) > 0) v = b[0] != '0'; close(fd); }
+	if (v != g_vel_local) { Log("q2hmd: angular velocities in %s axes\n", v ? "device" : "world"); g_vel_local = v; }
 }
 static double g_aacc[3];
 static int angacc_mode() { static int m = -1; if (m < 0) m = envi("Q2VR_ANGACC", 0); return m; }
@@ -703,7 +726,7 @@ public:
 	void EnterStandby() override {}
 	void *GetComponent(const char *) override { return nullptr; }
 	void DebugRequest(const char *, char *buf, uint32_t n) override { if (n) buf[0] = 0; }
-	DriverPose_t GetPose() override { return pose; }
+	DriverPose_t GetPose() override { Lock lk(&g_poselock); return pose; }
 	// pose thread, 500 Hz
 	void Update(const double qh[4], const double hp[3])
 	{
@@ -711,7 +734,8 @@ public:
 		double o[16]; bool have = read_ctl(slot, o);
 		if (have && o[0] != lastcnt) { lastcnt = o[0]; stale = 0; } else if (stale < 100000) stale++;
 		bool btn = have && stale < 1000;                   // buttons fresh within 2 s (a failed read reuses the last data)
-		bool meta = g_mctl_ok[slot];                       // desk-251: pose from Meta's tracker (q2metapose)
+		double m[14]; bool meta;
+		{ Lock lk(&g_poselock); meta = g_mctl_ok[slot]; for (int i = 0; i < 14; i++) m[i] = g_mctl[slot][i]; }   // desk-251: pose from Meta's tracker (q2metapose)
 		// desk-397: a benchmark (tools/q2laserbench.py) can take the right hand over even while the real controller is
 		// awake: magic 'FRCE' at /dev/shm/q2ptr + 48 while it drives the pointer
 		double ptf[5];
@@ -737,7 +761,6 @@ public:
 		if (meta) {
 			// desk-251: Meta's own controller tracking - orientation, position and velocities as Meta has them (already
 			// predicted to now and in the head's world/origin); buttons from q2ctlinput when it has them
-			const double *m = g_mctl[slot];
 			for (int i = 0; i < 4; i++) aim[i] = m[1 + i];
 			for (int i = 0; i < 3; i++) {
 				pos[i] = m[5 + i];
@@ -877,7 +900,11 @@ public:
 		for (int i = 0; i < 3; i++) p.vecPosition[i] = pos[i];
 		p.poseIsValid = real || mouse; p.deviceIsConnected = real || mouse;
 		p.result = (real || mouse) ? TrackingResult_Running_OK : TrackingResult_Running_OutOfRange;
-		pose = p;
+		if (g_vel_local) {                                 // world -> the controller's own axes (g_vel_local)
+			const double qc[4] = { aim[0], -aim[1], -aim[2], -aim[3] }, ww[3] = { p.vecAngularVelocity[0], p.vecAngularVelocity[1], p.vecAngularVelocity[2] };
+			qrot(qc, ww, p.vecAngularVelocity);
+		}
+		{ Lock lk(&g_poselock); pose = p; }
 		g_host->TrackedDevicePoseUpdated(id, p, sizeof p);
 		for (int k = 0; k < nc; k++) {
 			bool sc; float v = ctl_val(code[k], in, &sc);
@@ -975,7 +1002,12 @@ public:
 	void Deactivate() override { id = k_unTrackedDeviceIndexInvalid; }
 	static void *pose_thread(void *a)
 	{
-		Q2Hmd *h = (Q2Hmd *)a; q2ts ts = { 0, 2000000 };      // 500 Hz
+		Q2Hmd *h = (Q2Hmd *)a;
+		// real-time (vrserver runs with rtprio 95), below q2metapose, q2kmsd and the compositor: Steam's load delayed poses
+		int off = open("/var/lib/q2/noposert", 0); if (off >= 0) close(off);
+		q2sched sp = { 50 };
+		if (off < 0) Log("q2hmd: pose thread %s\n", sched_setscheduler(0, 1 /*SCHED_FIFO*/, &sp) == 0 ? "real-time, priority 50" : "at normal priority (real-time refused)");
+		const long period = 2000000; long next = mono_ns();      // 500 Hz on a fixed grid (2 ms + the work before)
 		while (h->id != k_unTrackedDeviceIndexInvalid) {
 			DriverPose_t p = h->GetPose();
 			g_host->TrackedDevicePoseUpdated(h->id, p, sizeof p);
@@ -984,7 +1016,9 @@ public:
 				double hp[3] = { p.vecPosition[0], p.vecPosition[1], p.vecPosition[2] };
 				for (int s = 0; s < 2; s++) if (g_ctldev[s]) g_ctldev[s]->Update(qh, hp);
 			}
-			nanosleep(&ts, 0);
+			next += period; long now = mono_ns();
+			if (next <= now) next = now + period;                // late: start the grid again, no burst
+			q2ts ts = { 0, next - now }; nanosleep(&ts, 0);
 		}
 		return 0;
 	}
@@ -1001,6 +1035,7 @@ public:
 		DriverPose_t p = {};
 		p.poseIsValid = true; p.result = TrackingResult_Running_OK; p.deviceIsConnected = true;
 		p.qWorldFromDriverRotation.w = 1; p.qDriverFromHeadRotation.w = 1; p.qRotation.w = 1;
+		Lock lk(&g_poselock);
 		p.vecPosition[1] = 1.6; p.willDriftInYaw = true;     // 3DoF IMU, no magnetometer
 		double o[8];
 		if (read_pose(o)) {
@@ -1019,18 +1054,15 @@ public:
 				static int pto = envi("Q2VR_POSEAGE", 1);
 				if (pto && age > 0 && age < 0.1) p.poseTimeOffset = -age;
 			}
-			// angular velocity: head frame -> world (rotate by q) so SteamVR can predict ahead
+			// angular velocity (head frame, as q2pose has it) so SteamVR can predict ahead
 			double ps = g_pred_pct / 100.0;   // desk-389
-			double vx = held ? 0 : o[5] * ps, vy = held ? 0 : o[6] * ps, vz = held ? 0 : o[7] * ps;
-			double tx = 2 * (y * vz - z * vy), ty = 2 * (z * vx - x * vz), tz = 2 * (x * vy - y * vx);
-			p.vecAngularVelocity[0] = vx + w * tx + (y * tz - z * ty);
-			p.vecAngularVelocity[1] = vy + w * ty + (z * tx - x * tz);
-			p.vecAngularVelocity[2] = vz + w * tz + (x * ty - y * tx);
-			// desk-385: angular acceleration (head frame -> world, as the velocity); not with the held timewarp pose
+			const double q4[4] = { w, x, y, z }; const int local = g_vel_local;
+			double wl[3] = { held ? 0 : o[5] * ps, held ? 0 : o[6] * ps, held ? 0 : o[7] * ps }, wv[3];
+			if (local) for (int i = 0; i < 3; i++) wv[i] = wl[i]; else qrot(q4, wl, wv);
+			for (int i = 0; i < 3; i++) p.vecAngularVelocity[i] = wv[i] == wv[i] && wv[i] > -100 && wv[i] < 100 ? wv[i] : 0;
+			// desk-385: angular acceleration (same axes as the velocity); not with the held timewarp pose
 			if (!held && angacc_mode()) {
-				double ax = g_aacc[0], ay = g_aacc[1], az = g_aacc[2], aw[3];
-				double ux = 2 * (y * az - z * ay), uy = 2 * (z * ax - x * az), uz = 2 * (x * ay - y * ax);
-				aw[0] = ax + w * ux + (y * uz - z * uy); aw[1] = ay + w * uy + (z * ux - x * uz); aw[2] = az + w * uz + (x * uy - y * ux);
+				double aw[3]; if (local) for (int i = 0; i < 3; i++) aw[i] = g_aacc[i]; else qrot(q4, g_aacc, aw);
 				if (angacc_mode() == 2) {   // folded in: the mean rate over the prediction (photon time + pose age)
 					static double T = envi("Q2VR_PHOTON_MS", 16) * 1e-3;
 					double hT = 0.5 * (T - p.poseTimeOffset);
@@ -1103,7 +1135,7 @@ public:
 		VREvent_t ev;
 		while (g_host->PollNextEvent(&ev, sizeof ev)) {}
 		if (++frames % 900 == 1) Log("q2hmd: RunFrame %d\n", frames);
-		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); pred_poll(); }
+		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); pred_poll(); vel_poll(); }
 		// q2vrtest touches /dev/shm/q2ctl-go once vrserver has answered Steam's SetActionManifestPath (fallback: ~90 s)
 		bool go = false;
 		if (!ctl_added && frames % 25 == 0) { int fd = open("/dev/shm/q2ctl-go", 0); if (fd >= 0) { close(fd); go = true; } else if (frames > 1200) go = true; /* desk-217: 90 s -> ~15 s */ }

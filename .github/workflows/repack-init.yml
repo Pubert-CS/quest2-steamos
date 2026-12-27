@@ -25,6 +25,10 @@ on:
       - image/src/island/q2island.sh
       - image/src/island/q2island-inner.sh
       - image/prebuilt/island/q2islandhost
+      - image/prebuilt/island/q2metapose
+      - image/src/hmd/**
+      - image/src/island/metapose.c
+      - tools/test_headpose.py
       - final_prod_210_20261225_152712/**
       - q1_on_q2/**
       - island_fix_2_10_rev2/v14/**
@@ -71,7 +75,8 @@ jobs:
                   --put "usr/share/q2vr/libq2vrdisplay.so=image/prebuilt/libq2vrdisplay.so" \
                   --put "usr/share/q2vr/island/q2island.sh=image/src/island/q2island.sh" \
                   --put "usr/share/q2vr/island/q2island-inner.sh=image/src/island/q2island-inner.sh" \
-                  --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost"
+                  --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost" \
+                  --put "usr/share/q2vr/island/q2metapose=image/prebuilt/island/q2metapose"
                 ;;
             esac
           done
@@ -97,6 +102,8 @@ jobs:
           python -X utf8 -B tools/test_q2buttons.py
           if ($LASTEXITCODE) { exit 1 }
           python -X utf8 -B tools/test_eyes.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -X utf8 -B tools/test_headpose.py
       - name: Sleep tests
         run: python -X utf8 -B q1_on_q2/tests/test_review_sleep_regressions.py
       - name: Boot, power and packer tests

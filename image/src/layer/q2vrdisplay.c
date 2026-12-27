@@ -90,6 +90,15 @@ static struct qlk_e *qlk(VkQueue q, const char *what)
 { struct qlk_e *e = qlk_of(q); pthread_mutex_lock(&e->m); e->owner = qtid(); e->since = now_ns(); e->what = what; return e; }
 static void qulk(struct qlk_e *e) { e->owner = 0; e->what = 0; pthread_mutex_unlock(&e->m); }
 static void sleep_ns(uint64_t ns) { struct qtimespec t = { (long)(ns / 1000000000ull), (long)(ns % 1000000000ull) }; nanosleep(&t, 0); }
+// Real-time priority for the calling thread (vrcompositor has CAP_SYS_NICE; its own threads use 80, q2kmsd 70).  At normal
+// priority Steam's UI, which shares a core with the compositor, could delay a vsync tick or a finished frame's flip past
+// its refresh.  Only for threads that sleep between frames.  /var/lib/q2/noposert: off
+static void rt_thread(const char *what, int prio)
+{
+	int fd = open("/var/lib/q2/noposert", 0); if (fd >= 0) { close(fd); return; }
+	long r = syscall(119 /*sched_setscheduler*/, 0L, 1L /*SCHED_FIFO*/, &prio);
+	qlog("%s thread: %s", what, r ? "normal priority (real-time refused)" : "real-time priority");
+}
 static int envi(const char *n, int d) { const char *v = getenv(n); if (!v || !*v) return d; int r = 0; while (*v >= '0' && *v <= '9') r = r * 10 + (*v++ - '0'); return r; }
 
 // ---- display description ----
@@ -214,7 +223,6 @@ static volatile unsigned g_evt_i;
 static qmutex g_evm; static qcond g_evc;   // zero-initialised = valid glibc defaults
 static int ev_slot(uint64_t f) { for (int j = 0; j < 16; j++) if (g_evt[j].f && g_evt[j].f == f) return j; return -1; }                  // present-wait completes at the real flip (1) or at GPU-copy done (0)
 static volatile uint64_t g_pi_hist[6], g_pi_last, g_phase_sum, g_phase_n;   // desk-171: present intervals (in panel refreshes) and phase after the tick
-static uint64_t g_t0;
 static volatile uint64_t g_tick_P;   // desk-386: the real interval between our vblank ticks (measured refresh x N), 0 = unknown
 static qthread g_vbthr;
 static int g_vbstarted;
@@ -228,14 +236,14 @@ static void *vblank_thread(void *arg)
 {
 	(void)arg;
 	uint64_t period = 1000000000ull / DHZ;
-	g_t0 = now_ns();
 	uint64_t last = 0; int src = -1;
+	rt_thread("vblank", 75);
 	// desk-176: ONE clock.  The ticks (display-event fences, VBLANK counter, the 0x7FFFFFFD timestamps) sit on the real
 	// panel refresh grid.  Best reference: the last real page-flip time from q2kmsd (KMS event, CLOCK_MONOTONIC); then
 	// q2blit's scan timing in the shm header; else a free-running timer.  The source is logged whenever it changes
 	// (desk-175 and before only logged the first lock, so a silent fall-back to the free-running timer went unnoticed).
 	for (;;) {
-		uint64_t t = now_ns(), next = g_t0 + (g_tick + 1) * period, vs = 0, P = 0; int s2 = 2;
+		uint64_t t = now_ns(), next = last ? last + period : t + period, vs = 0, P = 0; int s2 = 2;
 		volatile uint32_t *hd = 0; uint8_t *shm = shm_map(); if (shm) hd = (volatile uint32_t *)shm;
 		uint64_t sP = hd ? hd[10] : 0; if (!(sP > 5000000 && sP < 20000000)) sP = 0;
 		uint64_t fn = g_flip_ns;
@@ -251,7 +259,8 @@ static void *vblank_thread(void *arg)
 			if (s2 != src) qlog("vblank ticks now follow %s: refresh %.3f ms, tick every %llu refresh(es) = %.2f Hz, %.1f ms ahead",
 			                    s2 == 0 ? "the real KMS flip times" : "q2blit's scan timing", (double)P / 1e6, (unsigned long long)mult, 1e9 / (double)(P * mult),
 			                    (double)g_vblead / 1e6);
-		} else if (s2 != src) qlog("vblank ticks: free-running %u Hz timer (no flip times, no scan timing)", DHZ);
+		} else if (next + period < t) next = t;   // late: carry on from now (counting from the start gave a burst of ticks after missed ones)
+		if (!vs && s2 != src) qlog("vblank ticks: free-running %u Hz timer (no flip times, no scan timing)", DHZ);
 		src = s2;
 		if (next > t) sleep_ns(next - t);
 		last = next;
@@ -403,6 +412,7 @@ static int trim_queue(struct swapchain *c, int kk, uint64_t pid)
 static void *worker_thread(void *arg)
 {
 	struct swapchain *c = arg; struct dev *d = c->d;
+	if (c->kn) rt_thread("present", 72);   // zero-copy only: it waits for the GPU and sends the flip (no CPU copy)
 	for (;;) {
 		pthread_mutex_lock(&c->lock);
 		while (c->qh == c->qt && !c->dead) pthread_cond_wait(&c->cond, &c->lock);
@@ -596,6 +606,7 @@ static void *kms_reader(void *arg)
 {
 	struct swapchain *c = arg;
 	char buf[256]; int have = 0;
+	rt_thread("flip events", 72);
 	for (;;) {
 		long n = read(c->ksock, buf + have, sizeof buf - 1 - have);
 		if (n <= 0) break;

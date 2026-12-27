@@ -49,7 +49,7 @@ Everything draws on the Adreno 650 through a patched Mesa in `/opt/q2gpu`: Turni
 
 - `patches/turnip-q2-drm.py` pairs Turnip with the display's DRM device (`card0`). With that, the normal Linux graphics stack works: GBM, EGL and GLX run through zink or freedreno, and gamescope and Xwayland can share buffers with the GPU.
 - `patches/turnip-q2-async.py` adds a separate compute queue and four GPU priority levels. SteamVR's compositor gets the high-priority ring. Before this, it waited behind Steam's interface and dropped about a third of its frames.
-- `patches/turnip-q2-flushpass.py` adds `TU_DEBUG=flushpass`: a full GPU cache flush at the start of every render pass. That removes the black blocks in the right eye (stale data in the second eye's pass) at no measurable cost.
+- `patches/turnip-q2-flushpass.py` adds `TU_DEBUG=flushpass`: a full GPU cache flush at the start of every render pass. That removes the black blocks in the right eye (stale data in the second eye's pass) at no measurable cost. The default is still `flushall` (before every draw).
 - `patches/turnip-q2-querysleep.py`: waiting for query results (the compositor reads its GPU timestamps every frame) sleeps in 100 µs steps instead of busy-polling. The compositor's render thread went from about 65 % of a big core to about 20 %.
 
 The compositor renders without tiling (`nobin`): tiled rendering was measured slower for its work (OneShot's theater view 14.3 ms per frame instead of 12.0).
@@ -66,7 +66,7 @@ Programs get the driver through `VK_ICD_FILENAMES` and `LD_LIBRARY_PATH`. A prog
 
 SteamVR runs unmodified from the SteamOS image. Three pieces make it work on the Quest 2:
 
-- **`driver_q2hmd.so`** (`image/src/hmd/`) is the SteamVR driver. It provides the headset (display, Meta's lens model with chromatic correction, IPD) and the two Touch controllers. It reads the poses at 500 Hz from shared memory and passes the pose age and velocities on, so SteamVR predicts from the pose's real time.
+- **`driver_q2hmd.so`** (`image/src/hmd/`) is the SteamVR driver. It provides the headset (display, Meta's lens model with chromatic correction, IPD) and the two Touch controllers. It reads the poses at 500 Hz from shared memory (a real-time thread on a fixed 2 ms grid) and passes the pose age and velocities on, so SteamVR predicts from the pose's real time. Turn rates are given in the device's own axes.
 - **`libq2vrdisplay.so`** (`image/src/layer/`) is a Vulkan layer loaded by the compositor and by Steam:
   - The compositor wants a real display (`VK_KHR_display`, "direct mode"). The layer provides one. Its swapchain images *are* `q2kmsd`'s scanout buffers (linear images on the same dma-bufs), so a present is just a cache flush and a page-flip request. If that can't be used, the frame is copied into a scanout buffer on the GPU instead.
   - It produces the compositor's vsync: ticks locked to the real page-flip times, `vblead` ahead of the panel refresh, so the compositor finishes in time for the refresh it aims at. SteamVR then predicts the head pose `photonms` past the tick.

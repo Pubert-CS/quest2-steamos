@@ -52,11 +52,13 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `vrscale`       | `1.0`   | Render resolution scale of the eye images |
 | `fov`           | `110`   | Size of the rendered view in % of Meta's own, `100` to `130`. More hides the black edges, but the picture gets a little coarser. Restart VR after changing it |
 | `eyeshift`      | `0`     | Moves the two eyes' pictures together (+, toward the nose) or apart (-) by this many panel pixels (forces the copy path) |
-| `compositor_tu` | `nobin,hiprio,flushpass` | `TU_DEBUG` for the compositor. `flushpass` prevents the right-eye black blocks; `nobin` (no tiled rendering) is faster for the compositor here (`-` means none) |
+| `compositor_tu` | `nobin,hiprio,flushall` | `TU_DEBUG` for the compositor. `flushall` prevents the right-eye black blocks (`flushpass` flushes once per render pass instead of before every draw: made for Facet, cheaper there); `nobin` (no tiled rendering) is faster for the compositor here (`-` means none) |
 | `vrfacet` (`1`) | off     | SteamVR's newer "facet" renderer. On the Quest 2 it blurs the picture with colour fringes and makes head tracking glitchy; the classic renderer is the default |
 | `vrdirect`      | `1`     | Outside the zero-copy path: the GPU writes frames straight into the panel buffer (`0` = old CPU copy) |
 | `maxaniso`      | `4`     | Cap on SteamVR's anisotropic texture filtering (`1` to `16`; `16` = SteamVR's own). Lower is cheaper on floors seen at a shallow angle (`1` looked the same in Aurora). Read at VR start |
 | `predict`       | `75`    | Head prediction, in percent of the measured turn rate. Read live |
+| `hmdvel_local`  | `1`     | Turn rates of the head and controllers go to SteamVR in the device's own axes. `0` = world axes, as before desk-434 (with the head tilted, prediction then turns about a wrong axis). Read live |
+| `noposert`      | off     | If the file exists, the pose reader, the driver's pose thread and the display layer's vsync, present and flip threads run at normal priority instead of real-time. Read when each starts |
 | `vrwatchdog`    | off     | SteamVR's thread watchdogs back on (they abort SteamVR when a thread stalls ~5 s, e.g. under memory pressure) |
 | `nozramtune`    | off     | Keep SteamOS's own zram (half of RAM) instead of zram = RAM with zstd and `swappiness` 100. The boot argument `q2_zram=<percent>` (from the locked-headset installer app) sets the size instead; `q2_zram=0` turns zram off |
 | `rpmerge`       | off     | Merge the compositor's one-draw render passes (from Quest1-SteamOS). Leave it off with KGSL: it made frames much slower |

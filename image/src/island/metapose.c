@@ -30,6 +30,14 @@ static long sc(long n, long a, long b, long c, long d, long e, long f) { registe
 struct ts_ { long s, ns; };
 static double now(void) { struct ts_ t; sc(113, 1 /*CLOCK_MONOTONIC*/, (long)&t, 0, 0, 0, 0); return t.s + t.ns * 1e-9; }
 static void msleep(long ns) { struct ts_ t = { 0, ns }; sc(101, (long)&t, 0, 0, 0, 0, 0); }
+// Real-time scheduling, once the head state is found (the long memory searches before that run at normal priority): at
+// normal priority Steam's load delayed this loop by whole milliseconds, or stopped it inside a pose write.  Above the
+// driver's pose thread (50), below q2kmsd (70) and the compositor (80).  /var/lib/q2/noposert: off
+static int posert(void)
+{
+	int fd = openat("/var/lib/q2/noposert", 0, 0); if (fd >= 0) { cls(fd); return 0; }
+	int prio = 55; return sc(119, 0, 1 /*SCHED_FIFO*/, (long)&prio, 0, 0, 0) == 0 ? 1 : -1;
+}
 static size_t slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 static char lb[4096]; static int ll;
 static void L(const char *s) { while (*s && ll < 4000) lb[ll++] = *s++; }
@@ -76,7 +84,7 @@ static int valid_rec(const unsigned char *r)
 	for (int i = 0x20; i < 0x5c; i += 4) { float v = F(r + i); if (v != v || v > 1e4f || v < -1e4f) return 0; }
 	return 1;
 }
-static unsigned char buf[1 << 20], buf2[0xa0];
+static unsigned char buf[1 << 20];
 
 // ---- newer Quest OS builds (seen on Quest OS 52175280031200150, desk-420) -------------------------------------
 // The head state is the same HeadTrackingStateV5 record, but it lives in the tracker's private memory (no named shared
@@ -452,7 +460,7 @@ __attribute__((used)) int q2main(int argc, char **argv)
 	// find Meta's head-tracker area (it appears once the tracker has started its head tracker)
 	char mp[64] = "/proc/"; { int k = 6; char t[12]; int j = 0; int v = pid; do { t[j++] = '0' + v % 10; v /= 10; } while (v); while (j) mp[k++] = t[--j]; const char *m = "/mem"; while (*m) mp[k++] = *m++; mp[k] = 0; }
 	int mem = -1; double t0 = now(), lastlog = 0; long frames = 0, upd = 0; i64 lastts = 0; double maxgap = 0, agesum = 0, agemax = 0; long agen = 0; double off[3] = { 0, 0, 0 }; int haveoff = 0;
-	unsigned long best_addr = 0; u32 counter = 0;
+	unsigned long best_addr = 0; u32 counter = 0; int rt = 0; long torn = 0;
 	for (;;) {
 		if (kill0(pid) < 0) { L("tracker process gone - stopping, the driver falls back to its own tracking\n"); break; }
 		if (!nr) {
@@ -493,11 +501,22 @@ __attribute__((used)) int q2main(int argc, char **argv)
 			}
 		}
 		if (bp) {
-			// guard against reading an entry while Meta writes it: read it again, use it only if unchanged
-			if (pread(mem, buf2, 0xa0, baddr) == 0xa0) { int same = 1; for (int i = 0; i < 0xa0; i++) if (buf2[i] != bp[i]) { same = 0; break; } if (!same) bp = valid_rec(buf2) ? buf2 : 0; }
+			// guard against reading an entry while Meta writes it: copy it until two reads in a row agree.  The time comes
+			// from that same copy (it was the first read's: a newer state with an older time was predicted too far)
+			static unsigned char rec[2][0xa0]; int cur = 0, stable = 0;
+			for (int i = 0; i < 0xa0; i++) rec[0][i] = bp[i];
+			for (int k = 0; k < 6 && !stable; k++) {
+				cur ^= 1;
+				if (pread(mem, rec[cur], 0xa0, baddr) != 0xa0) break;
+				stable = 1; for (int i = 0; i < 0xa0 && stable; i++) stable = rec[0][i] == rec[1][i];
+			}
+			bp = stable && valid_rec(rec[cur]) ? rec[cur] : 0;
+			if (bp) bts = I64(bp + 0x60); else torn++;
 		}
+		if (bp && !rt) { rt = posert(); L(rt == 1 ? "real-time priority 55\n" : rt ? "real-time priority refused - normal scheduling\n" : "real-time priority off (noposert)\n"); if (!rt) rt = -1; flushlog(1); }
 		if (bp) {
-			double tsec = bts * 1e-9, tn = now(), dt = tn - tsec; if (dt < 0) dt = 0; if (dt > 0.05) dt = 0.05;
+			double tsec = bts * 1e-9, tn = now(), dt = tn - tsec; if (dt < -0.02) dt = -0.02; if (dt > 0.05) dt = 0.05;   // a state a little ahead of now is turned back to now
+			int frozen = tn - tsec > 0.1;   // no new state for 0.1 s: hold the pose, do not let SteamVR carry on the last turn
 			double qx = F(bp + 0x10), qy = F(bp + 0x14), qz = F(bp + 0x18), qw = F(bp + 0x1c);
 			double px = F(bp + 0x20), py = F(bp + 0x24), pz = F(bp + 0x28);
 			double wx = F(bp + 0x2c), wy = F(bp + 0x30), wz = F(bp + 0x34);           // world frame (head frame on newer builds)
@@ -552,6 +571,7 @@ __attribute__((used)) int q2main(int argc, char **argv)
 			double ny = hw * qy - hx * qz + hy * qw + hz * qx, nz = hw * qz + hx * qy - hy * qx + hz * qw;
 			double nn = __builtin_sqrt(nw * nw + nx * nx + ny * ny + nz * nz); nw /= nn; nx /= nn; ny /= nn; nz /= nn;
 			px += vx * dt; py += vy * dt; pz += vz * dt;
+			if (frozen) wx = wy = wz = vx = vy = vz = aax = aay = aaz = lax = lay = laz = 0;
 			// angular velocity into the head frame (the driver turns it back into world): v_head = q^-1 v q
 			double cx = -nx, cy = -ny, cz = -nz, cw = nw;
 			double tx = 2 * (cy * wz - cz * wy), ty = 2 * (cz * wx - cx * wz), tz = 2 * (cx * wy - cy * wx);
@@ -585,11 +605,11 @@ __attribute__((used)) int q2main(int argc, char **argv)
 		if (tn - lastlog > 5) {
 			lastlog = tn;
 			L("t+"); Ln(tn - t0, 1); L("s: ");
-			if (bp) { L("newest state at "); Lx(best_addr); L(", age "); Ln((tn - bts * 1e-9) * 1000, 1); L(" ms, new states/5s "); Ln((double)upd, 0); L(" (biggest gap "); Ln(maxgap, 1); L(" ms; state age avg "); Ln(agen ? agesum / agen : 0, 1); L(" max "); Ln(agemax, 1); L(" ms)");
+			if (bp) { L("newest state at "); Lx(best_addr); L(", age "); Ln((tn - bts * 1e-9) * 1000, 1); L(" ms, new states/5s "); Ln((double)upd, 0); L(" (biggest gap "); Ln(maxgap, 1); L(" ms; state age avg "); Ln(agen ? agesum / agen : 0, 1); L(" max "); Ln(agemax, 1); L(" ms, "); Ln((double)torn, 0); L(" unstable reads)");
 				L(", q=("); Ln(F(bp + 0x1c), 3); L(" "); Ln(F(bp + 0x10), 3); L(" "); Ln(F(bp + 0x14), 3); L(" "); Ln(F(bp + 0x18), 3);
 				L(") p=("); Ln(F(bp + 0x20), 3); L(" "); Ln(F(bp + 0x24), 3); L(" "); Ln(F(bp + 0x28), 3); L(") flags "); Lx(U32(bp + 4)); }
 			else L("no valid head state yet");
-			L("\n"); ctl_log(tn); flushlog(1); upd = 0; maxgap = 0; agesum = 0; agemax = 0; agen = 0;
+			L("\n"); ctl_log(tn); flushlog(1); upd = 0; maxgap = 0; agesum = 0; agemax = 0; agen = 0; torn = 0;
 		}
 		msleep(1000000);   // 1 kHz
 	}
