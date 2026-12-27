@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Main-driver boot image for headsets on firmware 2.10: the release's final_prod_210_v14_7fbdc74f_boot_steamos.img with this
-repository's init, SteamVR driver, matching display layer and pose reader (q2metapose), plus the charging screen (q2charge) and the boot_a slot repair: "fastboot flash boot_a" clears the
+repository's init, SteamVR driver, matching display layer and pose reader (q2metapose), GPU driver (/opt/q2gpu), plus the charging screen (q2charge) and the boot_a slot repair: "fastboot flash boot_a" clears the
 slot's priority, and without the repair the headset can end up in fastboot.  Never flashes.
 
 Everything else stays byte for byte, checked after packing: the kernel, and the v14 tracker scripts and q2islandhost
@@ -29,6 +29,7 @@ assert p.sha(prod) == json.loads(pba.PROD_MANIFEST.read_text())['source_init_sha
 
 init = pba.patch_gpt_init(p.merge_main_init(prod)).encode()
 puts = {'usr/share/q2vr/' + n: (ROOT / 'image/prebuilt' / n).read_bytes() for n in ('driver_q2hmd.so', 'libq2vrdisplay.so', 'island/q2metapose')}
+puts['usr/share/q2gpu.tar.gz'] = (ROOT / 'image/prebuilt/q2gpu.tar.gz').read_bytes()   # desk-439: the GPU driver with patches/turnip-q2-syncmerge.py
 adds = {'sbin/q2gptfix_boot_a': (gptfix, 0o100755), 'usr/bin/q2charge': ((ROOT / 'image/prebuilt/q2charge').read_bytes(), 0o100755)}
 img = pba.repack_boot(raw, init, puts, adds)
 (k0, t0, rd0, _), (k1, t1, rd1, _) = pba.unpack_boot(raw), pba.unpack_boot(img)

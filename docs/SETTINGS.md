@@ -87,6 +87,8 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `novkui`             | Steam's interface without Vulkan                                                                     |
 | `vroldcef`           | Steam's interface with the old, pre-Vulkan settings                                                  |
 | `nobinsem`           | Turn off the synchronisation emulation for Steam's VR panels                                         |
+| `nogamelinear`       | Let the GPU driver compress the eye images games share with SteamVR (coloured lines in Proton VR games) |
+| `nogamegmem`         | Let the GPU driver choose how VR games render instead of always in tiles (much slower in Beat Saber) |
 | `novrweb`            | Start SteamVR's web helper (it draws the menu) on the desktop's X server instead of in its own gamescope |
 | `dashmatch` (`1`)  | Steam's VR panels follow the headset frame rate (off by default since desk-350: slower compositor with a game running) |
 | `nocefshm`           | Steam's VR interface draws with `-cef-use-vulkan` instead of ANGLE-Vulkan with a CPU-copy present (`q2_cefshm=0` on the kernel command line does the same) |

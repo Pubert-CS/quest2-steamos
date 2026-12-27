@@ -99,6 +99,7 @@ static void rt_thread(const char *what, int prio)
 	long r = syscall(119 /*sched_setscheduler*/, 0L, 1L /*SCHED_FIFO*/, &prio);
 	qlog("%s thread: %s", what, r ? "normal priority (real-time refused)" : "real-time priority");
 }
+extern int setenv(const char *, const char *, int);
 static int envi(const char *n, int d) { const char *v = getenv(n); if (!v || !*v) return d; int r = 0; while (*v >= '0' && *v <= '9') r = r * 10 + (*v++ - '0'); return r; }
 
 // ---- display description ----
@@ -1787,9 +1788,37 @@ static void map_sharing(struct dev *d, VkSharingMode *mode, uint32_t *n, const u
 // on shared memory, and every one failed ("Failed to create OpenGL framebuffer ... 0x8cd6" = incomplete attachment,
 // "SetOverlayTexture failed") -> the panels stay blank.  These lines show where the sharing breaks: image parameters,
 // memory size needed vs. given, import/export results.  Q2VR_EXTTRACE=0 turns it off; at most 120 lines per process.
+// desk-439: a process of a game Steam started (Steam sets SteamGameId for games only; 250820 = SteamVR itself)
+static int is_game(void)
+{
+	static int g = -1;
+	if (g < 0) { const char *e = getenv("SteamGameId"); g = e && *e && strcmp(e, "0") && strcmp(e, "250820"); }
+	return g;
+}
+// desk-439: VR games render in tiles (Turnip's "gmem").  Turnip's own choice was wrong for Beat Saber (4x MSAA, both
+// eyes at once): 39.5 ms GPU per frame untiled, 14.7 ms tiled.  Turnip reads its options at the first instance and then
+// watches TU_DEBUG_FILE, so each game process gets a file of its own, which stays empty until the game shares its first
+// eye image with SteamVR (flat games never do).  A TU_DEBUG of the user's wins.  Q2VR_GAMEGMEM=0 turns it off.
+static char g_tuf[48];
+static void game_tu_init(void)
+{
+	static int once; if (once++ || !is_game() || !envi("Q2VR_GAMEGMEM", 1) || getenv("TU_DEBUG")) return;
+	char p[48]; snprintf(p, sizeof p, "/tmp/q2tu-%d", getpid());
+	int f = open(p, 01 | 0100 | 01000, 0644); if (f < 0) return;
+	close(f);
+	if (!setenv("TU_DEBUG_FILE", p, 1)) memcpy(g_tuf, p, sizeof p);
+}
+static void game_tu_vr(void)
+{
+	static int once; if (!g_tuf[0] || once++) return;
+	int f = open(g_tuf, 01 | 01000, 0644); if (f < 0) return;
+	long n = write(f, "gmem", 4); close(f);
+	qlog("VR game: tiled rendering %s (Q2VR_GAMEGMEM=0 to turn off)", n == 4 ? "on" : "could not be turned on");
+}
 static int g_xt_n;
 static struct { VkImage im; uint32_t w, h, fmt; uint64_t need; } g_xt[64]; static unsigned g_xt_i;
-static int xt_on(void) { static int on = -1; if (on < 0) on = envi("Q2VR_EXTTRACE", 1); return on && g_xt_n < 120; }
+static int g_xt_all;   // Q2VR_EXTTRACE=2: every image of 8 MB or more too, not only the shared ones
+static int xt_on(void) { static int on = -1; if (on < 0) { on = envi("Q2VR_EXTTRACE", 1); g_xt_all = on == 2; } return on && g_xt_n < 120; }
 static int xt_find(VkImage im) { for (int i = 0; i < 64; i++) if (g_xt[i].im && g_xt[i].im == im) return i; return -1; }
 static VKAPI_ATTR VkResult VKAPI_CALL q_CreateImage(VkDevice dv, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *im)
 {
@@ -1801,8 +1830,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL q_CreateImage(VkDevice dv, const VkImageCr
 	// side's framebuffer is incomplete and the panel stays blank.  So every external-memory image (OPAQUE_FD or dma-buf,
 	// no explicit DRM modifier, colour format) gets MUTABLE_FORMAT and no format list: Turnip then always uses its
 	// plain, uncompressed layout, identical in every process.  Q2VR_EXTLINEAR=0 turns it off.
-	int norm = 0;
-	if (envi("Q2VR_EXTLINEAR", 1)) {
+	// desk-439: with it off, SteamVR still creates a game's eye images uncompressed, while the game's side (Proton: with a
+	// format list) came out compressed: 18382848 bytes needed, 18137088 given -> Beat Saber showed coloured lines.  So in
+	// a game's own process the OPAQUE_FD images it shares with SteamVR stay plain.  Q2VR_GAMELINEAR=0 turns that off.
+	int norm = 0, all = envi("Q2VR_EXTLINEAR", 1);
+	if (all || (is_game() && envi("Q2VR_GAMELINEAR", 1))) {
 		uint32_t ht = 0; int mod = 0;
 		for (const VkBaseInStructure *p = ci->pNext; p; p = p->pNext) {
 			if (p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO) ht = ((const VkExternalMemoryImageCreateInfo *)p)->handleTypes;
@@ -1810,9 +1842,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL q_CreateImage(VkDevice dv, const VkImageCr
 		}
 		int depth = ci->format >= VK_FORMAT_D16_UNORM && ci->format <= VK_FORMAT_D32_SFLOAT_S8_UINT;
 		int compressed = ci->format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && ci->format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
-		if ((ht & (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)) && !mod && !depth && !compressed
+		if ((ht & (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT | (all ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT : 0))) && !mod && !depth && !compressed
 		    && ci->tiling == VK_IMAGE_TILING_OPTIMAL && ci->samples == VK_SAMPLE_COUNT_1_BIT) {
-			norm = 1;
+			norm = 1; if (is_game() && (ht & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)) game_tu_vr();
 		}
 	}
 	VkResult r;
@@ -1837,7 +1869,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL q_CreateImage(VkDevice dv, const VkImageCr
 		if (ok) {
 			c.pNext = first; c.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
 			r = d->CreateImage(dv, &c, a, im);
-			static int said; if (!said++) qlog("shared images: plain uncompressed layout forced (same in every process; Q2VR_EXTLINEAR=0 to turn off)");
+			static int said; if (!said++) qlog("shared images: plain uncompressed layout forced (%s)", all ? "same in every process; Q2VR_EXTLINEAR=0 to turn off" : "this is a game; Q2VR_GAMELINEAR=0 to turn off");
 		} else {
 			static int said2; if (!said2++) qlog("shared images: unknown struct %d in the image chain - layout not normalised", (int)p->sType);
 			r = d->CreateImage(dv, &c, a, im);
@@ -1850,13 +1882,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL q_CreateImage(VkDevice dv, const VkImageCr
 			if (p->sType == VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT || p->sType == VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT) mod = 1;
 			if (p->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO) fl = (int)((const VkImageFormatListCreateInfo *)p)->viewFormatCount;
 		}
-		if (ext) {
-			VkMemoryRequirements mr = { 0, 0, 0 }; if (r == VK_SUCCESS) d->GetImageMemoryRequirements(dv, *im, &mr);
+		VkMemoryRequirements mr = { 0, 0, 0 }; if ((ext || g_xt_all) && r == VK_SUCCESS) d->GetImageMemoryRequirements(dv, *im, &mr);
+		if (ext || (g_xt_all && mr.size >= 8000000)) {
 			g_xt_n++;
-			qlog("ext-image: %ux%u format %d tiling %d usage 0x%x flags 0x%x samples %d mips %u layers %u handles 0x%x%s viewformats %d -> %d, needs %llu bytes (align %llu, types 0x%x)",
+			qlog("%s-image: %ux%u format %d tiling %d usage 0x%x flags 0x%x samples %d mips %u layers %u handles 0x%x%s viewformats %d -> %d, needs %llu bytes (align %llu, types 0x%x)", ext ? "ext" : "big",
 			     ci->extent.width, ci->extent.height, (int)ci->format, (int)ci->tiling, ci->usage, ci->flags, (int)ci->samples, ci->mipLevels, ci->arrayLayers,
 			     ht, mod ? " drm-modifier" : "", fl, (int)r, (unsigned long long)mr.size, (unsigned long long)mr.alignment, mr.memoryTypeBits);
-			if (r == VK_SUCCESS) { unsigned k = g_xt_i++ & 63; g_xt[k].im = *im; g_xt[k].w = ci->extent.width; g_xt[k].h = ci->extent.height; g_xt[k].fmt = ci->format; g_xt[k].need = mr.size; }
+			if (ext && r == VK_SUCCESS) { unsigned k = g_xt_i++ & 63; g_xt[k].im = *im; g_xt[k].w = ci->extent.width; g_xt[k].h = ci->extent.height; g_xt[k].fmt = ci->format; g_xt[k].need = mr.size; }
 		}
 	}
 	return r;
@@ -2874,7 +2906,7 @@ static VkLayerDeviceCreateInfo *dev_chain(const VkDeviceCreateInfo *ci, VkLayerF
 
 static VKAPI_ATTR VkResult VKAPI_CALL q_CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *a, VkInstance *out)
 {
-	ginit();
+	ginit(); game_tu_init();
 	VkLayerInstanceCreateInfo *link = inst_chain(ci, VK_LAYER_LINK_INFO);
 	if (!link) return VK_ERROR_INITIALIZATION_FAILED;
 	PFN_vkGetInstanceProcAddr gipa = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;

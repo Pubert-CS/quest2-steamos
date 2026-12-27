@@ -26,6 +26,7 @@ on:
       - tools/test_q2charge.py
       - image/prebuilt/driver_q2hmd.so
       - image/prebuilt/libq2vrdisplay.so
+      - image/prebuilt/q2gpu.tar.gz
       - image/src/island/q2island.sh
       - image/src/island/q2island-inner.sh
       - image/prebuilt/island/q2islandhost
@@ -89,6 +90,7 @@ jobs:
                 python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")" \
                   --put "usr/share/q2vr/driver_q2hmd.so=image/prebuilt/driver_q2hmd.so" \
                   --put "usr/share/q2vr/libq2vrdisplay.so=image/prebuilt/libq2vrdisplay.so" \
+                  --put "usr/share/q2gpu.tar.gz=image/prebuilt/q2gpu.tar.gz" \
                   --put "usr/share/q2vr/island/q2island.sh=image/src/island/q2island.sh" \
                   --put "usr/share/q2vr/island/q2island-inner.sh=image/src/island/q2island-inner.sh" \
                   --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost" \

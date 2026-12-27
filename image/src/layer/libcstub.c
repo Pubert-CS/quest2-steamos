@@ -4,7 +4,7 @@ S(mmap) S(munmap) S(getpid) S(unlink) S(clock_gettime) S(nanosleep) S(pthread_cr
 S(pthread_mutex_unlock) S(pthread_cond_init) S(pthread_cond_wait) S(pthread_cond_timedwait) S(pthread_cond_broadcast)
 #define S(n) void n(void){}
 S(memfd_create) S(ftruncate) S(dup) S(readlink) S(strstr)
-S(syscall)
+S(syscall) S(setenv)
 S(read)
 S(socket) S(connect) S(recvmsg) S(send)
 S(opendir) S(readdir) S(closedir)
