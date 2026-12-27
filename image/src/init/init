@@ -55,12 +55,15 @@ fail() { log "ERROR: $*"; dmesg | tail -n 25 > /dev/kmsg 2>/dev/null; sleep 5; s
 
 # desk-430, desk-432: charging without booting (charge_only below, the Q1-style build's charger park):
 # the power button makes the file $1, the LED shows the level, and without a charger the headset switches off.
+# desk-436: q2charge shows the battery for 5 s (cable plugged in, power button tapped); holding the button makes the file.
 charge_led() { for c in red:$1 green:$2 blue:$3; do echo none > /sys/class/leds/${c%:*}/trigger; echo ${c#*:} > /sys/class/leds/${c%:*}/brightness; done 2>/dev/null; }
 charge_key() {
   key=$(grep -A 6 'Name="qpnp_pon"' /proc/bus/input/devices | grep -o 'event[0-9]*' | head -n 1)
   [ -n "$key" ] && [ -c "/dev/input/$key" ] || return 1
   # struct input_event: code at byte 18 (116 = KEY_POWER); a read error ends the loop too and boots
-  ( while c=$(dd bs=24 count=1 2>/dev/null | od -An -tu2 -j18 -N2 | tr -d ' \n'); [ -n "$c" ] && [ "$c" != 116 ]; do :; done; : > "$1" ) < "/dev/input/$key" &
+  ( [ -x /usr/bin/q2charge ] && /usr/bin/q2charge "$1" "$ROT" 2>/dev/null && exit
+    # without it, dark, and any press counts
+    while c=$(dd bs=24 count=1 2>/dev/null | od -An -tu2 -j18 -N2 | tr -d ' \n'); [ -n "$c" ] && [ "$c" != 116 ]; do :; done; : > "$1" ) < "/dev/input/$key" &
 }
 charge_gone=0; charge_step=1
 charge_tick() {   # once a second
@@ -75,7 +78,34 @@ charge_tick() {   # once a second
   fi
 }
 
+# Charges until the power button is held (or there is no charger any more: off).  $1 = why.
+charge_only() {
+  n=0; until [ -r /sys/class/power_supply/usb/present ] && charge_key /run/q2key; do   # their drivers may still be starting
+    n=$((n+1)); [ $n -lt 10 ] || { log "charge only: no power button or charger node - booting"; return; }; sleep 1; done
+  log "not started with the power button ($1): charging only, hold the power button to boot"
+  bl=""; [ -x /usr/bin/q2charge ] || bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -n 1)
+  [ -n "$bl" ] && { blv=$(cat $bl/brightness); echo 0 > $bl/brightness; }
+  while [ ! -e /run/q2key ]; do charge_tick; sleep 1; done
+  [ -n "$bl" ] && echo "$blv" > $bl/brightness
+  _Q2P_DONE=1; log "power button: booting"
+}
+# The headset has three PMICs and each reports a reason; the pm8150 is the one with the power button.
+pon() { f=$(find /sys/devices -path '*pm8150@0*' -name "$1" 2>/dev/null | head -n 1); [ -z "$f" ] || cat "$f"; }
+why="$(getarg androidboot.mode)|$(pon power_on_reason)"
+log "power-on: mode|reason $why; the power-off before it: $(pon power_off_reason)"
+# desk-436: a cable switches the headset on, whatever is at its other end.  Like Quest OS it then only charges, always: this used
+# to depend on the off-marker, so after a crash, a flat battery or a hard reset any cable started SteamOS.  "charger" comes from
+# the bootloader (started by a cable, not a restart); without it the PMIC's reason counts if there is power on the port: USB,
+# CBL, DC, CHARGER, or PON1 = another PMIC, the one with the charger.  q2_boot_charger_os=1 on the command line: boot anyway.
+cable_start() {
+  [ -z "$_Q2P_DONE" ] && [ "$(getarg q2_boot_charger_os)" != 1 ] || return 1
+  case "$why" in charger\|*) return 0 ;; *KPD*) return 1 ;; *"from USB "*|*"from CBL "*|*"from DC "*|*"from CHARGER "*|*"from PON1 "*) ;; *) return 1 ;; esac
+  n=0; while [ $n -lt 5 ]; do [ "$(cat /sys/class/power_supply/usb/present 2>/dev/null)" = 1 ] && return 0; n=$((n+1)); sleep 1; done
+  return 1
+}
+
 # 1. display
+if cable_start; then charge_only "$why"; fi
 if [ -x /usr/bin/qscreen ]; then
   # default: draw straight into the bootloader's splash framebuffer (-S); qs_drm=1 uses the DRM driver instead
   if [ "$(getarg qs_drm)" = "1" ]; then QSMODE=""; else QSMODE="-S"; fi
@@ -306,21 +336,9 @@ if [ -z "$ROOTMODE" ]; then
 fi
 NR=/mnt/newroot
 
-# desk-430, desk-433: after a deliberate power-off (off-marker) only the power button starts SteamOS.  Anything else (the
-# charger, a crash during the shutdown: this kernel restarts on a panic) only charges, dark, with the LED on: the power button
-# boots, without a charger it switches off.  The marker goes first, so any restart from here boots normally.
-charge_only() {
-  [ -r /sys/class/power_supply/usb/present ] && charge_key /run/q2key || { log "charge only: no power button or charger node - booting"; return; }
-  log "switched on after a power-off, but not with the power button ($1): charging only, press the power button to boot"
-  bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -n 1); [ -n "$bl" ] && { blv=$(cat $bl/brightness); echo 0 > $bl/brightness; }
-  while [ ! -e /run/q2key ]; do charge_tick; sleep 1; done
-  [ -n "$bl" ] && echo "$blv" > $bl/brightness
-  log "power button: booting"
-}
-# The headset has three PMICs and each reports a reason; the pm8150 is the one with the power button.
-pon() { f=$(find /sys/devices -path '*pm8150@0*' -name "$1" 2>/dev/null | head -n 1); [ -z "$f" ] || cat "$f"; }
-why="$(getarg androidboot.mode)|$(pon power_on_reason)"
-log "power-on: mode|reason $why; the power-off before it: $(pon power_off_reason)"
+# desk-430, desk-433: after a deliberate power-off (off-marker) only the power button starts SteamOS.  A cable was dealt with
+# at the top (cable_start); what is left is a crash during the shutdown: this kernel restarts on a panic.
+# The marker goes first, so any restart from here boots normally.
 if [ -e "$NR/var/lib/q2/off-marker" ]; then
   rm -f "$NR/var/lib/q2/off-marker"; sync
   if [ -z "$_Q2P_DONE" ]; then case "$why" in charger*) charge_only "$why" ;; *KPD*|*"|") ;; *) charge_only "$why" ;; esac; fi

@@ -18,6 +18,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--put", action="append", default=[], metavar="RAMDISK_PATH=LOCAL_FILE",
                     help="also replace this ramdisk file (e.g. usr/share/q2vr/driver_q2hmd.so=image/prebuilt/driver_q2hmd.so)")
+    ap.add_argument("--add", action="append", default=[], metavar="RAMDISK_PATH=LOCAL_FILE",
+                    help="put in this program (mode 755), new or not (e.g. usr/bin/q2charge=image/prebuilt/q2charge)")
     ap.add_argument("--kernel-from", metavar="IMG",
                     help="take the kernel from this boot image (e.g. a CI kernel build); everything else stays from --in")
     a = ap.parse_args()
@@ -49,6 +51,11 @@ def main():
     for pv in a.put:
         k, _, v = pv.partition("=")
         puts[k.lstrip("/")] = open(v, "rb").read()
+    adds = {}
+    for pv in a.add:
+        k, _, v = pv.partition("=")
+        adds[k.lstrip("/")] = open(v, "rb").read()
+    puts.update(adds)
     done = set()
     out, o, found = bytearray(), 0, False
     while True:                                   # newc cpio: walk the entries, swap only "init"
@@ -66,6 +73,12 @@ def main():
         elif name in puts and name not in done:
             data = puts[name]; done.add(name)
             hdr[54:62] = b"%08X" % len(data)
+        if name == "TRAILER!!!":
+            for i, k in enumerate(sorted(set(adds) - done)):
+                v, nm = adds[k], k.encode() + b"\0"
+                e = b"070701" + b"".join(b"%08X" % x for x in (0x7ff00000 + i, 0o100755, 0, 0, 1, 0, len(v), 0, 0, 0, 0, len(nm), 0)) + nm
+                e += b"\0" * (-len(e) % 4) + v
+                out += e + b"\0" * (-len(e) % 4); done.add(k)
         out += hdr + pad + data + b"\0" * (((len(data) + 3) & ~3) - len(data))
         o = (ds + fs + 3) & ~3
         if name == "TRAILER!!!":

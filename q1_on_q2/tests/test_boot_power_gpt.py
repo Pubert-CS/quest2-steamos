@@ -810,28 +810,34 @@ class TestChargerParkBehavior(unittest.TestCase):
 
     def test_after_a_power_off_only_the_power_button_boots(self):
         init = (REPO_ROOT / 'image/src/init/init').read_text(encoding='utf-8')
-        body = init[init.index("pon() { f="):init.index('# desk-196: install the read-only camera')]
+        cut = lambda a, b: init[init.index(a):init.index(b)]
+        body = (cut('pon() { f=', '# 1. display') + 'if cable_start; then _Q2P_DONE=1; echo EARLY; fi\n'
+                + cut('if [ -e "$NR/var/lib/q2/off-marker" ]; then', '# desk-196: install the read-only camera'))
+        self.assertLess(init.index('if cable_start; then'), init.index('/usr/bin/qscreen $QSMODE'))   # before the boot log shows
         KPD, USB, RESET, PON1 = 'KPD (Power Key Press)', 'USB (USB Charger Insertion)', 'Hard Reset', 'PON1 (Secondary PMIC)'
-        cases = [('', KPD, True, '', False), ('', USB, True, '', True), ('charger', KPD, True, '', True), ('', PON1, True, '', True),
-                 ('', RESET, True, '', True),                   # the shutdown crashed, or the button was held to the hard reset
-                 ('', None, True, '', False),                   # no reason to read: boot
-                 ('charger', USB, True, '1', False),            # the charger park has already waited for the button
-                 ('', RESET, False, '', False), ('', USB, False, '', False)]
+        # bootloader's mode, PMIC reason, off-marker, already waited, power on the port -> '' boots, else who only charges
+        cases = [('', KPD, True, '', 1, ''), ('', USB, True, '', 1, 'EARLY'), ('charger', KPD, True, '', 1, 'EARLY'), ('', PON1, True, '', 1, 'EARLY'),
+                 ('', RESET, True, '', 1, 'CHARGE'),             # the shutdown crashed, or the button was held to the hard reset
+                 ('', None, True, '', 1, ''),                    # no reason to read: boot
+                 ('charger', USB, True, '1', 1, ''),             # the charger park has already waited for the button
+                 # desk-436: a cable never boots, marker or not; a restart and the button do, cable or not
+                 ('charger', USB, False, '', 1, 'EARLY'), ('charger', None, False, '', 1, 'EARLY'), ('', USB, False, '', 1, 'EARLY'),
+                 ('', PON1, False, '', 1, 'EARLY'), ('', PON1, False, '', 0, ''), ('', KPD, False, '', 1, ''), ('', RESET, False, '', 1, ''), ('', None, False, '', 1, '')]
         with tempfile.TemporaryDirectory() as td:
-            td = Path(td); script = ['getarg() { echo "$MODE"; }; log() { :; }; sync() { :; }; charge_only() { echo "CHARGE:$1"; }']
-            for n, (mode, reason, marker, done, _) in enumerate(cases):
-                r = td / str(n); (r / 'nr/var/lib/q2').mkdir(parents=True)
+            td = Path(td); script = ['getarg() { [ "$1" != androidboot.mode ] || echo "$MODE"; }; log() { :; }; sync() { :; }; sleep() { :; }; charge_only() { echo "CHARGE:$1"; }']
+            for n, (mode, reason, marker, done, power, _) in enumerate(cases):
+                r = td / str(n); (r / 'nr/var/lib/q2').mkdir(parents=True); (r / 'usb').mkdir(); (r / 'usb/present').write_text('%d\n' % power, newline='\n')
                 for pmic, why in (('pm8150b@2', KPD if reason != KPD else RESET), ('pm8150@0', reason), ('pm8150l@4', PON1)):
                     d = r / 'devices' / pmic; d.mkdir(parents=True)
                     if why: (d / 'power_on_reason').write_text(f'Triggered from {why}\n', newline='\n')
                 if marker: (r / 'nr/var/lib/q2/off-marker').touch()
                 script.append(f'MODE={mode}; _Q2P_DONE={done}; NR="{msys_path(r / "nr")}"; echo "== {n}"\n'
-                              + body.replace('/sys/devices', f'"{msys_path(r / "devices")}"'))
+                              + body.replace('/sys/devices', f'"{msys_path(r / "devices")}"').replace('/sys/class/power_supply/usb', msys_path(r / 'usb')))
             ws = td / 'boot.sh'; ws.write_text('\n'.join(script), encoding='utf-8', newline='\n')
             out = run_bash_script(ws, env=os.environ.copy(), timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
-            got = [('CHARGE:' in part) for part in out.stdout.split('== ')[1:]]
-            self.assertEqual(got, [c[4] for c in cases], out.stdout)
+            got = [part.split('\n', 1)[1].split(':')[0].strip() for part in out.stdout.split('== ')[1:]]
+            self.assertEqual(got, [c[-1] for c in cases], out.stdout)
             for n in range(len(cases)): self.assertFalse((td / str(n) / 'nr/var/lib/q2/off-marker').exists())
 
     def test_every_power_off_leaves_the_mark_at_its_start(self):
@@ -1449,7 +1455,7 @@ class TestFullOfflinePacker(unittest.TestCase):
             shutil.copytree(REPO_ROOT / 'final_prod_210_20261225_152712', td / 'final_prod_210_20261225_152712')
             shutil.copytree(REPO_ROOT / 'island_fix_2_10_rev2/v14', td / 'island_fix_2_10_rev2/v14')
             (td / 'image/prebuilt').mkdir(parents=True)
-            shutil.copyfile(REPO_ROOT / 'image/prebuilt/libq2vrdisplay.so', td / 'image/prebuilt/libq2vrdisplay.so')
+            for n in ('libq2vrdisplay.so', 'q2charge'): shutil.copyfile(REPO_ROOT / 'image/prebuilt' / n, td / 'image/prebuilt' / n)
             for rel in ('image/src/init/init', 'image/src/prof/q2buttons', 'image/src/prof/q2sleep'):   # merge_main_init: these and git's history
                 (td / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO_ROOT / rel, td / rel)
@@ -1506,7 +1512,7 @@ class TestFullOfflinePacker(unittest.TestCase):
             shutil.copytree(REPO_ROOT / 'final_prod_210_20261225_152712', td / 'final_prod_210_20261225_152712')
             shutil.copytree(REPO_ROOT / 'island_fix_2_10_rev2/v14', td / 'island_fix_2_10_rev2/v14')
             (td / 'image/prebuilt').mkdir(parents=True)
-            shutil.copyfile(REPO_ROOT / 'image/prebuilt/libq2vrdisplay.so', td / 'image/prebuilt/libq2vrdisplay.so')
+            for n in ('libq2vrdisplay.so', 'q2charge'): shutil.copyfile(REPO_ROOT / 'image/prebuilt' / n, td / 'image/prebuilt' / n)
             base_copy = td / 'base_boot_steamos.img'
             shutil.copyfile(BASE_IMG_CANDIDATE, base_copy)
             out_dir = td / 'out_regular'

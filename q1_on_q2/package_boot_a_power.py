@@ -159,7 +159,7 @@ case " $(cat "$_Q2P_CMDLINE" 2>/dev/null) " in
     case " $(cat "$_Q2P_CMDLINE" 2>/dev/null) " in
       *" q2_boot_charger_os=1 "*) log "androidboot.mode=charger overridden by q2_boot_charger_os=1 -> booting OS" ;;
       *)
-        log "androidboot.mode=charger: off-mode charge park (screen blank, ACM serial ttyGS0; power button or touch /tmp/q2-force-boot-os boots the OS)"
+        log "androidboot.mode=charger: off-mode charge park (ACM serial ttyGS0; holding the power button or touch /tmp/q2-force-boot-os boots the OS)"
         mkdir -p "${_Q2P_MARKER%/*}" 2>/dev/null || true
         _Q2P_DISPLAY_STATE="${_Q2P_MARKER}.display"
         : > "$_Q2P_DISPLAY_STATE" 2>/dev/null || true
@@ -203,7 +203,7 @@ case " $(cat "$_Q2P_CMDLINE" 2>/dev/null) " in
         _Q2P_BG=$!
         _Q2P_KEY=""
         while :; do
-          # Power button = boot, LED = battery level, unplugged = off (charge_key and charge_tick: image/src/init/init).
+          # Power button held = boot, tapped = battery on the screen (q2charge), LED = battery level, unplugged = off (charge_key and charge_tick: image/src/init/init).
           [ -n "$_Q2P_KEY" ] || { charge_key "$_Q2P_FLAG" && _Q2P_KEY=$!; } 2>/dev/null
           charge_tick
           # dwc3 peripheral mode and /sys/class/udc appear asynchronously. Retry until the ACM gadget binds.
@@ -259,7 +259,7 @@ case " $(cat "$_Q2P_CMDLINE" 2>/dev/null) " in
             fi
             log "charger park escape deferred: a ttyGS0 holder has not exited"
           fi
-          for _b in "$_Q2P_SYS"/class/backlight/*/brightness; do
+          [ -x /usr/bin/q2charge ] || for _b in "$_Q2P_SYS"/class/backlight/*/brightness; do   # q2charge lights it when needed
             [ -e "$_b" ] || continue
             echo 0 > "$_b" 2>/dev/null || true
           done
@@ -462,6 +462,7 @@ def main():
         'usr/share/q2vr/q1q2_touch/q2_touch_vrcompositor_bindings.json': ((BASE / 'src/resources/input/q2_touch_vrcompositor_bindings.json').read_bytes(), 0o100644),
         'usr/share/q2vr/q1q2_touch/q2_touch_legacy_bindings.json': ((BASE / 'src/resources/input/q2_touch_legacy_bindings.json').read_bytes(), 0o100644),
         'sbin/q2gptfix_boot_a': (GPTFIX_BIN.read_bytes(), 0o100755),
+        'usr/bin/q2charge': ((ROOT / 'image/prebuilt/q2charge').read_bytes(), 0o100755),
     }
 
     init_base = pba.patch_init(merge_main_init(prod_init))

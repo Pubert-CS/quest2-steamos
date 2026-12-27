@@ -8,6 +8,7 @@ on:
     paths:
       - image/src/hmd/**
       - image/src/island/metapose.c
+      - image/src/charge/**
       - image/src/q2cam/**
       - .github/workflows/build-q2tools.yml
   workflow_dispatch:
@@ -25,7 +26,7 @@ jobs:
       - name: Install clang + lld
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y clang lld
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y clang lld gcc-aarch64-linux-gnu
 
       - name: Build (as build.sh REBUILD=1)
         shell: bash
@@ -43,6 +44,8 @@ jobs:
           echo "== q2metapose"
           clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
             -o out/island/q2metapose src/island/metapose.c
+          echo "== q2charge"
+          aarch64-linux-gnu-gcc -Os -static -s -Wall -o out/q2charge src/charge/q2charge.c
           echo "== q2islandhost"
           clang --target=aarch64-linux-android30 -O2 -w -fPIE -pie -nostdlib -fuse-ld=lld -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now \
             -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id -o out/island/q2islandhost src/island/host.c -Lsrc/island/stub -l:libc.so -l:libdl.so

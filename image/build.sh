@@ -3,7 +3,7 @@
 #
 #   sh build.sh              uses the compiled helpers in prebuilt/
 #   REBUILD=1 sh build.sh    also recompiles the tracking tools, the SteamVR driver and the pose reader from src/
-#                            (needs clang + lld; a different clang version gives different bytes, same behaviour)
+#                            (needs clang + lld and gcc-aarch64-linux-gnu; a different clang version gives different bytes, same behaviour)
 #   USB=1 sh build.sh        image that boots SteamOS from a USB drive instead of the internal storage (first install)
 #
 # Needs these files first (see docs/BUILDING.md):
@@ -42,13 +42,15 @@ if [ -n "$REBUILD" ]; then
   echo "== q2metapose"
   clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
     -o out/island/q2metapose src/island/metapose.c
+  echo "== q2charge"
+  aarch64-linux-gnu-gcc -Os -static -s -o out/q2charge src/charge/q2charge.c
   echo "== q2islandhost"
   clang --target=aarch64-linux-android30 -O2 -w -fPIE -pie -nostdlib -fuse-ld=lld -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now \
     -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id -o out/island/q2islandhost src/island/host.c -Lsrc/island/stub -l:libc.so -l:libdl.so
   # Android-side helpers (source of libq2island.so: src/island/shim.c) stay prebuilt here
   cp prebuilt/island/libq2island.so prebuilt/island/q2tsfind out/island/
 else
-  cp prebuilt/q2cam_tpg prebuilt/q2camlive prebuilt/q2blobs prebuilt/q2ctltrack prebuilt/driver_q2hmd.so out/
+  cp prebuilt/q2cam_tpg prebuilt/q2camlive prebuilt/q2blobs prebuilt/q2ctltrack prebuilt/driver_q2hmd.so prebuilt/q2charge out/
   cp prebuilt/island/* out/island/
 fi
 sh -n src/init/init
@@ -73,7 +75,7 @@ python3 tools/inject_boot.py --in "$BASE" --out out/layered.img --kernel art/boo
   --file art/q2msm.ko:usr/lib/q2/q2msm.ko:644 --file prebuilt/q2btattach:usr/share/q2vr/q2btattach:755 \
   --file src/q2gpucheck.sh:usr/share/q2vr/q2gpucheck:755 --file src/q2vrpaneltest.sh:usr/share/q2vr/q2vrpaneltest:755 \
   --file art/q2gpu.tar.gz:usr/share/q2gpu.tar.gz:644 --file art/q2modules.tar.gz:usr/share/q2modules.tar.gz:644 --file art/fuse-overlayfs:usr/share/q2fuse/fuse-overlayfs:755 \
-  --file src/init/init:init:755 --file prebuilt/q2pcsample:usr/share/q2vr/q2pcsample:755 --file prebuilt/libq2vrdisplay.so:usr/share/q2vr/libq2vrdisplay.so:755 --file prebuilt/cabextract:usr/share/q2vr/cabextract:755 --file src/prof/q2ucrt:usr/share/q2vr/q2ucrt:755 --file src/prof/q2rubyfix:usr/share/q2vr/q2rubyfix:755 \
+  --file src/init/init:init:755 --file out/q2charge:usr/bin/q2charge:755 --file prebuilt/q2pcsample:usr/share/q2vr/q2pcsample:755 --file prebuilt/libq2vrdisplay.so:usr/share/q2vr/libq2vrdisplay.so:755 --file prebuilt/cabextract:usr/share/q2vr/cabextract:755 --file src/prof/q2ucrt:usr/share/q2vr/q2ucrt:755 --file src/prof/q2rubyfix:usr/share/q2vr/q2rubyfix:755 \
   --file out/q2cam_tpg:usr/share/q2vr/q2camtpg:755 --file src/q2cam/q2stockcam.py:usr/share/q2vr/q2stockcam.py:755 \
   --file out/q2camlive:usr/share/q2vr/q2camlive:755 --file out/q2blobs:usr/share/q2vr/q2blobs:755 \
   --file out/q2ctltrack:usr/share/q2vr/q2ctltrack:755 --file src/q2cam/q2camcalib.txt:usr/share/q2vr/q2camcalib.txt:644 \
