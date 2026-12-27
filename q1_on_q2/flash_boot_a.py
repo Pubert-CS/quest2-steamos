@@ -18,7 +18,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 CONFIRM_PHRASE = 'FLASH-BOOT_A-AFTER-RAM-TEST'
 LIMIT = 80 * 1024 * 1024
-GPTFIX_SHA = 'a237a339e573de405044450e6af0ffb91340f14f0b0e4f354402c159830356f3'
+GPTFIX_SHA = 'b8911a580ab1e9f7d4547b90ee6397a9e9d595f2b20bdb90ad3a34e5bee0db77'
 
 
 def gpt_manifest_ok(manifest):

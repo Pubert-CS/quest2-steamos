@@ -27,7 +27,7 @@
  *  - When writing, only `boot_a`'s 8-byte attribute field in each entry table and the two
  *    4-byte CRC32 fields (+16, +88) in each header are changed; header writes cover exactly
  *    hdr_sz bytes (not trailing sector padding). Post-write readback verifies full tables
- *    and full 512-byte headers are byte-identical everywhere else.
+ *    and headers (first 512 bytes) are byte-identical everywhere else.
  *
  * Freestanding aarch64 Linux static ELF (-nostdlib, raw syscalls, zero libc dependencies).
  * Q2GPTFIX_HOST_TEST builds the exact same logic for host unit tests with mocked k_* calls.
@@ -90,7 +90,7 @@
 #define NEW_ATTR 0x0077000000000000ULL
 #define MAX_TAB 131072u
 #define MAX_CANDS 8
-#define SS_BYTES 512ULL
+#define SYS_SECTOR 512ULL        /* unit of sysfs start and size, whatever the disk uses */
 
 #ifndef Q2GPTFIX_HOST_TEST
 static inline intptr_t sc1(long n, intptr_t a0) {
@@ -436,6 +436,7 @@ static uint8_t tab_vp[MAX_TAB], tab_vb[MAX_TAB];
 static struct gpt_info g_pi, g_bi;
 static size_t g_idx;
 static uint64_t g_old_p, g_old_b;
+static uint64_t g_ss = 512;      /* the disk's logical sector size: 4096 on the Quest 2's UFS */
 
 /* Extract parent whole-disk name from /sys/class/block/<part> readlink target
  * (.../block/<disk>/<part>) and cross-check against stripped partition name. */
@@ -492,17 +493,17 @@ static int sys_read_u64(const char *nm, const char *leaf, uint64_t *out) {
  * or nonzero error code with NOTHING written to the disk. */
 static int preflight_gpt(intptr_t fd, const struct candidate *c) {
     uint32_t ss32 = 0;
-    if (k_ioctl(fd, BLKSSZGET, &ss32) < 0 || ss32 != 512) {
-        puts1("q2gptfix: logical sector size ioctl failed or is not 512 - refusing (nothing written)\n");
+    if (k_ioctl(fd, BLKSSZGET, &ss32) < 0 || (ss32 != 512 && ss32 != 4096)) {
+        puts1("q2gptfix: logical sector size ioctl failed or is not 512 or 4096 - refusing (nothing written)\n");
         return 5;
     }
-    uint64_t ss = SS_BYTES;
+    uint64_t ss = g_ss = ss32;
     uint64_t dbytes = 0;
     if (k_ioctl(fd, BLKGETSIZE64, &dbytes) < 0) {
         puts1("q2gptfix: BLKGETSIZE64 failed - refusing (nothing written)\n");
         return 34;
     }
-    if (dbytes != c->disk_sectors * ss) {
+    if (dbytes != c->disk_sectors * SYS_SECTOR || dbytes % ss != 0) {
         puts1("q2gptfix: BLKGETSIZE64 differs from sysfs disk size - refusing (nothing written)\n");
         return 35;
     }
@@ -526,7 +527,7 @@ static int preflight_gpt(intptr_t fd, const struct candidate *c) {
         return 7;
     }
     pi.tsz = (size_t)pi.nent * pi.esz;
-    if (pi.my_lba != 1 || pi.alt_lba < 2 || pi.alt_lba >= c->disk_sectors ||
+    if (pi.my_lba != 1 || pi.alt_lba < 2 || pi.alt_lba >= dbytes / ss ||
         pi.first_usable >= pi.last_usable || pi.last_usable >= pi.alt_lba) {
         puts1("q2gptfix: primary GPT LBA links out of range vs disk - refusing (nothing written)\n");
         return 7;
@@ -615,8 +616,8 @@ static int preflight_gpt(intptr_t fd, const struct candidate *c) {
         return 11;
     }
     uint64_t g_start = rd64(be_p + GPT_ENT_START), g_end = rd64(be_p + GPT_ENT_END);
-    if (g_end < g_start || g_start != c->part_start || (g_end - g_start + 1ULL) != c->part_sectors ||
-        g_start < pi.first_usable || g_end > pi.last_usable) {
+    if (g_end < g_start || g_start < pi.first_usable || g_end > pi.last_usable ||
+        g_start * (ss / SYS_SECTOR) != c->part_start || (g_end - g_start + 1ULL) * (ss / SYS_SECTOR) != c->part_sectors) {
         puts1("q2gptfix: GPT boot_a start/size mismatch vs sysfs or usable range - refusing (nothing written)\n");
         return 11;
     }
@@ -673,7 +674,7 @@ static int prepare_modified_buffers(void) {
 /* Re-read both GPT copies from disk and verify CRCs, exact expected values, and that ONLY
  * boot_a's 8-byte attribute field and the two header CRC32 fields differ from original. */
 static int verify_on_disk(intptr_t fd) {
-    uint64_t ss = SS_BYTES;
+    uint64_t ss = g_ss;
     uint64_t alt_lba = g_pi.alt_lba;
     size_t tsz = g_pi.tsz;
     size_t aoff = g_idx * (size_t)g_pi.esz + GPT_ENT_ATTR;
@@ -849,7 +850,7 @@ static int q2gptfix_main(void) {
             if (sys_read_u64(nm, "/size", &psz) < 0) continue;
             if (sys_read_u64(p_disk, "/size", &dsz) < 0) continue;
             if (psz == 0 || ps == 0 || ps > dsz || psz > dsz - ps) continue;
-            if (dsz > (0xFFFFFFFFFFFFFFFFULL / SS_BYTES)) continue;
+            if (dsz > (0xFFFFFFFFFFFFFFFFULL / g_ss)) continue;
 
             char devpath[256], devtxt[64];
             if (build_path(devpath, sizeof(devpath), "/sys/class/block/", p_disk, "/dev") < 0) continue;
@@ -969,24 +970,24 @@ static int q2gptfix_main(void) {
 
     /* 5. Write only the GPT copies whose attribute field differs (tables first, then hdr_sz header bytes) */
     if (g_old_p != NEW_ATTR) {
-        if (full_pwrite(fd, tab_mp, g_pi.tsz, g_pi.elba * SS_BYTES) != 0) {
+        if (full_pwrite(fd, tab_mp, g_pi.tsz, g_pi.elba * g_ss) != 0) {
             k_close(fd);
             puts1("q2gptfix: pwrite primary entries failed\n");
             return 12;
         }
-        if (full_pwrite(fd, hp_mod, g_pi.hdr_sz, 1 * SS_BYTES) != 0) {
+        if (full_pwrite(fd, hp_mod, g_pi.hdr_sz, 1 * g_ss) != 0) {
             k_close(fd);
             puts1("q2gptfix: pwrite primary header failed\n");
             return 13;
         }
     }
     if (g_old_b != NEW_ATTR) {
-        if (full_pwrite(fd, tab_mb, g_bi.tsz, g_bi.elba * SS_BYTES) != 0) {
+        if (full_pwrite(fd, tab_mb, g_bi.tsz, g_bi.elba * g_ss) != 0) {
             k_close(fd);
             puts1("q2gptfix: pwrite backup entries failed\n");
             return 18;
         }
-        if (full_pwrite(fd, hb_mod, g_bi.hdr_sz, g_pi.alt_lba * SS_BYTES) != 0) {
+        if (full_pwrite(fd, hb_mod, g_bi.hdr_sz, g_pi.alt_lba * g_ss) != 0) {
             k_close(fd);
             puts1("q2gptfix: pwrite backup header failed\n");
             return 19;

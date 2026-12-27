@@ -19,7 +19,7 @@ Additional fixes layered ONLY in `init` (+ /sbin/q2gptfix_boot_a binary inside r
        - pure serial gadget (NO Q2LOGS mass storage, never writes D:\\, adbd stays masked),
        - POWER_OFF.bat / REBOOT_Q2.bat / BOOTLOADER_Q2.bat work without holding volume buttons,
        - re-binds UDC automatically if q2usbpc borrows the port and releases it.
-  5. GPT `boot_a` attribute fix (verified q2gptfix_boot_a helper, sha256 a237a339...):
+  5. GPT `boot_a` attribute fix (verified q2gptfix_boot_a helper, sha256 b8911a58...):
        - runs late in init (after UFS probe, with 15x1s retry loop - NOT at t=2s before `/sys/class/block` exists!) AND via
          `q2-gptfix.service` after boot: sets ONLY boot_a's 8-byte GPT Attributes field to 0x0077000000000000
          (prio=7, tries=7, bits 48,49,50,52,53,54) in primary + backup GPT.

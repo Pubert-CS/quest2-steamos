@@ -113,7 +113,7 @@ static struct cfg {
 
     uint64_t devnode_not_blk, devnode_wrong_rdev, sysdev_devname_wrong, dev_missing, mknod_fail, open_rdwr_eacces;
 
-    uint64_t logical_sector, ioctl_ssz_fail, disk_bytes_mismatch;
+    uint64_t sec4k, logical_sector, ioctl_ssz_fail, disk_bytes_mismatch;
 
     uint64_t p_corrupt_magic, p_bad_hdr_crc, p_bad_tab_crc, b_missing, b_bad_hdr_crc, b_bad_tab_crc;
     uint64_t b_wrong_my_lba, b_wrong_alt_link, b_nent_diff, b_table_overlap, alt_lba_oob;
@@ -137,7 +137,7 @@ static const struct { const char *name; uint64_t *field; } OPTS[] = {
     {"devnode_not_blk", &G.devnode_not_blk}, {"devnode_wrong_rdev", &G.devnode_wrong_rdev},
     {"sysdev_devname_wrong", &G.sysdev_devname_wrong}, {"dev_missing", &G.dev_missing},
     {"mknod_fail", &G.mknod_fail}, {"open_rdwr_eacces", &G.open_rdwr_eacces},
-    {"logical_sector", &G.logical_sector}, {"ioctl_ssz_fail", &G.ioctl_ssz_fail},
+    {"sec4k", &G.sec4k}, {"logical_sector", &G.logical_sector}, {"ioctl_ssz_fail", &G.ioctl_ssz_fail},
     {"disk_bytes_mismatch", &G.disk_bytes_mismatch},
     {"p_corrupt_magic", &G.p_corrupt_magic}, {"p_bad_hdr_crc", &G.p_bad_hdr_crc},
     {"p_bad_tab_crc", &G.p_bad_tab_crc}, {"b_missing", &G.b_missing}, {"b_bad_hdr_crc", &G.b_bad_hdr_crc},
@@ -211,6 +211,7 @@ static void parse_spec(void) {
 /* ---------------- mock disks ---------------- */
 #define N_SECTORS 4096ULL
 #define DISK_BYTES (N_SECTORS * 512ULL)
+#define SEC (G.sec4k ? 4096ULL : 512ULL)      /* what the GPT is laid out in; sysfs always counts 512 */
 #define MAX_DISKS 4
 #define MAX_TAB_H 262144u
 #define NEW_ATTR_H 0x0077000000000000ULL
@@ -315,7 +316,7 @@ static void utf16_name(uint8_t *entry, const char *name) {
 static void build_header_at(uint8_t *disk, uint64_t lba, uint64_t my_lba, uint64_t alt_lba,
                             uint64_t first_usable, uint64_t last_usable, uint64_t elba,
                             uint32_t nent, uint32_t esz, uint32_t hdr_sz, int is_backup) {
-    uint8_t *h = disk + lba * 512;
+    uint8_t *h = disk + lba * SEC;
     for (int i = 0; i < 512; i++) h[i] = (uint8_t)(0x90 + (i & 0x1f)); /* nonzero sector padding */
     h_memcpy(h, "EFI PART", 8);
     h_wr32(h + 8, 0x00010000);
@@ -330,7 +331,7 @@ static void build_header_at(uint8_t *disk, uint64_t lba, uint64_t my_lba, uint64
     h_wr64(h + 72, elba);
     h_wr32(h + 80, nent);
     h_wr32(h + 84, esz);
-    uint8_t *tab = disk + elba * 512;
+    uint8_t *tab = disk + elba * SEC;
     h_wr32(h + 88, h_crc32(tab, (size_t)nent * esz));
     h_wr32(h + 16, 0);
     h_wr32(h + 16, h_crc32(h, hdr_sz));
@@ -343,9 +344,9 @@ static void init_gpt_disk(int d, int is_target) {
     uint32_t nent = (uint32_t)G.nent, esz = (uint32_t)G.esz, hdr_sz = (uint32_t)G.hdr_sz;
     uint64_t tsz = (uint64_t)nent * esz;
     CHECK(tsz <= MAX_TAB_H, "tsz exceeds harness MAX_TAB_H");
-    uint64_t tsec = (tsz + 511) / 512;
+    uint64_t tsec = (tsz + SEC - 1) / SEC;
     uint64_t elba = 2;
-    uint64_t alt_lba = N_SECTORS - 1;
+    uint64_t alt_lba = DISK_BYTES / SEC - 1;
     uint64_t b_elba = alt_lba - tsec;
     uint64_t first_usable = 2 + tsec;
     uint64_t last_usable = b_elba - 1;
@@ -378,7 +379,7 @@ static void init_gpt_disk(int d, int is_target) {
 
     if (is_target && G.dup_boot_a_entry) h_memcpy(tabbuf + 1 * esz, be, (size_t)esz);
 
-    h_memcpy(disk + p_elba * 512, tabbuf, (size_t)tsz);
+    h_memcpy(disk + p_elba * SEC, tabbuf, (size_t)tsz);
 
     h_memcpy(tabbuf2, tabbuf, (size_t)tsz);
     uint8_t *bbe = tabbuf2 + bidx * esz;
@@ -390,7 +391,7 @@ static void init_gpt_disk(int d, int is_target) {
         for (int i = 0; i < 16; i++) e3[i] = (uint8_t)(0x55 + i);
         utf16_name(e3, "boot_a");
     }
-    h_memcpy(disk + b_elba * 512, tabbuf2, (size_t)tsz);
+    h_memcpy(disk + b_elba * SEC, tabbuf2, (size_t)tsz);
 
     build_header_at(disk, 1, 1, alt_lba, first_usable, last_usable, p_elba, nent, esz, hdr_sz, 0);
     uint64_t bmy = (is_target && G.b_wrong_my_lba) ? (alt_lba + 1) : alt_lba;
@@ -400,17 +401,17 @@ static void init_gpt_disk(int d, int is_target) {
 
     if (is_target) {
         if (G.alt_lba_oob) {
-            uint8_t *hp = disk + 512;
-            h_wr64(hp + 32, N_SECTORS + 50);
+            uint8_t *hp = disk + SEC;
+            h_wr64(hp + 32, DISK_BYTES / SEC + 50);
             h_wr32(hp + 16, 0);
             h_wr32(hp + 16, h_crc32(hp, hdr_sz));
         }
-        if (G.p_corrupt_magic) disk[512] ^= 0xFF;
-        if (G.p_bad_hdr_crc) disk[512 + 60] ^= 0x01;
-        if (G.p_bad_tab_crc) disk[p_elba * 512 + (uint64_t)(nent - 1) * esz] ^= 0x01;
-        if (G.b_missing) h_memset(disk + alt_lba * 512, 0, 8);
-        if (G.b_bad_hdr_crc) disk[alt_lba * 512 + 60] ^= 0x01;
-        if (G.b_bad_tab_crc) disk[b_elba * 512 + (uint64_t)(nent - 1) * esz] ^= 0x01;
+        if (G.p_corrupt_magic) disk[SEC] ^= 0xFF;
+        if (G.p_bad_hdr_crc) disk[SEC + 60] ^= 0x01;
+        if (G.p_bad_tab_crc) disk[p_elba * SEC + (uint64_t)(nent - 1) * esz] ^= 0x01;
+        if (G.b_missing) h_memset(disk + alt_lba * SEC, 0, 8);
+        if (G.b_bad_hdr_crc) disk[alt_lba * SEC + 60] ^= 0x01;
+        if (G.b_bad_tab_crc) disk[b_elba * SEC + (uint64_t)(nent - 1) * esz] ^= 0x01;
     }
 
     dmeta[d].elba = p_elba;
@@ -486,9 +487,9 @@ static void add_disk_sysfs(int d, const char *disk_name, const char *part_name,
     put_ent(pp, K_SYM, link);
 
     make_path3(p2, sizeof(p2), pp, "", "/start");
-    put_u64_file(p2, (is_target && G.sysfs_lba_mismatch) ? (dmeta[d].boot_start + 1) : dmeta[d].boot_start);
+    put_u64_file(p2, (is_target && G.sysfs_lba_mismatch) ? (dmeta[d].boot_start * (SEC / 512) + 1) : dmeta[d].boot_start * (SEC / 512));
     make_path3(p2, sizeof(p2), pp, "", "/size");
-    put_u64_file(p2, dmeta[d].boot_sectors);
+    put_u64_file(p2, dmeta[d].boot_sectors * (SEC / 512));
     make_path3(p2, sizeof(p2), pp, "", "/dev");
     put_dev_file(p2, maj, pmin);
     if (!(is_target && G.no_partition_file)) {
@@ -764,10 +765,10 @@ long m_pwrite64(intptr_t fd, const void *b, long n, int64_t off) {
     pw_log[pw_log_n].wrote = r;
     pw_log_n++;
     if (d == 0) {
-        uint64_t hp_lo = 512, hp_len = dmeta[0].hdr_sz;
-        uint64_t pt_lo = dmeta[0].elba * 512, pt_len = dmeta[0].tsz;
-        uint64_t hb_lo = dmeta[0].alt_lba * 512, hb_len = dmeta[0].hdr_sz;
-        uint64_t bt_lo = dmeta[0].b_elba * 512, bt_len = dmeta[0].tsz;
+        uint64_t hp_lo = SEC, hp_len = dmeta[0].hdr_sz;
+        uint64_t pt_lo = dmeta[0].elba * SEC, pt_len = dmeta[0].tsz;
+        uint64_t hb_lo = dmeta[0].alt_lba * SEC, hb_len = dmeta[0].hdr_sz;
+        uint64_t bt_lo = dmeta[0].b_elba * SEC, bt_len = dmeta[0].tsz;
         if (in_range((uint64_t)off, r, hp_lo, hp_len) || in_range((uint64_t)off, r, pt_lo, pt_len))
             primary_bytes_written += r;
         if (in_range((uint64_t)off, r, hb_lo, hb_len) || in_range((uint64_t)off, r, bt_lo, bt_len))
@@ -855,7 +856,7 @@ long m_ioctl(intptr_t fd, unsigned long req, void *arg) {
     if (!s) return -9;
     if (req == BLKSSZGET_H) {
         if (G.ioctl_ssz_fail) return -25;
-        uint32_t v = (uint32_t)(G.logical_sector ? G.logical_sector : 512);
+        uint32_t v = (uint32_t)(G.logical_sector ? G.logical_sector : SEC);
         h_wr32((uint8_t *)arg, v); /* kernel BLKSSZGET writes int (4 bytes) */
         return 0;
     }
@@ -915,20 +916,20 @@ static int byte_allowed_changed(uint64_t i) {
     uint64_t esz = dmeta[0].esz;
     uint64_t aoff = dmeta[0].boot_idx * esz + 48;
     /* primary header at LBA 1 */
-    if (i >= 512 && i < 512 + 512) {
-        uint64_t r = i - 512;
+    if (i >= SEC && i < SEC + 512) {
+        uint64_t r = i - SEC;
         if (r < hdr_sz && ((r >= 16 && r < 20) || (r >= 88 && r < 92))) return 1;
         return 0;
     }
     /* backup header at alt_lba */
-    uint64_t bl = dmeta[0].alt_lba * 512;
+    uint64_t bl = dmeta[0].alt_lba * SEC;
     if (i >= bl && i < bl + 512) {
         uint64_t r = i - bl;
         if (r < hdr_sz && ((r >= 16 && r < 20) || (r >= 88 && r < 92))) return 1;
         return 0;
     }
     /* primary & backup entry tables */
-    uint64_t offs[2] = { dmeta[0].elba * 512, dmeta[0].b_elba * 512 };
+    uint64_t offs[2] = { dmeta[0].elba * SEC, dmeta[0].b_elba * SEC };
     for (int k = 0; k < 2; k++) {
         if (i >= offs[k] && i - offs[k] < dmeta[0].tsz) {
             uint64_t r = i - offs[k];
@@ -940,7 +941,7 @@ static int byte_allowed_changed(uint64_t i) {
 
 static void check_header_valid(const uint8_t *disk, uint64_t lba) {
     uint8_t tmp[512];
-    const uint8_t *h = disk + lba * 512;
+    const uint8_t *h = disk + lba * SEC;
     CHECK(h_memcmp(h, "EFI PART", 8) == 0, "post-run header magic bad");
     uint32_t hsz = h_rd32(h + 12);
     uint64_t elba = h_rd64(h + 72);
@@ -948,7 +949,7 @@ static void check_header_valid(const uint8_t *disk, uint64_t lba) {
     h_memcpy(tmp, h, 512);
     h_wr32(tmp + 16, 0);
     CHECK(h_crc32(tmp, hsz) == h_rd32(h + 16), "post-run header CRC bad");
-    CHECK(h_crc32(disk + elba * 512, tsz) == h_rd32(h + 88), "post-run entries CRC bad");
+    CHECK(h_crc32(disk + elba * SEC, tsz) == h_rd32(h + 88), "post-run entries CRC bad");
 }
 
 static void verify_all(int c_rc) {
@@ -966,7 +967,7 @@ static void verify_all(int c_rc) {
         uint64_t off = pw_log[i].off, req_n = pw_log[i].req_n, wrote = pw_log[i].wrote;
         if (run_rem == 0 || off != prev_end) {
             if (run_rem != 0) die("pwrite jumped offsets with unfinished region");
-            uint64_t bases[4] = { 512, dmeta[0].elba * 512, dmeta[0].alt_lba * 512, dmeta[0].b_elba * 512 };
+            uint64_t bases[4] = { SEC, dmeta[0].elba * SEC, dmeta[0].alt_lba * SEC, dmeta[0].b_elba * SEC };
             uint64_t lens[4] = { dmeta[0].hdr_sz, dmeta[0].tsz, dmeta[0].hdr_sz, dmeta[0].tsz };
             int match = -1;
             for (int k = 0; k < 4; k++) if (off == bases[k]) match = k;
@@ -991,8 +992,8 @@ static void verify_all(int c_rc) {
         CHECK(h_strstr((const char *)g_out_log, "0x0077000000000000") != 0, "target attr hex missing from stdout");
 
         uint64_t aoff = dmeta[0].boot_idx * dmeta[0].esz + 48;
-        uint64_t ap = h_rd64(disk_mem[0] + dmeta[0].elba * 512 + aoff);
-        uint64_t ab = h_rd64(disk_mem[0] + dmeta[0].b_elba * 512 + aoff);
+        uint64_t ap = h_rd64(disk_mem[0] + dmeta[0].elba * SEC + aoff);
+        uint64_t ab = h_rd64(disk_mem[0] + dmeta[0].b_elba * SEC + aoff);
         CHECK(ap == NEW_ATTR_H && ab == NEW_ATTR_H, "on-disk boot_a attrs != NEW_ATTR after rc=0");
         check_header_valid(disk_mem[0], 1);
         check_header_valid(disk_mem[0], dmeta[0].alt_lba);
@@ -1029,8 +1030,8 @@ static void verify_all(int c_rc) {
               "sysfs open retry sleep count mismatch");
         /* misc entry attrs never touched */
         uint64_t moff = 0 * dmeta[0].esz + 48;
-        CHECK(h_rd64(disk_mem[0] + dmeta[0].elba * 512 + moff) == 0x1234567800000000ULL, "misc primary attrs changed");
-        CHECK(h_rd64(disk_mem[0] + dmeta[0].b_elba * 512 + moff) == 0x1234567800000000ULL, "misc backup attrs changed");
+        CHECK(h_rd64(disk_mem[0] + dmeta[0].elba * SEC + moff) == 0x1234567800000000ULL, "misc primary attrs changed");
+        CHECK(h_rd64(disk_mem[0] + dmeta[0].b_elba * SEC + moff) == 0x1234567800000000ULL, "misc backup attrs changed");
     } else {
         CHECK(c_rc != 0, "expected refusal (nonzero rc) but got rc=0");
         CHECK(G.expect_rc == 0 || c_rc == (int)G.expect_rc, "c_rc != expected expect_rc");
