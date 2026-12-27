@@ -274,6 +274,8 @@ class TestGptfixC(unittest.TestCase):
         self.assertRegex(src, r'#define\s+GPT_ENT_ATTR\s+48\b')
         self.assertRegex(src, r'#define\s+GPT_ENT_NAME\s+56\b')
         self.assertIn('#define NEW_ATTR 0x0077000000000000ULL', src)
+        # arm64's value (x86's 0200000 is O_DIRECT there: opening /sys/class/block failed with EINVAL on every boot)
+        self.assertRegex(src, r'#define\s+O_DIRECTORY\s+0?40000\b')
 
     def test_c_mocked_syscall_scenarios(self):
         self.assertGreaterEqual(len(C_SCENARIOS), 60)

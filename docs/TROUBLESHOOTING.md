@@ -52,6 +52,8 @@ Files bigger than 2 MB are left off the drive and listed in `skipped-files.txt`.
 
 **Blurry picture with colour fringes, or glitchy head tracking.** Check that `/var/lib/q2/vrfacet` doesn't contain `1`. SteamVR's Facet renderer causes exactly that on the Quest 2.
 
+**The two eyes don't line up, or one eye alone looks better.** The slider between the lenses has three positions; push it until it clicks into one. SteamVR reads it only when it starts, so restart SteamVR after moving it (`q2vr stop`, then `q2vr start`).
+
 **Black blocks in the right eye.** Prevented by `flushall` in `/var/lib/q2/compositor_tu` (the default is `nobin,hiprio,flushall`). If they show up with that setting, send the logs.
 
 **An Android app hangs at "Waiting for boot".** Check that `/var/lib/q2/lepton-cmdline` exists and contains `androidboot.mode=normal`. Without it, a headset powered on with USB plugged in boots the container in charger mode.

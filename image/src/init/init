@@ -1529,7 +1529,7 @@ if [ -n "$1" ]; then touch /tmp/q2steam-stopping; pkill -f q2steam-run.sh 2>/dev
   # after a restart two gamescope + Steam UIs rendered at once (SteamVR's compositor 20+ ms a frame until one was killed).
   # By process name only (pgrep -x), so this never matches the shell that runs it.
   for i in 1 2 3 4 5 6; do
-    G=$(pgrep -u "$U" -x q2gamescope-vr; pgrep -u "$U" -x gamescope-wl); [ -z "$G" ] && break
+    G=$(for g in $(pgrep -u "$U" -x q2gamescope-vr; pgrep -u "$U" -x gamescope-wl); do grep -qa q2gamescope-web /proc/$g/cmdline 2>/dev/null || echo $g; done); [ -z "$G" ] && break   # desk-438: not SteamVR's own (q2vrweb)
     [ $i -le 3 ] && kill -TERM $G 2>/dev/null || kill -KILL $G 2>/dev/null; sleep 1
   done
   for d in $(pgrep -u "$U" -x dbus-run-sessio); do grep -qa q2gamescope-vr /proc/$d/cmdline 2>/dev/null && kill -TERM $d 2>/dev/null; done
@@ -1673,7 +1673,8 @@ rm -f /tmp/q2steam-stopping
 # flat, SteamVR waited for it, then Steam restarted in VR mode and attached ~40 s later).  With autostart on, the first
 # launch waits up to 60 s for SteamVR to be running.
 if [ ! -e /var/lib/q2/noautostart ] && ! grep -q q2_vrauto=0 /proc/cmdline; then
-  w=0; while [ \$w -lt 60 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" != running ]; do sleep 1; w=\$((w+1)); done
+  # desk-438: longer (4 min) while SteamVR is starting: a Steam launched flat then quits as soon as SteamVR is there
+  w=0; while S="\$(cat /tmp/q2vr/state 2>/dev/null)"; [ "\$S" != running ] && { [ \$w -lt 60 ] || { [ "\$S" = starting ] && [ \$w -lt 240 ]; }; }; do sleep 1; w=\$((w+1)); done
   echo "[\$(date '+%F %T')] q2: waited \${w}s for SteamVR before the first Steam launch (state: \$(cat /tmp/q2vr/state 2>/dev/null))" >> /tmp/q2steam-exits.log
 fi
 k=0; q=0
@@ -1697,7 +1698,11 @@ while [ \$k -lt 30 ]; do
   # desk-251f: Steam keeps ~/.steam/sdkarm64 as a real folder with only steamclient.so in it, but every game launch runs
   # ~/.steam/sdkarm64/steam-launch-wrapper (exit 127 "No such file" -> VRChat ended at once).  Keep that file linked
   # while Steam runs (checked every 3 s, so it also survives Steam rebuilding the folder).
-  ( while :; do
+  # desk-438: when SteamVR stops, Steam quits but its gamescope can hang ("Primary child shut down!", then nothing): this loop
+  # waited for it for good and Steam never came back.  Steam gone for 15 s = gamescope is ended.
+  ( up=0; gone=0; while :; do
+      if pgrep -u "$U" -x steam >/dev/null; then up=1; gone=0; elif [ \$up = 1 ]; then gone=\$((gone+1)); fi
+      if [ \$gone -ge 5 ]; then gone=0; pkill -KILL -u "$U" -f "^/tmp/q2gamescope-vr" && echo "[\$(date '+%F %T')] q2: Steam is gone, its gamescope hung - ended it" >> /tmp/q2steam-exits.log; fi
       W="$HOMED/.steam/sdkarm64"; S="$SD/linuxarm64/steam-launch-wrapper"
       # desk-304: games start through our q2launchwrap (keeps the port's own variables out of games, turns on Proton's log)
       if [ -x /usr/local/bin/q2launchwrap ] && [ ! -e /var/lib/q2/nolaunchwrap ] && [ -e "\$S" ] && [ "\$(readlink "\$W/steam-launch-wrapper" 2>/dev/null)" != /usr/local/bin/q2launchwrap ] && [ -d "\$W" ] && [ ! -L "\$W" ]; then
@@ -1767,11 +1772,12 @@ while [ \$k -lt 30 ]; do
     systemctl \$PA >> /tmp/q2steam-exits.log 2>&1 && break
     echo "[\$(date '+%F %T')] q2: systemctl \$PA failed - relaunching Steam" | tee -a /tmp/q2steam-exits.log
   fi
+  # desk-438: SteamVR still starting - first see what becomes of it (this ended the loop: SteamVR came up without Steam, no menu)
+  n=0; while [ \$n -lt 240 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = starting ] && [ ! -e /tmp/q2steam-stopping ]; do sleep 1; n=\$((n+1)); done
+  [ -e /tmp/q2steam-stopping ] && break
   NOW=""; [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = running ] && [ ! -e /var/lib/q2/novrgamepadui ] && NOW="-vrgamepadui"
   # outside VR, a quit or crash without a mode change ends the loop (as before); 42 = Steam asked for a restart
   if [ -z "\$NOW" ] && [ -z "\$VRA" ] && [ \$rc -ne 42 ]; then break; fi
-  # SteamVR still starting: wait for it to settle so the relaunch picks the right mode
-  n=0; while [ \$n -lt 15 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = starting ]; do sleep 1; n=\$((n+1)); done
   # back off when it keeps dying young, so a crash loop cannot keep knocking SteamVR over
   if [ \$((\$(date +%s) - T0)) -lt 60 ]; then q=\$((q+1)); else q=0; fi
   W=1; [ \$q -ge 3 ] && W=10; [ \$q -ge 5 ] && W=30
@@ -3119,7 +3125,7 @@ fi
 L "compositor async (compute-queue late warp): $VASYNC"
 # a copy of the compositor for offline analysis (goes to the PC log drive once; ~6 MB)
 L "speed level $LVL (0 = all speed-ups; $(cat /var/lib/q2/vrlevel2 2>/dev/null | head -c 3 | sed 's/^/remembered /')): achromatic lens correction $ACHRO, simplified shaders $SIMPL"
-chown -R $U "$HOMED/.config/openvr" "$CFG"
+chown -h $U "$HOMED/.config"; chown -R $U "$HOMED/.config/openvr" "$CFG"
 # vrserver talks to the Steam client through steamclient.so in ~/.steam/sdkarm64 (missing -> "SteamAPI_Init() failed")
 SC=$(ls "$SD"/linuxarm64/steamclient.so "$SD"/steamrtarm64/steamclient.so 2>/dev/null | head -n 1)
 [ -n "$SC" ] || SC=$(find "$SD" -maxdepth 3 -name steamclient.so 2>/dev/null | xargs -r file 2>/dev/null | grep -i aarch64 | head -n 1 | cut -d: -f1)
@@ -3372,7 +3378,13 @@ chmod 755 /tmp/q2vr-run.sh
 # mount namespace in which the model reads "SM8250" (nothing else on the system sees the change).
 MODEL=${Q2VR_MODEL:-SM8250}
 printf '%s\0' "$MODEL" > /tmp/q2vr-model
-VRNS="unshare -m --propagation private sh -c 'mount --bind /tmp/q2vr-model /sys/firmware/devicetree/base/model && { [ -n \"\$Q2VR_KEEP_CV\" ] || mount -t tmpfs q2nocv /opt/steamvr/drivers/cv; } && exec prlimit --rtprio=95:95 --nice=40:40 runuser -u $U -- \"\$0\"'"
+# desk-438: the program that draws the SteamVR menu gets an X server with OpenGL (q2vrweb); off: /var/lib/q2/novrweb
+rm -f /tmp/q2vrweb.sh
+if [ -x /usr/bin/q2vrweb ] && [ ! -e /var/lib/q2/novrweb ] && [ -f /opt/q2gpu/share/vulkan/icd.d/freedreno_icd.aarch64.json ] && command -v gamescope >/dev/null 2>&1; then
+  # without file capabilities, as for Steam's gamescope (q2steam); a new file, the old one may still be running
+  rm -f /tmp/q2gamescope-web; cp "$(command -v gamescope)" /tmp/q2gamescope-web && chmod 755 /tmp/q2gamescope-web && cp /usr/bin/q2vrweb /tmp/q2vrweb.sh && chmod 755 /tmp/q2vrweb.sh
+fi
+VRNS="unshare -m --propagation private sh -c '[ ! -x /tmp/q2vrweb.sh ] || mount --bind /tmp/q2vrweb.sh /opt/steamvr/bin/vrwebhelper/linuxarm64/vrwebhelper.sh; mount --bind /tmp/q2vr-model /sys/firmware/devicetree/base/model && { [ -n \"\$Q2VR_KEEP_CV\" ] || mount -t tmpfs q2nocv /opt/steamvr/drivers/cv; } && exec prlimit --rtprio=95:95 --nice=40:40 runuser -u $U -- \"\$0\"'"
 L "device-tree model for SteamVR: $MODEL ; Frame tracking driver (drivers/cv) hidden from SteamVR: its libArcturusPerception uses ARMv8.4 instructions (stlurb) the Quest 2 CPU lacks -> SIGILL in desk-95"
 rm -f /dev/shm/q2ctl-go
 ( eval "$VRNS" /tmp/q2vr-run.sh > $LOGD/vrserver-stdout.txt 2>&1 & )
@@ -3412,8 +3424,8 @@ L "processes: $(pgrep -a -u $U -f '/opt/steamvr|vrserver|vrcompositor|vrmonitor|
 L "gpu busy: $(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>/dev/null)"
 pkill -f "q2vrdas[h]" 2>/dev/null
 tail -n 12 /var/log/q2/vr-headtrack.txt 2>/dev/null | cut -c1-200 | while IFS= read -r l; do L "head: $l"; done
-pkill -u $U -f "$B/vr" 2>/dev/null; pkill -u $U -x vrserver 2>/dev/null; pkill -u $U -x vrcompositor 2>/dev/null
-sleep 3; pkill -9 -u $U -f "$B/vr" 2>/dev/null; pkill -9 -u $U -x vrserver; pkill -9 -u $U -x vrcompositor
+pkill -u $U -f "^/tmp/q2gamescope-web" 2>/dev/null; pkill -u $U -f "$B/vr" 2>/dev/null; pkill -u $U -x vrserver 2>/dev/null; pkill -u $U -x vrcompositor 2>/dev/null
+sleep 3; pkill -9 -u $U -f "^/tmp/q2gamescope-web" 2>/dev/null; pkill -9 -u $U -x vrwebhelper; pkill -9 -u $U -f "$B/vr" 2>/dev/null; pkill -9 -u $U -x vrserver; pkill -9 -u $U -x vrcompositor
 rm -f $LOGD/apidump.txt
 for f in /var/log/q2/vr-*.txt; do [ "$f" = /var/log/q2/vr-headtrack.txt ] || rm -f "$f"; done
 for f in vrserver vrcompositor thermal vrdash; do [ -f $LOGD/$f.txt ] && tail -n 400 $LOGD/$f.txt > /var/log/q2/vr-$f.txt; done
@@ -4199,6 +4211,36 @@ while :; do
 done
 Q2VRD_EOF
   chmod 755 $NR/usr/bin/q2vrd
+  cat > $NR/usr/bin/q2vrweb <<'Q2VRWEB_EOF'
+#!/bin/bash
+# q2vrweb (desk-438) - stands in for SteamVR's vrwebhelper.sh (bind mount in SteamVR's own mount namespace, q2vrtest).
+# vrwebhelper draws the SteamVR menu.  On an X server without OpenGL (Xvfb with only /opt/q2gpu installed) it quits at once
+# ("Couldn't find matching GLX visual") and no menu ever opens.  gamescope's Xwayland has OpenGL on the q2gpu driver, so it
+# runs in a small headless one, with the display layer Steam gets too.  With /opt/q2gl the desktop's X server is tried first.
+W=/opt/steamvr/bin/vrwebhelper/linuxarm64; G=/opt/q2gpu; GS=/tmp/q2gamescope-web; P=""
+cd "$W" || exit 1
+L() { echo "$(date +%T) q2vrweb: $*"; echo "q2-vr: web helper: $*" > /dev/kmsg 2>/dev/null; }
+trap '[ -n "$P" ] && kill $P 2>/dev/null; exit 0' TERM INT HUP
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
+if [ -d /opt/q2gl/lib ] && [ ! -e /tmp/q2vrweb-gs ]; then
+  T=$SECONDS; LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$W" ./vrwebhelper "$@" & P=$!; wait $P; rc=$?
+  [ $((SECONDS - T)) -ge 20 ] && exit $rc
+  touch /tmp/q2vrweb-gs; L "ended with $rc after $((SECONDS - T)) s on the desktop - using gamescope"
+fi
+unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER LIBGL_KOPPER_DISABLE Q2VR_HOSTIMPORT Q2VR_LAYER
+export LD_LIBRARY_PATH=$G/lib LIBGL_DRIVERS_PATH=$G/lib/dri __EGL_VENDOR_LIBRARY_FILENAMES=$G/share/glvnd/egl_vendor.d/50_mesa.json
+export VK_ICD_FILENAMES=$G/share/vulkan/icd.d/freedreno_icd.aarch64.json TU_KGSL_PRIO=${TU_KGSL_PRIO:-1,1,5,9}
+HLO="--backend headless"; $GS --help 2>&1 | grep -q -- '--backend' || HLO=--headless
+n=0
+while [ $n -lt 10 ] && pgrep -x vrserver >/dev/null; do
+  T=$SECONDS; L "starting in gamescope"
+  $GS $HLO -W 640 -H 360 -r 10 -- env LD_LIBRARY_PATH="$G/lib:/opt/steamvr/bin/linuxarm64:$W" \
+    Q2VR_LAYER=1 Q2VR_LOGDIR=1 Q2VR_STATUS=0 Q2VR_EXTTRACE=0 Q2VR_EXTLINEAR=0 Q2VR_BINSEM=1 ./vrwebhelper "$@" & P=$!; wait $P; rc=$?
+  L "ended with $rc after $((SECONDS - T)) s"
+  [ $((SECONDS - T)) -gt 120 ] && n=0 || n=$((n + 1)); sleep 3
+done
+Q2VRWEB_EOF
+  chmod 755 $NR/usr/bin/q2vrweb
   cat > $NR/usr/bin/q2vrdash <<'Q2VRDASH_EOF'
 #!/usr/bin/python3
 # q2vrdash - the Quest 2 Oculus button (right) / Menu button (left) opens and closes the SteamVR dashboard.
@@ -4214,7 +4256,7 @@ Q2VRD_EOF
 # desk-430: also draws the power menu (SteamVR menu / Shut down / Restart / Cancel) that q2buttons asks for when the power button is held,
 # and the centre dot for pointing with the head when no controller is on.  Files in /run/q2req: see q2buttons.
 # Q2VR_DASH_HANDS=none leaves the controllers' dashboard buttons alone.
-import base64, ctypes, mmap, os, struct, sys, time
+import base64, ctypes, mmap, os, socket, struct, sys, time
 
 def log(m):
     sys.stdout.write(time.strftime('%H:%M:%S ') + m + '\n'); sys.stdout.flush()
@@ -4386,7 +4428,8 @@ class Menu:
     def overlay(m, name, png, w, order):
         f = '/tmp/q2powermenu-%s-%d.png' % (name, os.getuid()); h = u64(0)
         with open(f, 'wb') as o: o.write(base64.b64decode(png))
-        m.ok('create ' + name, m.create(b'q2.power.' + name.encode(), b'Quest 2 power menu', ctypes.byref(h)))
+        e = m.create(b'q2.power.' + name.encode(), b'Quest 2 power menu', ctypes.byref(h))
+        if e and find(b'q2.power.' + name.encode(), ctypes.byref(h)): m.ok('create ' + name, e)      # there already = an earlier try
         m.ok('picture ' + name, m.file(h.value, f.encode())); m.width(h.value, w); m.sort(h.value, order); return h.value
     def head(m):
         p = (Pose * 1)(); m.poses(1, 0.0, p, 1); return list(p[0].m) if p[0].valid else None      # 1 = standing
@@ -4444,9 +4487,21 @@ def pointing(now):
     except (OSError, struct.error): pass
     try: return struct.unpack_from('<2d', open('/dev/shm/q2ptr', 'rb').read(24), 8) == (0.0, 0.0)
     except (OSError, struct.error): return False
+def hide():
+    # desk-438: ShowDashboard(NULL) closed the menu in older SteamVR; 2.17 only ever opens with it.  Its own dashboard page
+    # closes on this message, sent the way that page's scripts do: the web socket of vrserver on this machine
+    try:
+        with socket.create_connection(('127.0.0.1', 27062), 1) as c:
+            c.sendall(b'GET / HTTP/1.1\r\nHost: 127.0.0.1:27062\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+                      b'Sec-WebSocket-Key: ' + base64.b64encode(os.urandom(16)) + b'\r\nOrigin: http://127.0.0.1:27062\r\n\r\n')
+            a = c.recv(600)
+            if b' 101 ' not in a: raise OSError('answer %r' % a[:40])
+            m = b'mailbox_send vrwebui_dashboard {"type":"hide_dashboard_requested","reason":"q2vrdash"}'; k = os.urandom(4)
+            c.sendall(bytes([0x81, 0x80 | len(m)]) + k + bytes(x ^ k[i % 4] for i, x in enumerate(m))); time.sleep(0.1)
+    except OSError as e: log('close through SteamVR\'s web socket failed (%s) - the old way' % e); show(None)
 def toggle(who):
     try:
-        on = visible(); show(None if on else b''); log('%s: %s dashboard' % (who, 'close' if on else 'open'))
+        on = visible(); hide() if on else show(b''); log('%s: %s dashboard' % (who, 'close' if on else 'open'))
         if on: opening.due = None
         else: opening.start(time.time(), [k for k in STEAM_KEYS if exists(k)])
     except Exception as e: log('dashboard call failed: %s' % e)
@@ -4479,9 +4534,14 @@ def check_opening(now):
     except OSError: pass
     if mode is None:
         with open(REQ + '/steam', 'w') as f: f.write('start')      # q2buttons: q2steam start
-power_menu = None
-try: power_menu = Menu(); log('power menu ready')
-except Exception as e: log('no power menu: %s' % e)
+power_menu = None; menu_tries = 0; menu_next = 0.0
+def make_menu(now):
+    # desk-438: tried again - SteamVR can refuse the pictures while it is still starting ("overlay error 23")
+    global power_menu, menu_tries, menu_next
+    menu_tries += 1; menu_next = now + 5
+    try: power_menu = Menu(); log('power menu ready')
+    except Exception as e: log('no power menu (try %d): %s' % (menu_tries, e))
+make_menu(time.time())
 timings = None
 for ver in (b'FnTable:IVRCompositor_029', b'FnTable:IVRCompositor_028', b'FnTable:IVRCompositor_027'):
     e3 = ctypes.c_int(0)
@@ -4540,6 +4600,7 @@ while True:
             with open(REQ + '/ui.n', 'w') as f: f.write('')
             os.replace(REQ + '/ui.n', REQ + '/ui')
     except Exception as e: log('dashboard request: %s' % e); time.sleep(0.5)
+    if not power_menu and menu_tries < 12 and time.time() > menu_next: make_menu(time.time())
     if power_menu:
         try: now = time.time(); power_menu.step(now, pointing(now))
         except Exception as e:
@@ -4561,7 +4622,7 @@ while True:
         rq = open('/tmp/q2dashreq').read().split()
         if len(rq) == 2 and rq[0] != globals().get('last_req'):
             globals()['last_req'] = rq[0]
-            show(b'' if rq[1] == 'open' else None); log('bench: %s dashboard -> visible %d' % (rq[1], visible()))
+            show(b'') if rq[1] == 'open' else hide(); log('bench: %s dashboard -> visible %d' % (rq[1], visible()))
         # desk-294: "<seq> set <section> <key> 0|1" - a SteamVR bool setting through IVRSettings (saved by SteamVR)
         if len(rq) == 5 and rq[1] == 'set' and rq[0] != globals().get('last_req'):
             globals()['last_req'] = rq[0]
@@ -6417,6 +6478,9 @@ Q2MESA_EOF
 import glob, os, re, shutil, struct, subprocess, sys
 
 def log(m):
+    # desk-438: Meta's tracking stops for good when one of these words is in the kernel log (q2island-inner's watchdog
+    # against firmware updates) - and file names of the vendor partition have them
+    m = re.sub(r'(?i)(sw)(d)|(je)(di)|(_arch)(ive)|(syncboss)(\.bin)|(update)(_firmware)|(q2fw-)(refused)', lambda k: '~'.join(g for g in k.groups() if g), m)
     try:
         open('/dev/kmsg', 'w').write('q2-fw: ' + m[:380] + '\n')
     except Exception:
@@ -6459,7 +6523,9 @@ def clear_zap():
 def listing():
     return ' '.join('%s(%d)' % (os.path.basename(f), os.path.getsize(f)) for f in sorted(glob.glob(FW + '/a650*')))
 
-# run once per boot: a second run would put the bundled files back over the headset's own
+# run once per boot: a second run would put the bundled files back over the headset's own (desk-438: and it waits for the first)
+import fcntl
+lock = open('/tmp/q2fw.lock', 'w'); fcntl.flock(lock, fcntl.LOCK_EX)
 if os.path.exists('/tmp/q2fw.vendor.done'):
     log('already done this boot: ' + listing())
     sys.exit(0)
@@ -6618,10 +6684,22 @@ def mine():
             want = [p for p in parts if p[0].startswith('vendor') and 'dlkm' not in p[0]]
             want.sort(key=lambda p: (not p[0].endswith('_a'), p[0]))
             for nm, a, c in want[:1]:
-                if c != 1:
-                    log('%s has %d extents; not handled' % (nm, c)); continue
-                ns, tt, td = exts[a]
-                got = mount_scan(sup, nm, td * 512, ns * 512)
+                if c == 1:
+                    ns, tt, td = exts[a]
+                    got = mount_scan(sup, nm, td * 512, ns * 512); continue
+                # desk-438: in several pieces after a Quest OS update - put together by a READ-ONLY device-mapper device
+                # (was skipped: no Wi-Fi settings, no codec firmware)
+                if any(tt for _, tt, _ in exts[a:a + c]):
+                    log('%s: extents of an unknown kind; not handled' % nm); continue
+                at = 0; table = ''
+                for ns, tt, td in exts[a:a + c]: table += '%d %d linear %s %d\n' % (at, ns, sup, td); at += ns
+                with open('/tmp/q2fw-dm', 'w') as t: t.write(table)
+                sh('dmsetup', 'remove', 'q2fw')
+                rc, out = sh('dmsetup', 'create', 'q2fw', '--readonly', '--noudevrules', '--noudevsync', '/tmp/q2fw-dm')
+                if rc: log('%s: %d extents, dmsetup failed: %s' % (nm, c, out)); continue
+                sh('dmsetup', 'mknodes', 'q2fw'); log('%s: %d extents put together' % (nm, c))
+                got = mount_scan('/dev/mapper/q2fw', nm)
+                sh('dmsetup', 'remove', 'q2fw')
     # wlan_mac.bin (the headset's real Wi-Fi MAC) lives on the persist partition; read-only
     if 'persist' in names:
         try:
@@ -6658,11 +6736,10 @@ def mine():
     log('final: ' + listing())
 
 try:
-    if not os.path.exists('/tmp/q2fw.vendor.done'):
-        open('/tmp/q2fw.vendor.done', 'w').write('1')
-        mine()
+    mine()
 except Exception:
     log('EXCEPTION ' + traceback.format_exc().replace('\n', ' | ')[-330:])
+open('/tmp/q2fw.vendor.done', 'w').write('1')      # desk-438: after the scan - Wi-Fi, sound and Bluetooth wait for this file
 Q2FW_EOF
   chmod 755 $NR/usr/bin/q2fw
   # kernel modules built with this kernel (Wi-Fi wlan.ko, USB ethernet, ...)
@@ -7103,10 +7180,12 @@ AP=""
 # byte while the chip held flow control shut), so this Wi-Fi pause stays until that is done safely.
 WIFI_WAS=""
 wifi_pause() { [ -n "$WIFI_WAS" ] && return; WIFI_WAS=$(nmcli -t radio wifi 2>/dev/null || echo enabled)
+  # desk-438: NetworkManager remembers "off"; switched off in the middle of a setup, Wi-Fi stayed off for good
+  [ -e /var/lib/q2/wifi-paused ] && WIFI_WAS=enabled; [ "$WIFI_WAS" = enabled ] && touch /var/lib/q2/wifi-paused
   ip -br link show wlan0 2>/dev/null | grep -q ' UP ' && WIFI_LINK=up || WIFI_LINK=down
   nmcli radio wifi off 2>/dev/null; ip link set wlan0 down 2>/dev/null; sleep 2; L "wifi paused for bluetooth setup (radio was $WIFI_WAS, link $WIFI_LINK)"; }
 wifi_resume() { [ -n "$WIFI_WAS" ] || return
-  [ "$WIFI_LINK" = up ] && ip link set wlan0 up 2>/dev/null; [ "$WIFI_WAS" = enabled ] && nmcli radio wifi on 2>/dev/null
+  [ "$WIFI_LINK" = up ] && ip link set wlan0 up 2>/dev/null; [ "$WIFI_WAS" = enabled ] && nmcli radio wifi on 2>/dev/null && rm -f /var/lib/q2/wifi-paused
   L "wifi back on"; WIFI_WAS=""; }
 attach() { wifi_pause; M0=$(dmesg | wc -l); /usr/bin/q2btattach /dev/ttyHS0 8 2>&1 | while read -r l; do L "attach: $l"; done & AP=$!; sleep 20; }
 setup_ok() { dmesg | tail -n +$((M0 + 1)) | grep -q "QCA setup on UART is completed"; }
@@ -7994,7 +8073,7 @@ Q2SOMDEV
   if [ -d "$NR/home/steamos" ] && [ -f "$NR/usr/lib/systemd/user/steamos-manager.service" ]; then
     mkdir -p "$NR/home/steamos/.config/systemd/user/default.target.wants"
     ln -sf /usr/lib/systemd/user/steamos-manager.service "$NR/home/steamos/.config/systemd/user/default.target.wants/steamos-manager.service"
-    chown -h 1000:1000 "$NR/home/steamos/.config/systemd" "$NR/home/steamos/.config/systemd/user" "$NR/home/steamos/.config/systemd/user/default.target.wants" "$NR/home/steamos/.config/systemd/user/default.target.wants/steamos-manager.service" 2>/dev/null
+    chown -h 1000:1000 "$NR/home/steamos/.config" "$NR/home/steamos/.config/systemd" "$NR/home/steamos/.config/systemd/user" "$NR/home/steamos/.config/systemd/user/default.target.wants" "$NR/home/steamos/.config/systemd/user/default.target.wants/steamos-manager.service" 2>/dev/null
   fi
   log "desk-414: steamos-manager device file for the Quest 2 (performance profiles)"
 fi
@@ -8005,6 +8084,7 @@ fi
 PH="$NR/home/steamos"
 if [ -d "$PH" ]; then
   mkdir -p "$PH/.config/containers"
+  chown -h 1000:1000 "$PH/.config"   # desk-438: made by root on a fresh system, KDE could not save anything ("startplasma-waylandrc not writable")
   # desk-257: our own fuse-overlayfs (CI build-fuse-overlayfs) - with vfs alone, Lepton's rootfs overlay ("--rootfs ...:O")
   # still needed a kernel overlay mount and failed ("rootfs-overlay: creating overlay failed ... operation not permitted")
   if [ -f /usr/share/q2fuse/fuse-overlayfs ]; then mkdir -p "$NR/usr/local/bin"; cp /usr/share/q2fuse/fuse-overlayfs "$NR/usr/local/bin/fuse-overlayfs"; chmod 755 "$NR/usr/local/bin/fuse-overlayfs"; fi

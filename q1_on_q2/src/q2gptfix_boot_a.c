@@ -38,7 +38,7 @@
 #define AT_FDCWD (-100)
 #define O_RDONLY 0
 #define O_RDWR 2
-#define O_DIRECTORY 00200000
+#define O_DIRECTORY 040000       /* arm64: 0x4000 (00200000 is O_DIRECT there, which /sys refuses with EINVAL) */
 #define O_CLOEXEC 02000000
 #define SYS_openat 56
 #define SYS_close 57

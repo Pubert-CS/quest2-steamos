@@ -595,7 +595,7 @@ static void setup_scenario(void) {
 /* ---------------- mock syscall implementation ---------------- */
 #define AT_FDCWD_H (-100)
 #define O_RDWR_H 2
-#define O_DIRECTORY_H 00200000
+#define O_DIRECTORY_H 040000   /* arm64 */
 #define BLKSSZGET_H 0x1268UL
 #define BLKGETSIZE64_H 0x80081272UL
 #define S_IFMT_H 0170000u

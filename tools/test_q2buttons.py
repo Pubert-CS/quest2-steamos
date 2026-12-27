@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks q2buttons' button timing and LED colours, q2vrdash's power menu geometry and menu button and q2usbpc's log zip on a PC,
 and that src/init/init carries the same q2buttons text."""
-import math, os, struct, subprocess, sys, tempfile, types, zipfile
+import json, math, os, re, struct, subprocess, sys, tempfile, types, zipfile
 from pathlib import Path
 R = Path(__file__).resolve().parent.parent / 'image/src'
 sys.modules.setdefault('pwd', types.ModuleType('pwd'))   # Windows has none; only main() uses it
@@ -116,18 +116,18 @@ oss[8] = 5; assert d['read_buttons'](oss, True) is None, 'being written'
 # the whole of q2vrdash against a make-believe SteamVR: requests are answered with and without a power menu
 import ctypes as C, time as T
 class Done(BaseException): pass
-def vrdash(ver, menu_ok, opens_on, end=9.0):
+def vrdash(ver, menu_ok, opens_on, end=9.0, shows=False, refuse=0):
     """opens_on: the overlay key SteamVR reacts to (None = never).  -> (ShowDashboard calls, log, files left in /run/q2req)"""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = tmp.replace(os.sep, '/'); os.makedirs(tmp + '/tmp/q2vr'); os.makedirs(tmp + '/req'); os.makedirs(tmp + '/proc')
         open(tmp + '/tmp/q2vr/pid', 'w').close(); open(tmp + '/lib.so', 'w').close()
         Path(tmp + '/req/menu').write_text('1 dash\n')                   # an old request
-        clock = [1000.0]; calls = []; shown = [False]; keep = []; said = []
+        clock = [1000.0]; calls = []; shown = [shows]; tries = [0]; sent = []; keep = []; said = []
         def f(res, args, fn): c = C.CFUNCTYPE(res, *args)(fn); keep.append(c); return C.cast(c, C.c_void_p).value
         def show(k):
             calls.append(k); shown[0] = shown[0] if k is not None and k != opens_on else k is not None
         def find(k, h): h[0] = 7 if k in (b'valve.steam.gamepadui.main', b'valve.steam.desktop') else 0; return 0 if h[0] else 12
-        def create(k, n, h): h[0] = 5; return 0 if menu_ok else 17
+        def create(k, n, h): h[0] = 5; tries[0] += 1; return 0 if menu_ok and tries[0] > refuse else 17
         table = (C.c_void_p * 90)(*[f(C.c_int, (), lambda: 0)] * 90); at = API[ver]
         for i, v in ((0, f(C.c_int, (C.c_char_p, C.POINTER(C.c_uint64)), find)), (1, f(C.c_int, (C.c_char_p, C.c_char_p, C.POINTER(C.c_uint64)), create)),
                      (9, f(C.c_bool, (C.c_uint64, C.c_void_p, C.c_uint32), lambda *a: False)), (13, f(C.c_bool, (), lambda: shown[0])), (14, f(None, (C.c_char_p,), show))): table[at[i]] = v
@@ -137,6 +137,17 @@ def vrdash(ver, menu_ok, opens_on, end=9.0):
             def __call__(s, *a): return s.fn(*a)
         def iface(name, err):
             return C.addressof(table) if name == b'FnTable:IVROverlay' + ver.encode() else C.addressof(system) if name == b'FnTable:IVRSystem_026' else (setattr(err._obj, 'value', 105), None)[1]
+        class Conn:                                                      # SteamVR's web socket: only the page's own message closes the menu
+            def __enter__(s): return s
+            def __exit__(s, *a): pass
+            def recv(s, n): return b'HTTP/1.1 101 Switching Protocols\r\n\r\n'
+            def sendall(s, b):
+                if b[:1] == b'\x81':
+                    n = b[1] & 127; assert b[1] & 128 and n < 126 and len(b) == 6 + n; m = bytes(x ^ b[2 + i % 4] for i, x in enumerate(b[6:]))
+                    head, box, body = m.split(b' ', 2); assert (head, box) == (b'mailbox_send', b'vrwebui_dashboard')
+                    sent.append(json.loads(body)['type']); shown[0] = False
+                else: assert b'Origin: http://127.0.0.1:27062\r\n' in b and b.endswith(b'\r\n\r\n')
+        sk = types.SimpleNamespace(create_connection=lambda *a: Conn())
         lib = types.SimpleNamespace(VR_InitInternal2=Fn(lambda *a: 1), VR_GetGenericInterface=Fn(iface), VR_ShutdownInternal=Fn(lambda: None))
         def sleep(n):
             clock[0] += n
@@ -145,16 +156,18 @@ def vrdash(ver, menu_ok, opens_on, end=9.0):
         code = dash.replace("'/run/q2req'", repr(tmp + '/req')).replace("'/tmp/", "'%s/tmp/" % tmp).replace("'/dev/", "'%s/dev/" % tmp).replace("'/proc", "'%s/proc" % tmp)
         ct = types.ModuleType('ctypes'); ct.__dict__.update(C.__dict__); ct.CDLL = lambda n: lib
         tm = types.SimpleNamespace(time=lambda: clock[0], sleep=sleep, strftime=T.strftime)
-        real = sys.modules['ctypes'], sys.modules['time'], sys.stdout; uid = getattr(os, 'getuid', None); os.environ['Q2VR_OPENVR_LIB'] = tmp + '/lib.so'
+        real = sys.modules['ctypes'], sys.modules['time'], sys.stdout; rsock = sys.modules.get('socket'); sys.modules['socket'] = sk; uid = getattr(os, 'getuid', None); os.environ['Q2VR_OPENVR_LIB'] = tmp + '/lib.so'
         os.getuid = lambda: 1000
         sys.modules['ctypes'], sys.modules['time'] = ct, tm; sys.stdout = types.SimpleNamespace(write=said.append, flush=lambda: None)
         try: exec(compile(code, 'q2vrdash', 'exec'), {'__name__': '__main__'})
         except Done: pass
         finally:
             sys.modules['ctypes'], sys.modules['time'], sys.stdout = real; del os.environ['Q2VR_OPENVR_LIB']
+            if rsock: sys.modules['socket'] = rsock
+            else: del sys.modules['socket']
             if uid: os.getuid = uid
             else: del os.getuid
-        return calls, ''.join(said), sorted(os.listdir(tmp + '/req'))
+        vrdash.sent = sent; return calls, ''.join(said), sorted(os.listdir(tmp + '/req'))
 for ver in API:
     for menu_ok in (True, False):
         calls, said, left = vrdash(ver, menu_ok, b'')
@@ -162,6 +175,18 @@ for ver in API:
         assert 'request:' not in said and 'power menu failed' not in said, said
 calls, said, left = vrdash('_028', True, b'valve.steam.gamepadui.main'); assert calls == [b'', b'valve.steam.gamepadui.main'] and 'open after' in said, said
 calls, said, left = vrdash('_028', False, None); assert len(calls) == 3 and 'does NOT open: Steam is not running' in said and 'steam' in left, (calls, said, left)
+
+# desk-438: closing = SteamVR's own message, never ShowDashboard; a refused power menu is tried again
+calls, said, left = vrdash('_028', True, b'', shows=True); assert calls == [] and vrdash.sent == ['hide_dashboard_requested'] and 'close dashboard' in said, (calls, vrdash.sent, said)
+calls, said, left = vrdash('_028', True, b'', refuse=1); assert 'no power menu (try 1)' in said and 'power menu ready' in said, said
+# Meta's tracking stops when its watchdog finds one of these words in the kernel log: q2fw must not print them
+fw = init.split("<<'Q2FW_EOF'", 1)[1].split('\nQ2FW_EOF\n', 1)[0]; got = []
+class Kmsg:
+    def write(s, x): got.append(x)
+ns = {'re': re, 'open': lambda *a: Kmsg()}; exec('def log(m):' + fw.split('def log(m):', 1)[1].split('\ndef ', 1)[0], ns)
+ns['log']('a.swd jedi_archive.bin syncboss.bin update_firmware q2fw-refused SWDx msm_irqbalance.conf')
+assert not re.search(r'(?i)swd|update_firmware|syncboss\.bin|jedi|_archive|q2fw-refused', got[0]) and 'msm_irqbalance.conf' in got[0], got
+assert fw.rstrip().splitlines()[-1].startswith("open('/tmp/q2fw.vendor.done', 'w')"), 'the marker comes after the scan'
 
 # logs: one zip that fits in a chat message, without crash dumps
 prog = init.split("<<'Q2ZIP_EOF'", 1)[1].split('\n', 1)[1].split('\nQ2ZIP_EOF\n', 1)[0]
