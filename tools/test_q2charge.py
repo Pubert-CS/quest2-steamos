@@ -16,7 +16,7 @@ os.makedirs(tmp / 'dev/input'); os.mkfifo(tmp / 'dev/input/event7')
 with open(tmp / 'dev/mem', 'wb') as f: f.truncate(W * H * 4)
 key = os.open(tmp / 'dev/input/event7', os.O_RDWR)
 press = lambda v: os.write(key, struct.pack('=qqHHi', 0, 0, 1, 116, v) + struct.pack('=qqHHi', 0, 0, 0, 0, 0))
-lit = lambda: int(bl.read_text() or 0)
+lit = lambda: int((bl.read_text().split() or [0])[0])   # a plain file keeps the rest of a longer old value
 def picture():
     with open(tmp / 'dev/mem', 'rb') as f: d = memoryview(f.read()).cast('I')
     eye = lambda e: [[d[(e * EH + EH - 1 - x) * W + y] & 0xffffff for x in range(EH)] for y in range(W)]     # -r 270, as the panels sit
