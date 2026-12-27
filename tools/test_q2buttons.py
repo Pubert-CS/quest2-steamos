@@ -33,6 +33,15 @@ r = names(run([(0, D, 1), (1.02, D, 0)], 3, True)); assert r and set(r) == {'vol
 for pt in (False, True):
     r = names(run([(0, U, 1), (.1, D, 1), (3, U, 0), (3.1, D, 0)], 5, pt)); assert r.count('pc') == 1 and 'click' not in r and len(r) <= 2, r
 assert 'pc' not in names(run([(0, U, 1), (.1, D, 1), (1, U, 0), (1.1, D, 0)], 5))
+# both volume buttons together, briefly = SteamVR menu, volume as it was
+for a, b, back in ((U, D, 'vol-'), (D, U, 'vol+')):
+    up = {U: 'vol+', D: 'vol-'}[a]
+    assert names(run([(0, a, 1), (.1, b, 1), (.3, a, 0), (.4, b, 0)], 3)) == [up, back, 'dash'], 'the step taken back'
+    assert names(run([(0, a, 1), (.1, b, 1), (.3, b, 0), (.4, a, 0)], 3)) == [up, back, 'dash'], 'either released first'
+    assert names(run([(0, a, 1), (.1, b, 1), (.3, a, 0), (.4, b, 0)], 3, True)) == ['dash'], 'menu open: no click, no volume'
+    assert 'dash' not in names(run([(0, a, 1), (1, b, 1), (1.2, a, 0), (1.3, b, 0)], 3)), 'second key late'
+    assert 'dash' not in names(run([(0, a, 1), (.1, b, 1), (1.5, a, 0), (1.6, b, 0)], 3)), 'held'
+    assert names(run([(0, a, 1), (.1, b, 1), (.2, a, 0), (.3, a, 1), (.4, a, 0), (.5, b, 0)], 3)).count('dash') == 1, 'one per gesture'
 c = q['led_color']
 assert c(50, 'Charging') == (255, 70, 0) and c(95, 'Charging') == c(100, 'Full') == (0, 255, 0)
 assert c(10, 'Discharging') == c(5, 'Charging') == (255, 0, 0) and c(50, 'Discharging') == c(95, 'Discharging') == (0, 0, 0)
@@ -57,9 +66,9 @@ for yaw in (0, 1, 2.5, -3):
             for i in range(3):
                 for j in range(3): assert abs(m['dot'](c[i], c[j]) - (i == j)) < 1e-9, 'not a rotation'
             assert m['dot'](m['cross'](c[0], c[1]), c[2]) > .99
-            px = m['gaze_px'](h, pose); assert abs(px[0] - 600) < 1e-6 and abs(px[1] - 240) < 1e-6, px
-            assert m['tile_at'](px) == 1
-            for i in range(3):                       # turn the head to each tile, from a little further left
+            px = m['gaze_px'](h, pose); assert abs(px[0] - 790) < 1e-6 and abs(px[1] - 240) < 1e-6, px
+            assert m['tile_at'](px) == -1, 'nothing chosen until the head moves'
+            for i in range(4):                       # turn the head to each tile, from a little further left
                 at = m['column'](m['tile_pose'](pose, i), 3); eye = [a - .1 * b for a, b in zip(m['column'](h, 3), c[0])]
                 z = m['norm']([e - a for e, a in zip(eye, at)]); x = m['norm'](m['cross'](c[1], z))
                 assert m['tile_at'](m['gaze_px'](m['matrix'](x, m['cross'](z, x), z, eye), pose)) == i
@@ -83,6 +92,19 @@ for start in (False, True):
     assert menu([(1, 1.2), (3, 3.2)], None, start) == (start, 2) and menu([(1, 1.2), (3, 3.2)], .1, start) == (start, 0)
     assert menu([(1, 1.2), (1.5, 1.7)], .1, start) == (start, 0), 'two quick presses'
     assert menu([(1, 2.5)], None, start) == (start, 0), 'held = recenter'
+# our own open is checked, then asked for by name, then given up with a reason
+def opening(shown_at, keys):
+    o = d['Opening'](); o.start(0.0, keys); out = []; t = 0.0
+    while t < 20: r = o.step(t, t >= shown_at); out += [r] if r else []; t += .02
+    return out
+assert opening(.3, [b'a']) == ['open'] and opening(2, [b'a', b'b']) == [b'a', 'open'] and opening(99, [b'a', b'b']) == [b'a', b'b', 'fail'] and opening(99, []) == ['fail']
+# function table positions, from Valve's openvr_capi.h v2.2.3 (027), v2.12.14 (028) and v2.18.4 (029)
+API = {'_028': (0, 1, 11, 20, 22, 33, 35, 43, 44, 48, 50, 52, 63, 68, 72), '_027': (0, 1, 10, 19, 21, 32, 34, 41, 42, 46, 48, 50, 61, 66, 70),
+       '_029': (0, 1, 11, 20, 22, 33, 35, 43, 44, 49, 51, 53, 64, 70, 74)}
+s = {}; exec('def slot' + dash.split('def slot', 1)[1].split('\ntry:', 1)[0], s)
+for ver, want in API.items(): assert tuple(s['slot']('FnTable:IVROverlay' + ver, i) for i in API['_028']) == want, ver
+used = {int(x.split(',')[0]) for x in dash.split('ovl(')[1:] if x[0].isdigit()}
+assert used | {68, 72} == set(API['_028']), used
 ctl = bytearray(4096); struct.pack_into('<d', ctl, 136 + 96, 8.0)
 assert d['read_buttons'](ctl, False) == (0, {'right': True, 'left': False})
 oss = bytearray(544); struct.pack_into('<I', oss, 8, 4); struct.pack_into('<2I', oss, 0xa8, 1, 1 << 2)      # left: connected, buttons
@@ -90,6 +112,56 @@ assert d['read_buttons'](oss, True) == (4, {'right': False, 'left': True})
 struct.pack_into('<2I', oss, 0x148, 1, 1 << 1); struct.pack_into('<I', oss, 0xac, 1 << 1)
 assert d['read_buttons'](oss, True) == (4, {'right': True, 'left': False})
 oss[8] = 5; assert d['read_buttons'](oss, True) is None, 'being written'
+
+# the whole of q2vrdash against a make-believe SteamVR: requests are answered with and without a power menu
+import ctypes as C, time as T
+class Done(BaseException): pass
+def vrdash(ver, menu_ok, opens_on, end=9.0):
+    """opens_on: the overlay key SteamVR reacts to (None = never).  -> (ShowDashboard calls, log, files left in /run/q2req)"""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = tmp.replace(os.sep, '/'); os.makedirs(tmp + '/tmp/q2vr'); os.makedirs(tmp + '/req'); os.makedirs(tmp + '/proc')
+        open(tmp + '/tmp/q2vr/pid', 'w').close(); open(tmp + '/lib.so', 'w').close()
+        Path(tmp + '/req/menu').write_text('1 dash\n')                   # an old request
+        clock = [1000.0]; calls = []; shown = [False]; keep = []; said = []
+        def f(res, args, fn): c = C.CFUNCTYPE(res, *args)(fn); keep.append(c); return C.cast(c, C.c_void_p).value
+        def show(k):
+            calls.append(k); shown[0] = shown[0] if k is not None and k != opens_on else k is not None
+        def find(k, h): h[0] = 7 if k in (b'valve.steam.gamepadui.main', b'valve.steam.desktop') else 0; return 0 if h[0] else 12
+        def create(k, n, h): h[0] = 5; return 0 if menu_ok else 17
+        table = (C.c_void_p * 90)(*[f(C.c_int, (), lambda: 0)] * 90); at = API[ver]
+        for i, v in ((0, f(C.c_int, (C.c_char_p, C.POINTER(C.c_uint64)), find)), (1, f(C.c_int, (C.c_char_p, C.c_char_p, C.POINTER(C.c_uint64)), create)),
+                     (9, f(C.c_bool, (C.c_uint64, C.c_void_p, C.c_uint32), lambda *a: False)), (13, f(C.c_bool, (), lambda: shown[0])), (14, f(None, (C.c_char_p,), show))): table[at[i]] = v
+        system = (C.c_void_p * 60)(*[f(None, (C.c_int, C.c_float, C.c_void_p, C.c_uint32), lambda *a: None)] * 60)
+        class Fn:
+            def __init__(s, fn): s.fn = fn
+            def __call__(s, *a): return s.fn(*a)
+        def iface(name, err):
+            return C.addressof(table) if name == b'FnTable:IVROverlay' + ver.encode() else C.addressof(system) if name == b'FnTable:IVRSystem_026' else (setattr(err._obj, 'value', 105), None)[1]
+        lib = types.SimpleNamespace(VR_InitInternal2=Fn(lambda *a: 1), VR_GetGenericInterface=Fn(iface), VR_ShutdownInternal=Fn(lambda: None))
+        def sleep(n):
+            clock[0] += n
+            if 1002 <= clock[0] < 1002 + n: Path(tmp + '/req/menu').write_text('2 dash\n')
+            if clock[0] > 1000 + end: raise Done
+        code = dash.replace("'/run/q2req'", repr(tmp + '/req')).replace("'/tmp/", "'%s/tmp/" % tmp).replace("'/dev/", "'%s/dev/" % tmp).replace("'/proc", "'%s/proc" % tmp)
+        ct = types.ModuleType('ctypes'); ct.__dict__.update(C.__dict__); ct.CDLL = lambda n: lib
+        tm = types.SimpleNamespace(time=lambda: clock[0], sleep=sleep, strftime=T.strftime)
+        real = sys.modules['ctypes'], sys.modules['time'], sys.stdout; uid = getattr(os, 'getuid', None); os.environ['Q2VR_OPENVR_LIB'] = tmp + '/lib.so'
+        os.getuid = lambda: 1000
+        sys.modules['ctypes'], sys.modules['time'] = ct, tm; sys.stdout = types.SimpleNamespace(write=said.append, flush=lambda: None)
+        try: exec(compile(code, 'q2vrdash', 'exec'), {'__name__': '__main__'})
+        except Done: pass
+        finally:
+            sys.modules['ctypes'], sys.modules['time'], sys.stdout = real; del os.environ['Q2VR_OPENVR_LIB']
+            if uid: os.getuid = uid
+            else: del os.getuid
+        return calls, ''.join(said), sorted(os.listdir(tmp + '/req'))
+for ver in API:
+    for menu_ok in (True, False):
+        calls, said, left = vrdash(ver, menu_ok, b'')
+        assert calls == [b''] and 'dashboard open after' in said and 'ui' in left and ('power menu ready' in said) == menu_ok, (ver, menu_ok, calls, said, left)
+        assert 'request:' not in said and 'power menu failed' not in said, said
+calls, said, left = vrdash('_028', True, b'valve.steam.gamepadui.main'); assert calls == [b'', b'valve.steam.gamepadui.main'] and 'open after' in said, said
+calls, said, left = vrdash('_028', False, None); assert len(calls) == 3 and 'does NOT open: Steam is not running' in said and 'steam' in left, (calls, said, left)
 
 # logs: one zip that fits in a chat message, without crash dumps
 prog = init.split("<<'Q2ZIP_EOF'", 1)[1].split('\n', 1)[1].split('\nQ2ZIP_EOF\n', 1)[0]
@@ -99,5 +171,5 @@ with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(logs, name), 'wb') as f: f.write(data)
     subprocess.run([sys.executable, '-c', prog, logs, os.path.join(tmp, 'o.zip')], check=True)
     assert sorted(zipfile.ZipFile(os.path.join(tmp, 'o.zip')).namelist()) == ['a.bin', 'small.txt'] and os.path.getsize(os.path.join(tmp, 'o.zip')) < 10000000
-assert m['tile_at']((600, 60)) == -1 and m['tile_at']((410, 200)) == -1 and m['tile_at']((900, 400)) == 2
+assert m['tile_at']((1300, 200)) == 3 and m['tile_at']((600, 60)) == -1 and m['tile_at']((410, 200)) == -1 and m['tile_at']((900, 400)) == 2
 print('ok')

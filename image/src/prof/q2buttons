@@ -3,7 +3,8 @@
 #   power button (qpnp_pon, KEY_POWER):
 #     tap            sleep (desk-435: q2sleep).  Where sleep is refused (q2-nosuspend.conf) or /var/lib/q2/tapmenu exists:
 #                    opens / closes the SteamVR menu (desk-433: works without controllers); without VR, Steam's power menu
-#     held 2 s       power menu in the headset: Shut down / Restart / Cancel (drawn by q2vrdash); without VR, Steam's own
+#     held 2 s       power menu in the headset: SteamVR menu / Shut down / Restart / Cancel (drawn by q2vrdash); without VR,
+#                    Steam's own
 #     held 8 s       forced power-off straight from the kernel: the LED turns red, and it is off once the button is let
 #                    go, or 0.7 s later.  It has to come before the PMIC's own hard reset (~10 s), which restarts the
 #                    headset instead.  /var/lib/q2/forceoff_s = other time in seconds (3 to 8.5).
@@ -11,20 +12,22 @@
 #   volume buttons (KEY_VOLUMEUP: gpio-keys, KEY_VOLUMEDOWN: qpnp_pon): system volume +-5 %, repeats while held.
 #     No controller on and the dashboard (or the power menu) open: a tap is a click on what the centre dot points at,
 #     holding still changes the volume.  BOTH held 2 s -> PC mode with the logs (desk-309).
+#     BOTH pressed together briefly: opens / closes the SteamVR menu, with or without controllers; starts SteamVR when it is
+#     not running (desk-437).
 #   While q2sleep has the headset asleep (desk-432, docs/SLEEP.md) a press only wakes it; the 8 s forced power-off stays.
 #   LED (desk-430): Meta's own colours and levels (config_notificationsBattery*ARGB in Quest OS 2.10's framework-res):
 #     charging FF4600, 90 % and up while charging 00FF00, 10 % and below FF0000, otherwise off.  /var/lib/q2/noled = hands off.
 # Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close|dash", from here), ui (words "menu" "gaze", fresh within
-# 3 s, from q2vrdash), power ("poweroff" | "reboot", the choice made in the menu).
+# 3 s, from q2vrdash), power ("poweroff" | "reboot", the choice made in the menu), steam (q2vrdash found no Steam: start it).
 # Log: /var/log/q2/buttons.txt.  Off: /var/lib/q2/nobuttons
 import ctypes, mmap, os, queue, struct, select, subprocess, threading, time, pwd
 
 KEY_POWER, KEY_VOLUP, KEY_VOLDOWN = 116, 115, 114
-MENU_S, FORCE_S, OFF_S, HOLD_S, REPEAT_S, PC_S = 2.0, 8.0, 0.7, 0.5, 0.15, 2.0
+MENU_S, FORCE_S, OFF_S, HOLD_S, REPEAT_S, PC_S, CHORD_S = 2.0, 8.0, 0.7, 0.5, 0.15, 2.0, 0.8
 
 class Keys:
     """Button timing only, no I/O (tools/test_q2buttons.py runs it on a PC).  Both calls return a list of actions."""
-    def __init__(s, force_s=FORCE_S): s.force_s = force_s; s.power = None; s.done = set(); s.vol = {}; s.both = None; s.combo = False
+    def __init__(s, force_s=FORCE_S): s.force_s = force_s; s.power = None; s.done = set(); s.vol = {}; s.both = None; s.combo = False; s.undo = None
     def feed(s, code, val, t, pointing):
         if val not in (0, 1): return []
         if code == KEY_POWER:
@@ -34,11 +37,17 @@ class Keys:
         if code not in (KEY_VOLUP, KEY_VOLDOWN): return []
         step = 'vol+' if code == KEY_VOLUP else 'vol-'
         if val:
-            s.vol[code] = [t + HOLD_S, pointing]          # next volume step, tap = click
-            if len(s.vol) == 2: s.both = t; s.combo = True; return []
+            s.vol[code] = [t + HOLD_S, pointing, s.combo]          # next volume step, tap = click
+            if len(s.vol) == 2:
+                first = next(k for c, k in s.vol.items() if c != code)
+                s.both = t; s.combo = s.vol[code][2] = True
+                # both within HOLD_S = one gesture: the first key's volume step is taken back when it ends
+                s.undo = None if t >= first[0] or first[2] else [] if first[1] else ['vol-' if code == KEY_VOLDOWN else 'vol+']
+                return []
             return [] if pointing else [step]
         k = s.vol.pop(code, None); out = []
         if k and k[1] and not s.combo and t < k[0]: out = ['click']
+        if s.both is not None and s.undo is not None and t - s.both < CHORD_S: out = s.undo + ['dash']
         s.both = None
         if not s.vol: s.combo = False
         return out
@@ -50,7 +59,7 @@ class Keys:
         if s.both is not None and t - s.both >= PC_S: s.both = None; out.append('pc')
         if not s.combo:
             for code, k in s.vol.items():
-                if t >= k[0]: k[:] = t + REPEAT_S, False; out.append('vol+' if code == KEY_VOLUP else 'vol-')
+                if t >= k[0]: k[:2] = t + REPEAT_S, False; out.append('vol+' if code == KEY_VOLUP else 'vol-')
         return out
     def standby(s): s.done.add('menu'); s.vol.clear(); s.both = None; s.combo = False   # q2sleep: a press only wakes
     def busy(s): return s.power is not None or bool(s.vol)
@@ -164,6 +173,13 @@ def ui(): return rd(REQ + '/ui').split() if vr_up() else []
 def power_menu():
     menu('open'); time.sleep(1.0)
     if 'menu' not in ui(): log('no power menu from q2vrdash (VR not running?) - Steam\'s'); steam_url('steam://longpowerpress')
+def steamvr_menu():
+    if vr_up(): menu('dash'); return
+    st = rd('/tmp/q2vr/state', 'stopped')
+    if st in ('running', 'starting'): log('SteamVR menu: SteamVR is %s, but q2vrdash is not ready yet' % st); return
+    log('SteamVR menu: SteamVR is not running - starting it')
+    try: subprocess.run(['/usr/bin/q2vr', 'start'], timeout=10)
+    except Exception as e: log('q2vr start: %s' % e)
 def tap_trigger():
     # the driver's pointer hand (q2ptr: u32 seqlock, f64 yaw, pitch, buttons ...): press and release its trigger
     try:
@@ -214,6 +230,7 @@ def act(a):
         if not (os.path.exists(NOSLEEP) or os.path.exists('/var/lib/q2/tapmenu')): bg(go_to_sleep)
         elif vr_up(): menu('dash')
         else: bg(steam_url, 'steam://longpowerpress')
+    elif a == 'dash': log('both volume buttons: SteamVR menu'); bg(steamvr_menu)
     elif a == 'click':
         if 'menu' in ui(): menu('click')
         else: bg(tap_trigger)
@@ -258,6 +275,11 @@ def main():
                     try: os.unlink(q)
                     except OSError: pass
                     bg(start_pc, 'asked by ' + q)
+            if os.path.exists(REQ + '/steam'):
+                try: os.unlink(REQ + '/steam')
+                except OSError: pass
+                log('q2vrdash: no Steam for the SteamVR menu - starting it')
+                bg(lambda: subprocess.run(['systemd-run', '--no-block', '--collect', '--unit=q2-steam-req', '-p', 'KillMode=process', '/usr/bin/q2steam', 'start']))
             if now >= scan: scan = now + 30; reopen()
         want = rd(REQ + '/power')
         if want:

@@ -4,7 +4,7 @@ Needs Pillow and any sans-serif .ttf:  python tools/make_powermenu.py [font.ttf]
 import base64, io, re, sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-W, H, TW, TH, TX, TY, S = 1200, 480, 340, 300, (50, 430, 810), 130, 4      # must match PANEL/TILES in q2vrdash; S = supersampling
+W, H, TW, TH, TX, TY, S = 1580, 480, 340, 300, (50, 430, 810, 1190), 130, 4      # must match PANEL/TILES in q2vrdash; S = supersampling
 FONT = sys.argv[1] if len(sys.argv) > 1 else 'C:/Windows/Fonts/segoeui.ttf'
 
 def pic(w, h, draw, colors):
@@ -16,10 +16,13 @@ def panel(d):
     f = lambda px: ImageFont.truetype(FONT, px * S); fg = (240, 240, 240, 255); w = 9 * S
     d.rounded_rectangle(sc(0, 0, W - 1, H - 1), 36 * S, fill=(24, 26, 30, 240))
     d.text(sc(W / 2, 66), 'Power', font=f(52), fill=fg, anchor='mm')
-    for x, name in zip(TX, ('Shut down', 'Restart', 'Cancel')):
+    for x, name in zip(TX, ('SteamVR menu', 'Shut down', 'Restart', 'Cancel')):
         d.rounded_rectangle(sc(x, TY, x + TW, TY + TH), 24 * S, fill=(52, 56, 64, 255))
         cx, cy, r = x + TW / 2, TY + 115, 48; box = sc(cx - r, cy - r, cx + r, cy + r)
-        if name == 'Shut down': d.arc(box, -55, 235, fg, w); d.line(sc(cx, cy - r - 10, cx, cy - 4), fg, w)
+        if name == 'SteamVR menu':
+            for dx in (-46, 6):
+                for dy in (-46, 6): d.rounded_rectangle(sc(cx + dx, cy + dy, cx + dx + 40, cy + dy + 40), 8 * S, outline=fg, width=w)
+        elif name == 'Shut down': d.arc(box, -55, 235, fg, w); d.line(sc(cx, cy - r - 10, cx, cy - 4), fg, w)
         elif name == 'Restart':
             d.arc(box, -20, 285, fg, w); ax, ay = cx + 13, cy - r + 6
             d.polygon(sc(ax - 4, ay - 26, ax + 30, ay - 2, ax - 6, ay + 22), fg)

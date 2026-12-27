@@ -9,6 +9,7 @@ It uses less than an idle headset, but more than Quest OS asleep; how much has n
 
 To switch sleep off: `sudo rm /var/lib/q2/sleepstandby` and restart (it stays off). A tap then opens the SteamVR menu, as
 before desk-435. To keep sleep in Steam's menu but have the tap open the SteamVR menu: `sudo touch /var/lib/q2/tapmenu`.
+Both volume buttons pressed together briefly open the menu either way.
 
 ## Modes
 

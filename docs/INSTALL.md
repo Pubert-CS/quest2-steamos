@@ -84,7 +84,8 @@ From now on every restart comes back to SteamOS from internal storage.
 
 - **First start:** SteamVR starts first, then Steam opens straight into its VR interface. This takes a minute or two after boot.
 - **Wi-Fi:** set it up in Steam's settings. Saved networks are kept.
-- **Controllers:** they work like in any SteamVR setup. The menu button opens Steam's dashboard.
+- **Controllers:** they work like in any SteamVR setup. The Oculus button (right) or Menu button (left) opens the SteamVR menu with your library and desktop.
+- **SteamVR menu without controllers:** press both volume buttons together briefly, or hold the power button for 2 seconds and choose **SteamVR menu**.
 - **Volume buttons:** change the volume. **Hold both for 2 seconds** to collect the logs (see below).
 - **Power button:** hold it for 2 seconds for the power menu. Holding it for 8 seconds, until the LED turns red, forces the headset off. A short press puts the headset to sleep, and the next one wakes it ([SLEEP.md](SLEEP.md)).
 - **Charging while off:** plugging in a cable shows the battery level for a few seconds, then the screen goes dark. Tap the power button to see it again; hold it for about 2 seconds to start SteamOS.
