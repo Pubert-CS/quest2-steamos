@@ -86,13 +86,14 @@ From now on every restart comes back to SteamOS from internal storage.
 - **Wi-Fi:** set it up in Steam's settings. Saved networks are kept.
 - **Controllers:** they work like in any SteamVR setup. The menu button opens Steam's dashboard.
 - **Volume buttons:** change the volume. **Hold both for 2 seconds** to collect the logs (see below).
-- **Power button:** a short press dims Steam, because it tries to sleep, which is turned off. Holding it for about 10 seconds forces a restart.
+- **Power button:** hold it for 2 seconds for the power menu. Holding it for 8 seconds, until the LED turns red, forces the headset off. A short press opens Steam's power menu, because sleep is turned off.
+- **Without controllers:** look at what you want in the dashboard and tap a volume button to click it.
 - **Desktop:** the "+" button in Steam's VR interface opens a KDE Plasma desktop inside VR.
 - **Windows games:** install and start them from Steam as usual. See [PROTON.md](PROTON.md).
 
 ## Getting logs
 
-If something goes wrong, **hold both volume buttons for 2 seconds** (or press **Ctrl+Alt+U** on the keyboard). Then connect the headset to your PC with a USB cable. A small USB drive named `Q2LOGS` appears on the PC with all the logs. After a few minutes, or when you unplug the PC cable, the port goes back to normal. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) explains what's in there.
+If something goes wrong, **hold both volume buttons for 2 seconds** (or press **Ctrl+Alt+U** on the keyboard). Then connect the headset to your PC with a USB cable. A small USB drive named `Q2LOGS` appears on the PC with all the logs; `0-SEND-THIS.zip` has them in one file. After a few minutes, or when you unplug the PC cable, the port goes back to normal. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) explains what's in there.
 
 ## Going back to Quest OS
 
@@ -104,3 +105,15 @@ fastboot reboot
 ```
 
 Quest OS needs a factory reset after this (Volume Down + Power, then "Factory reset" in the boot menu), because its storage now holds SteamOS. To come back to SteamOS later, start again from step 3.
+
+## Installing a newer SteamOS (not tested yet)
+
+The port was made on SteamOS 0.5.0. To try a newer one (the current system is kept for going back):
+
+1. Get its index: the `probe-steamos-rootfs` workflow downloads Valve's small bundle and saves `rootfs.img.caibx` and `manifest.raucm` as its `probe` artifact. The manifest has the image's SHA-256 (the one below is for 0.5.12, build 20261217.6101148).
+2. Build the drive's image (about 10 GB of downloads) and write it to a USB drive as in step 2. For 0.5.12:
+   ```
+   python steamos-install/steamos_fetch.py --caibx rootfs.img.caibx --out disk.img --store https://steamdeck-images.steamos.cloud/vr/20261217.6101148/deckard-20261217.6101148-0.5.12.castr --store https://steamdeck-images.steamos.cloud/vr/chunks.castr --sha256 f03ef918f226eb76ad99222542c5321daeceb7dc01e397ed92b0aa97801d3503
+   ```
+3. Plug it into the running headset, run `sudo q2osinstall` and restart. Your home folder starts empty; the port's settings and Wi-Fi are kept.
+4. To go back: `sudo q2osinstall rollback`, then restart.

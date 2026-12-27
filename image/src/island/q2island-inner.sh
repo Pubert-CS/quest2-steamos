@@ -233,16 +233,14 @@ if [ -z "$LS" ] || [ -z "$RS" ]; then
   [ -z "$RS" ] && RS=$(awk '$1=="right"{print $2}' $CTLDB 2>/dev/null | head -1)
   CSRC="$CTLDB"
 fi
-# desk-251d: one retry without controllers when the tracker failed with them listed (see q2island) - head tracking first
-if [ -e /run/q2island-noctl ]; then LS=""; RS=""; CSRC="none: retry without controllers after a failed start (until reboot)"; fi
 # desk-251e: the tracker always starts with an EMPTY controller list (listing them at start stalled it - desk-251d's
-# first try: no head pose in 40 s).  Once both controllers have connected to Meta's sensors service, they are announced
+# first try: no head pose in 40 s).  Once a controller has connected to Meta's sensors service, it is announced
 # to the tracker the normal way (the stand-in's status callback), through /q2/ctl-late (see the loop below).
-rm -f /run/q2island-ctl-listed $R/q2/ctl-late $R/q2/ctl-again /run/q2metactl.state
+rm -f $R/q2/ctl-late $R/q2/ctl-again /run/q2metactl.state
 log "controllers known ($CSRC): left=$LS right=$RS - announced to Meta's tracker once they connect"
 LS=""; RS=""
 [ -z "$LS$RS" ] && log "  WARNING: no controller ids known - Meta will not track the controllers this time (they are saved once they connect)"
-CTLSAVED=""; CTLLOGGED=""; CTLNEXT=0   # desk-251f: set -u - desk-251e stopped the island on the unset CTLLOGGED the moment the controllers connected
+CTLSAVED=""; CTLLOGGED=""; CTLNEXT=0; CTLANN=""; NL=""; NR_=""   # desk-251f: set -u - desk-251e stopped the island on the unset CTLLOGGED the moment the controllers connected
 # desk-245: a HAL this test runs must stay listed in the manifest copy - stop at once (with the name) if one is refused
 v=$(grep -h "must be in VINTF manifest" $O/*.log 2>/dev/null | head -2 | tr '\n' ' ')
 [ -n "$v" ] && abort "a HAL this test runs was hidden from the manifest by mistake: $v"
@@ -314,26 +312,29 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
   if [ -z "$CTLSAVED" ] && [ $(nows) -ge ${CTLNEXT:-0} ]; then
     CTLNEXT=$(( $(nows) + 3 ))
     NC=$(ctl_from_log); NL=$(echo "$NC" | awk '$1=="left"{print $2}' | head -1); NR_=$(echo "$NC" | awk '$1=="right"{print $2}' | head -1)
-    if [ -n "$NL" ] && [ -n "$NR_" ]; then
-      CTLSAVED=1
+    [ -n "$NL" ] && [ -n "$NR_" ] && CTLSAVED=1
+    # desk-430: each controller is announced as soon as it connects (it used to wait for both: one alone was never tracked)
+    if [ -n "$NL$NR_" ] && [ "$NL $NR_" != "$CTLANN" ]; then
+      CTLANN="$NL $NR_"; AGAIN=0
       # desk-251e: hand them to the tracker now (the stand-in picks this file up within ~1 s and calls onStatus)
-      printf '0 %s\n1 %s\n' "$NL" "$NR_" > $R/q2/ctl-late.tmp && mv $R/q2/ctl-late.tmp $R/q2/ctl-late
-      log "controllers connected: left=$NL right=$NR_ - announcing them to Meta's tracker"; CTLT=$(nows)
+      { [ -n "$NL" ] && echo "0 $NL"; [ -n "$NR_" ] && echo "1 $NR_"; } > $R/q2/ctl-late.tmp; mv $R/q2/ctl-late.tmp $R/q2/ctl-late
+      log "controllers connected: left=$NL right=$NR_ - announcing to Meta's tracker"; CTLT=$(nows)
       LS0=$(awk '$1=="left"{print $2}' $CTLDB 2>/dev/null | head -1); RS0=$(awk '$1=="right"{print $2}' $CTLDB 2>/dev/null | head -1)
-      if [ "$NL" != "$LS0" ] || [ "$NR_" != "$RS0" ]; then
-        printf 'left %s\nright %s\n' "$NL" "$NR_" > $CTLDB.tmp && mv $CTLDB.tmp $CTLDB; log "  (saved to $CTLDB)"; fi
+      L1=${NL:-$LS0}; R1=${NR_:-$RS0}
+      if [ "$L1" != "$LS0" ] || [ "$R1" != "$RS0" ]; then
+        { [ -n "$L1" ] && echo "left $L1"; [ -n "$R1" ] && echo "right $R1"; } > $CTLDB.tmp; mv $CTLDB.tmp $CTLDB; log "  (saved to $CTLDB)"; fi
     fi
   fi
   # desk-251h: a hand still missing from Meta's controller memory 8 s after the announcement -> announce it again
   # (desk-251g: only the right controller was taken; the left never appeared).  Up to 4 times, 8 s apart.
   if [ -n "$CTLT" ] && [ $AGAIN -lt 4 ] && [ $(nows) -ge $(( CTLT + 8 + AGAIN * 8 )) ]; then
     ST=$(cat /run/q2metactl.state 2>/dev/null); NEED=""
-    case "$ST" in *left=1*) ;; *) NEED="$NEED 0";; esac; case "$ST" in *right=1*) ;; *) NEED="$NEED 1";; esac
+    [ -n "$NL" ] && case "$ST" in *left=1*) ;; *) NEED="$NEED 0";; esac; [ -n "$NR_" ] && case "$ST" in *right=1*) ;; *) NEED="$NEED 1";; esac
     AGAIN=$((AGAIN+1))
     if [ -n "$NEED" ]; then
       for t in $NEED; do AGAINT=$((AGAINT+1)); echo "$AGAINT $t" >> $R/q2/ctl-again; done
       log "Meta's controller memory: ${ST:-nothing yet} - announcing type(s)$NEED again (try $AGAIN)"
-    else log "Meta's controller memory: both hands present"; AGAIN=9; fi
+    else log "Meta's controller memory: every connected hand present"; AGAIN=9; fi
   fi
   # desk-251k: keep every controller calibration file Meta's sensors service writes (checked every 10 s)
   if [ $(( ($(nows) - T0) % 10 )) = 0 ]; then
@@ -351,9 +352,10 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
   v=$(grep -h "must be in VINTF manifest" $O/*.log 2>/dev/null | head -2 | tr '\n' ' ')
   [ -n "$v" ] && { log "a HAL this test runs was hidden from the manifest by mistake - ending the test: $v"; sleep 2; break; }
   [ -f $RUN/sensors.dead ] && { log "sensors service stopped - ending the test early"; touch $RUN/crashed; sleep 3; break; }
-  # desk-251d: with controllers listed, Meta's head pose must appear within 40 s, else stop (q2island retries without them)
-  if [ -n "$LS$RS" ] && [ $(( $(nows) - T0 )) -ge 40 ] && ! grep -q "newest state at" /var/log/q2/metapose.txt 2>/dev/null; then
-    log "no head pose from Meta's tracker after 40 s with the controllers listed - stopping"; touch $RUN/crashed; sleep 1; break; fi
+  # desk-430: no head pose from Meta's tracker 60 s after its start = no tracking at all (ours is paused): start everything
+  # once more (q2island).  desk-251d had this for a start with the controllers listed, which desk-251e ended.
+  if [ "$MODE" = live ] && [ ! -e /run/q2island-retry ] && [ $(( $(nows) - T0 )) -ge 60 ] && ! grep -q "newest state at" /var/log/q2/metapose.txt 2>/dev/null; then
+    log "no head pose from Meta's tracker after 60 s - starting it once more"; touch /run/q2island-retry $RUN/crashed; sleep 1; break; fi
   # desk-240: no point waiting out the full time once Meta's tracker has stopped - end the test now
   if [ -f $RUN/tracking.dead ]; then log "tracker stopped - ending the test early"; touch $RUN/crashed; sleep 3; break; fi
   el=$(( $(nows) - T0 ))

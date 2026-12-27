@@ -55,8 +55,18 @@ is loaded from the headset's own `/opt/steamvr`.
   72 Hz `q2kms` switch + `q2ctl-go` delayed controller gate, Vulkan layer manifest) and
   `image/src/init/init` (`q2vrtest` base for persistent `boot_a` variant).
 - Also `island_fix_2_10_rev2/v14/` island scripts and prebuilt island helpers (`libq2island.so`,
-  `q2islandhost`, `q2vintf.py`, `q2islandmount.py`, `imu210.py` embedded heredoc) from this
-  workspace's own island-fix work.
+  `q2vintf.py`, `q2islandmount.py`, `imu210.py` embedded heredoc, plus `q2islandhost` as source)
+  from this workspace's own island-fix work.
+  - `src/q2islandhost.c` is a source copy of `island_fix_2_10_rev2/v14/host.c` (v14 left untouched on
+    disk) with one local change: `permTx` code 3 (`getPackagesForUid`) returns 1 package string
+    (`com.oculus.vrshell`) instead of 0 so Meta's `libmemorybroker.so` `getCallingClient` does not hit
+    its fatal `!pkg` assert. `build/q2islandhost` (and `pkg/ram/island/q2islandhost`) is built from this
+    source rather than copied from v14's prebuilt binary.
+  - `src/q2mbbroker.c` (MIT, original code) / `build/q2mbbroker` is an original launcher that `dlopen`s
+    the headset's own read-only `/system_ext/lib64/libmemorybroker.so` and calls its exported
+    `memorybroker::registerService()`, hosting two minimal local NDK binder stand-ins (`vrfocus` and
+    `interoperable_volumetric_window`) in its own process. No Meta `libmemorybroker` or `libossdk`
+    binaries are redistributed.
 - Reused with the author's permission (Q1's `AGENTS.md` notes Q2 code reuse is allowed by its
   author with credit). Nothing in `src_20261225_121144/` or `island_fix_2_10_rev2/v14/` is modified in place.
 

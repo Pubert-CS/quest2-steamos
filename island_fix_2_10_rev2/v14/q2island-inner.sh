@@ -272,7 +272,7 @@ fwloader() {
     for d in /sys/class/firmware/*/; do
       [ -f "$d/loading" ] || continue; n=$(basename "$d" | tr '!' '/'); b=$(basename "$n")
       if echo "$b" | grep -qiE "$BLOCK"; then echo -1 > "$d/loading"; echo "q2fw-refused $n" > /dev/kmsg; log "  FIRMWARE REFUSED: $n"; continue; fi
-      f=""; for c in $R/vendor/firmware_mnt/image/$n $R/vendor/firmware/$n $R/odm/firmware/$n $R/vendor/firmware_mnt/$n; do [ -f "$c" ] && { f=$c; break; }; done
+      f=""; for c in $R/vendor/firmware_mnt/image/$n $R/vendor/firmware/$n $R/odm/firmware/$n $R/vendor/firmware_mnt/$n $R/persist/$n; do [ -f "$c" ] && { f=$c; break; }; done
       if [ -n "$f" ]; then echo 1 > "$d/loading"; cat "$f" > "$d/data"; echo 0 > "$d/loading"; log "  firmware served: $n"
       else echo -1 > "$d/loading"; log "  firmware not found: $n"; fi
     done

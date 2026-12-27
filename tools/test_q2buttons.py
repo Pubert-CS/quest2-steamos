@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Checks q2buttons' button timing and LED colours, q2vrdash's power menu geometry and menu button and q2usbpc's log zip on a PC,
+and that src/init/init carries the same q2buttons text."""
+import math, os, struct, subprocess, sys, tempfile, types, zipfile
+from pathlib import Path
+R = Path(__file__).resolve().parent.parent / 'image/src'
+sys.modules.setdefault('pwd', types.ModuleType('pwd'))   # Windows has none; only main() uses it
+src = (R / 'prof/q2buttons').read_text(encoding='utf-8')
+q = {'__name__': 'q2buttons'}; exec(compile(src, 'q2buttons', 'exec'), q)
+P, U, D = q['KEY_POWER'], q['KEY_VOLUP'], q['KEY_VOLDOWN']
+
+def run(events, end, pointing=False, **kw):
+    """events: (time, key, value); polls every 50 ms like the daemon.  Returns [(time, action)]."""
+    k = q['Keys'](**kw); out = []; ev = sorted(events, key=lambda e: e[0]); t = 0.0
+    while t <= end:
+        while ev and ev[0][0] <= t: e = ev.pop(0); out += [(round(t, 2), a) for a in k.feed(e[1], e[2], t, pointing)]
+        out += [(round(t, 2), a) for a in k.tick(t)]; t += 0.05
+    return out
+names = lambda r: [a for _, a in r]
+
+assert names(run([(0, P, 1), (.3, P, 0)], 12)) == ['tap']
+assert names(run([(0, P, 1), (3, P, 0)], 12)) == ['menu'], 'letting go after the menu opened must not also sleep'
+r = run([(0, P, 1), (15, P, 0)], 16)
+assert names(r) == ['menu', 'force', 'off'] and 2 <= r[0][0] <= 2.1 and 8 <= r[1][0] <= 8.1 and r[2][0] < 9.4, r
+r = run([(0, P, 1), (8.4, P, 0)], 12); assert names(r) == ['menu', 'force', 'off'] and r[2][0] < 8.5, 'off as soon as the button is let go'
+assert names(run([(0, P, 1)], 6.5, force_s=6)) == ['menu', 'force']
+assert names(run([(0, P, 0)], 12)) == [], 'release of the press that switched the headset on'
+assert names(run([(0, P, 1), (.2, P, 2), (.4, P, 0)], 12)) == ['tap'], 'kernel key repeat is ignored'
+assert names(run([(0, U, 1), (.1, U, 0)], 2)) == ['vol+'] and names(run([(0, D, 1), (.1, D, 0)], 2)) == ['vol-']
+r = names(run([(0, U, 1), (1.02, U, 0)], 3)); assert 4 <= len(r) <= 6 and set(r) == {'vol+'}, r
+assert names(run([(0, U, 1), (.1, U, 0), (1, D, 1), (1.1, D, 0)], 3, True)) == ['click', 'click']
+r = names(run([(0, D, 1), (1.02, D, 0)], 3, True)); assert r and set(r) == {'vol-'}, 'holding while pointing = volume, no click'
+for pt in (False, True):
+    r = names(run([(0, U, 1), (.1, D, 1), (3, U, 0), (3.1, D, 0)], 5, pt)); assert r.count('pc') == 1 and 'click' not in r and len(r) <= 2, r
+assert 'pc' not in names(run([(0, U, 1), (.1, D, 1), (1, U, 0), (1.1, D, 0)], 5))
+c = q['led_color']
+assert c(50, 'Charging') == (255, 70, 0) and c(95, 'Charging') == c(100, 'Full') == (0, 255, 0)
+assert c(10, 'Discharging') == c(5, 'Charging') == (255, 0, 0) and c(50, 'Discharging') == c(95, 'Discharging') == (0, 0, 0)
+
+init = (R / 'init/init').read_text(encoding='utf-8')
+body = init.split("<<'Q2BUTTONS'\n", 1)[1].split('\nQ2BUTTONS\n', 1)[0] + '\n'
+assert body == src, 'src/init/init and src/prof/q2buttons differ'
+assert '[ ! -e "$NR/var/lib/q2/nobuttons" ] || rm -f "$NR/etc/systemd/logind.conf.d/q2-buttons.conf"' in init, 'nobuttons must give the power button back to logind'
+
+# power menu: wherever the head looks when it opens, looking at a tile's centre picks that tile
+dash = init.split("<<'Q2VRDASH_EOF'\n", 1)[1].split('\nQ2VRDASH_EOF\n', 1)[0]
+compile(dash, 'q2vrdash', 'exec')
+m = {}; exec(dash.split('# ---- desk-430: power menu and centre dot\n', 1)[1].split('# menu-math end', 1)[0], m)
+def head(yaw, pitch, roll, pos):
+    cy, sy, cp, sp, cr, sr = (f(a) for a in (yaw, pitch, roll) for f in (math.cos, math.sin))
+    x, y, z = (cy, 0, -sy), (sy * sp, cp, cy * sp), (sy * cp, -sp, cy * cp)      # yaw about up, then pitch
+    return m['matrix']([cr * a + sr * b for a, b in zip(x, y)], [cr * b - sr * a for a, b in zip(x, y)], z, pos)
+for yaw in (0, 1, 2.5, -3):
+    for pitch in (0, .6, -.9, 1.55):
+        for roll in (0, .3):
+            h = head(yaw, pitch, roll, (.4, 1.6, -2)); pose = m['menu_pose'](h); c = [m['column'](pose, i) for i in range(4)]
+            for i in range(3):
+                for j in range(3): assert abs(m['dot'](c[i], c[j]) - (i == j)) < 1e-9, 'not a rotation'
+            assert m['dot'](m['cross'](c[0], c[1]), c[2]) > .99
+            px = m['gaze_px'](h, pose); assert abs(px[0] - 600) < 1e-6 and abs(px[1] - 240) < 1e-6, px
+            assert m['tile_at'](px) == 1
+            for i in range(3):                       # turn the head to each tile, from a little further left
+                at = m['column'](m['tile_pose'](pose, i), 3); eye = [a - .1 * b for a, b in zip(m['column'](h, 3), c[0])]
+                z = m['norm']([e - a for e, a in zip(eye, at)]); x = m['norm'](m['cross'](c[1], z))
+                assert m['tile_at'](m['gaze_px'](m['matrix'](x, m['cross'](z, x), z, eye), pose)) == i
+            assert m['gaze_px'](m['matrix']([-a for a in c[0]], c[1], [-a for a in c[2]], m['column'](h, 3)), pose) is None, 'looking away'
+assert abs(m['column'](m['menu_pose'](head(0, 0, .4, (0, 0, 0))), 0)[1]) < 1e-9, 'level although the head is tilted'
+
+# SteamVR menu: our own call only when SteamVR has not answered the button itself
+d = {}; code = dash.split("SHM = ", 1)[1].split("IDX_VISIBLE", 1)[0]
+exec('import os, struct\nSHM = ' + code + dash.split('def read_buttons', 1)[1].join(['def read_buttons', '']).split('\napi = None\n', 1)[0], d)
+def menu(presses, native=None, start=False):
+    """presses: (down, up) times; native: SteamVR toggles this long after a release.  -> (dashboard shown at the end, our calls)"""
+    k = d['Press'](); shown = start; ours = 0; t = 0.0; todo = sorted(u + native for _, u in presses) if native is not None else []
+    while t < 6:
+        while todo and todo[0] <= t: shown = not shown; todo.pop(0)
+        if k.step(t, {'left': False, 'right': any(a <= t < b for a, b in presses)}, shown): shown = not shown; ours += 1
+        t += .02
+    return shown, ours
+for start in (False, True):
+    assert menu([(1, 1.2)], None, start) == (not start, 1), 'SteamVR does nothing: we do'
+    for delay in (0, .05, .5): assert menu([(1, 1.2)], delay, start) == (not start, 0), 'SteamVR did it: hands off'
+    assert menu([(1, 1.2), (3, 3.2)], None, start) == (start, 2) and menu([(1, 1.2), (3, 3.2)], .1, start) == (start, 0)
+    assert menu([(1, 1.2), (1.5, 1.7)], .1, start) == (start, 0), 'two quick presses'
+    assert menu([(1, 2.5)], None, start) == (start, 0), 'held = recenter'
+ctl = bytearray(4096); struct.pack_into('<d', ctl, 136 + 96, 8.0)
+assert d['read_buttons'](ctl, False) == (0, {'right': True, 'left': False})
+oss = bytearray(544); struct.pack_into('<I', oss, 8, 4); struct.pack_into('<2I', oss, 0xa8, 1, 1 << 2)      # left: connected, buttons
+assert d['read_buttons'](oss, True) == (4, {'right': False, 'left': True})
+struct.pack_into('<2I', oss, 0x148, 1, 1 << 1); struct.pack_into('<I', oss, 0xac, 1 << 1)
+assert d['read_buttons'](oss, True) == (4, {'right': True, 'left': False})
+oss[8] = 5; assert d['read_buttons'](oss, True) is None, 'being written'
+
+# logs: one zip that fits in a chat message, without crash dumps
+prog = init.split("<<'Q2ZIP_EOF'", 1)[1].split('\n', 1)[1].split('\nQ2ZIP_EOF\n', 1)[0]
+with tempfile.TemporaryDirectory() as tmp:
+    logs = os.path.join(tmp, 'logs'); os.makedirs(os.path.join(logs, 'dumps'))
+    for name, data in (('small.txt', b'x' * 9), ('a.bin', os.urandom(6000000)), ('b.bin', os.urandom(6000001)), ('dumps/x.dmp', b'secret'), ('0-SEND-THIS.zip', bytes(99))):
+        with open(os.path.join(logs, name), 'wb') as f: f.write(data)
+    subprocess.run([sys.executable, '-c', prog, logs, os.path.join(tmp, 'o.zip')], check=True)
+    assert sorted(zipfile.ZipFile(os.path.join(tmp, 'o.zip')).namelist()) == ['a.bin', 'small.txt'] and os.path.getsize(os.path.join(tmp, 'o.zip')) < 10000000
+assert m['tile_at']((600, 60)) == -1 and m['tile_at']((410, 200)) == -1 and m['tile_at']((900, 400)) == 2
+print('ok')

@@ -4,19 +4,32 @@ name: repack-init
 # repository.  Kernel, device tree, cmdline and the rest of the ramdisk stay byte for byte as released.
 # Use build.sh / the full workflows only when the kernel, GPU drivers or prebuilt tools change.
 #
-# Output: artifact "boot-images" with boot_steamos.img (internal storage) and boot_steamos_usb.img (USB first install),
-# whichever the release has.  Flash to the boot partition only (docs/INSTALL.md).
+# The q1-on-q2 release has the image for firmware 2.10 (main driver): tools/package_main_210.py puts in the init, driver
+# and display layer and adds the boot_a slot repair, keeping the v14 tracker scripts byte for byte (image/src/island/ scripts
+# belong to image/build.sh).
+# The "test" job runs the button, boot, power and sleep tests and builds the Q1-style image with both packers.
+# Main (non-2.10) images from releases that have them also get image/src/island/ scripts paired with q2islandhost.
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
         description: "Release to take the base boot images from"
-        default: "v0.1"
+        default: "q1-on-q2-20261225"
   push:
     paths:
       - image/src/init/init
+      - image/src/prof/q2buttons
+      - image/prebuilt/driver_q2hmd.so
+      - image/prebuilt/libq2vrdisplay.so
+      - image/src/island/q2island.sh
+      - image/src/island/q2island-inner.sh
+      - image/prebuilt/island/q2islandhost
+      - final_prod_210_20261225_152712/**
+      - q1_on_q2/**
+      - island_fix_2_10_rev2/v14/**
       - tools/repack_init.py
+      - tools/package_main_210.py
       - .github/workflows/repack-init.yml
 
 permissions:
@@ -28,23 +41,39 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # package_main_210.py merges init from an older commit
 
-      - name: Check the init script parses
-        run: sh -n image/src/init/init
+      - name: Check the scripts parse
+        run: |
+          sh -n image/src/init/init
+          sh -n image/src/island/q2island.sh
+          bash -n image/src/island/q2island-inner.sh
 
       - name: Download the released boot images
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'v0.1' }}
+          TAG: ${{ inputs.release_tag || 'q1-on-q2-20261225' }}
         run: |
           mkdir -p base out
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'boot_steamos.img' -p 'boot_steamos_usb.img' -D base
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'boot_steamos.img' -p 'boot_steamos_usb.img' -p 'final_prod_210_*_boot_steamos.img' -D base
           ls -l base
 
       - name: Put the repo's init into each image
         run: |
           for f in base/*.img; do
-            python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")"
+            case "$f" in
+              */final_prod_210_*) python3 tools/package_main_210.py "$f" out/main_210_boot_steamos.img ;;
+              *)
+                # Main image/build.sh images use image/src/island/ scripts + q2islandhost together (not for v14 2.10 images).
+                python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")" \
+                  --put "usr/share/q2vr/driver_q2hmd.so=image/prebuilt/driver_q2hmd.so" \
+                  --put "usr/share/q2vr/libq2vrdisplay.so=image/prebuilt/libq2vrdisplay.so" \
+                  --put "usr/share/q2vr/island/q2island.sh=image/src/island/q2island.sh" \
+                  --put "usr/share/q2vr/island/q2island-inner.sh=image/src/island/q2island-inner.sh" \
+                  --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost"
+                ;;
+            esac
           done
           sha256sum out/*.img | tee out/SHA256SUMS
           ls -l out
@@ -54,3 +83,27 @@ jobs:
           name: boot-images
           path: out/
           if-no-files-found: error
+
+  test:
+    runs-on: windows-latest   # the q1_on_q2 tools and their tests are Windows programs
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Button and lens tests
+        run: |
+          python -X utf8 -B tools/test_q2buttons.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -X utf8 -B tools/test_eyes.py
+      - name: Sleep tests
+        run: python -X utf8 -B q1_on_q2/tests/test_review_sleep_regressions.py
+      - name: Boot, power and packer tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install pyelftools
+          gh release download q1-on-q2-20261225 -R $env:GITHUB_REPOSITORY -p 'base_5cbc_*_boot_steamos.img' -D base
+          $env:Q2_TEST_BASE_IMG = (Get-Item base/*.img).FullName
+          python -X utf8 -B q1_on_q2/tests/test_boot_power_gpt.py

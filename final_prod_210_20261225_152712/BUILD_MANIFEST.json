@@ -15,5 +15,7 @@
     "usr/share/q2vr/island/libq2island.so": "583e76e105f76937a0389bdbb3f9ef1fdd92af29754565c336401ccd831d33ad",
     "init": "c6e8415130bee69ff9469c28d513686b2145b4cd8d2c0e10d1480b8a7a677ca1"
   },
-  "files_verified": 887
+  "files_verified": 887,
+  "source_init_sha256": "cec183bde75371c6eb3b079568a06943b4c72ce55d543f634db537dd1335e659",
+  "source_note": "puts and boot_img_* immutably describe the original prebuilt v14 image. source_init_sha256 pins the separate production init source used by package_boot_a*.py; newly built image payloads and hashes are recorded in each output BUILD_MANIFEST.json."
 }

@@ -17,11 +17,22 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | File                               | What it does                                                      |
 | ---------------------------------- | ----------------------------------------------------------------- |
 | `noautostart`                    | Don't start SteamVR and Steam at boot (you get the flat desktop)  |
-| `ipdpos` (`1`, `2` or `3`) | Matches the IPD slider position on the headset (default 2)        |
+| `ipdpos` (`1`, `2` or `3`) | IPD slider position by hand (default: read from the slider's sensor when VR starts; 2 if it can't be read) |
+| `meta_ctl_offset`                | Controller angle and position in SteamVR: `<rx> <ry> <rz degrees> <x> <y> <z metres>`, for the left hand (the right one is mirrored). Default `39.4 0 0 -0.007 0.035 -0.04`; `0` = Meta's pose unchanged |
+| `ownbroker`                      | Q1-style build only: use the port's own memory broker instead of Meta's (if head and controllers read as zero) |
+| `nombroker`                      | Q1-style build only: start no memory broker at all (head and controllers then read as zero) |
 | `oldlens`                        | Use the lens model of the very first Quest 2 batches              |
-| `allowsuspend`                   | Allow sleep (for testing: the headset does not wake up again yet) |
-| `nobuttons`                      | The handling of the power and volume buttons off                  |
-| `ownpower`                       | Use the power-button handler even if Valve's daemon is available  |
+| `nobuttons`                      | The handling of the power and volume buttons and the LED off      |
+| `use_valve_powerbuttond`         | Valve's own power-button daemon instead of the port's (no power menu, no forced power-off) |
+| `forceoff_s` (`3` to `8.5`)      | Seconds of holding the power button until the forced power-off (default 8; the headset's own hard reset, which restarts it, comes at about 10) |
+| `noled`                          | Leave the power LED alone                                         |
+| `sleepstandby` | Opt-in **safe awake standby**: screen planes blanked (no panel off/on), CPU stays on, wakes on power/volume button, `/run/q2sleep/wake`, or timeout. Never enters kernel suspend. Also unblocks logind sleep for Steam's Sleep button. |
+| `allowsuspend` | Without `sleepstandby`: opt-in **experimental, UNVERIFIED** kernel `mem` suspend test (`deep` by default, mandatory RTC self-wake timer). Not proven to resume yet - see [SLEEP.md](SLEEP.md). |
+| `sleeptimeout` | Seconds for auto-wake: standby default `600` (`15`..`3600`); deep RTC self-wake timer default `120` (`20`..`1800`) |
+| `sleepprox` | With `allowsuspend` deep test only: also hold `/dev/syncboss_powerstate0` open so proximity wake is armed (leave prox uncovered first). Default off (power button + RTC wake only) |
+| `sleepbt_off` | With deep test only: detach `q2btattach` / stop Bluetooth before suspending (`ttyHS0` open makes kernel UART suspend fail `-EBUSY`) and re-attach after. Without it deep refuses if `ttyHS0` is open (for one-off RAM tests use env `Q2SLEEP_SLEEPBT_OFF=1`; `nobt` only prevents BT attach at the next boot) |
+| `sleepmode` | With deep test only: `deep` (default, PSCI SoC sleep) or `s2idle` (shallow freeze loop, higher power) |
+| `sleepnomute` | Do not mute the default audio sink during `sleepstandby` standby |
 | `authorized_keys`                | SSH public keys, one per line: at boot they become root's keys and `sshd` starts (key login only). Delete the file and reboot to turn SSH off |
 
 ## VR display
@@ -39,7 +50,8 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `kmstrim`       | `0`     | Drop one frame after this many in a row had to wait behind an unfinished page flip (shortens a stuck flip queue). `0` = never |
 | `panelscale`    | `65`    | The compositor's output size in percent of the panel, scaled up by the display engine for free (`80` = 1536x2928 is sharper and still holds 90 fps; `100` = full size costs about 2 ms of GPU time more) |
 | `vrscale`       | `1.0`   | Render resolution scale of the eye images |
-| `eyeshift`      | `0`     | Moves both eyes' pictures vertically by this many panel pixels (forces the copy path) |
+| `fov`           | `110`   | Size of the rendered view in % of Meta's own, `100` to `130`. More hides the black edges, but the picture gets a little coarser. Restart VR after changing it |
+| `eyeshift`      | `0`     | Moves the two eyes' pictures together (+, toward the nose) or apart (-) by this many panel pixels (forces the copy path) |
 | `compositor_tu` | `nobin,hiprio,flushpass` | `TU_DEBUG` for the compositor. `flushpass` prevents the right-eye black blocks; `nobin` (no tiled rendering) is faster for the compositor here (`-` means none) |
 | `vrfacet` (`1`) | off     | SteamVR's newer "facet" renderer. On the Quest 2 it blurs the picture with colour fringes and makes head tracking glitchy; the classic renderer is the default |
 | `vrdirect`      | `1`     | Outside the zero-copy path: the GPU writes frames straight into the panel buffer (`0` = old CPU copy) |
@@ -56,7 +68,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | File         | What it does |
 | ------------ | ------------ |
 | `vrctltype`  | The controller type SteamVR sees (default `frame_controller`, the one Steam's VR interface has bindings for; `oculus_touch` for testing) |
-| `ctlmodel`   | Render model prefix, `left`/`right` is appended (default `oculus_quest_controller_`) |
+| `ctlmodel`   | Render model prefix, `left`/`right` is appended (default `oculus_quest2_controller_`; `oculus_quest_controller_` = the Quest 1 models) |
 
 ## Steam and SteamVR
 
@@ -112,3 +124,22 @@ These are set in the boot image (`image/build.sh` changes them with `--cmdline-s
 | `qs_rot=270`          | Rotation of the boot log on the panels                         |
 | `q2_diag=1`           | Extra diagnostics (Steam's web interface debug port and more)  |
 | `loglevel=4`          | Kernel log level                                               |
+
+## Sleep and standby
+
+Sleep is **off by default** (`q2-nosuspend.conf` `AllowSuspend=no`, `q2kmsd` masks `sleep.target`/`suspend.target`,
+`q2island` holds a `systemd-inhibit --mode=block` sleep inhibitor, and power button short press opens Steam's power
+menu). None of that changes unless you opt in.
+
+- **`sudo touch /var/lib/q2/sleepstandby`** + reboot: enables **safe awake standby**. Steam's power-menu Sleep or
+  `sudo systemctl suspend` runs `/usr/bin/q2sleep` in awake standby: display planes go dark through `q2kmsd` (CRTC
+  and mode stay active, so no DSI panel off/on), audio is muted only if it was unmuted, and the CPU/tracking stay on.
+  Wake with a power or volume button press, `sudo q2sleep wake`, or automatically after `sleeptimeout` (10 min default).
+  You can also test it immediately over serial without any flag or reboot: `sudo q2sleep standby`.
+- **`sudo touch /var/lib/q2/allowsuspend`** (without `sleepstandby`) + reboot: enables the **experimental, UNVERIFIED**
+  kernel `mem` suspend test. You can also run `sudo q2sleep deep` directly over serial without any flag. Always RAM-boot
+  (`fastboot boot`, never flash) for deep tests, unplug USB-C from the PC before suspending, and follow the staged
+  protocol and rollback steps in [SLEEP.md](SLEEP.md).
+
+If the screen ever stayed blank: `sudo /usr/bin/q2kms on` from serial/SSH re-enables the planes, `sudo q2sleep wake`
+ends an active standby, and deleting `/run/q2sleep/ignore` re-enables `q2buttons` immediately.

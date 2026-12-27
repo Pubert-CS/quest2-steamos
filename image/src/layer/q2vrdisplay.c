@@ -681,9 +681,9 @@ static void tw_write(struct swapchain *c, int k, const float rot[2][3][3], uint3
 	for (int e = 0; e < 2; e++) for (int r = 0; r < 3; r++) for (int s = 0; s < 3; s++) p.rot[e * 3 + r][s] = rot[e][r][s];
 	p.dim[0] = (int32_t)c->ext.width; p.dim[1] = (int32_t)c->ext.height; p.dim[2] = (int32_t)(pitch / 4); p.dim[3] = erows;
 	// the Quest 2 lens model of driver_q2hmd.cpp (meta_distort): pixel pitch, metres per tangent, lens offsets
-	static const float lin[3] = { 0.0026f, 0.0011f, -0.0020f };
+	static const float iad[3] = { 0.058f, 0.063f, 0.068f };
 	int ipd = envi("Q2VR_IPDPOS", 2); if (ipd < 1) ipd = 1; if (ipd > 3) ipd = 3;
-	p.lens[0] = 0.06018085f / 1832.0f; p.lens[1] = 0.0389f; p.lens[2] = lin[ipd - 1]; p.lens[3] = 0.00125f;
+	p.lens[0] = 0.06018085f / 1832.0f; p.lens[1] = 0.0389f; p.lens[2] = (0.06340085f - iad[ipd - 1]) * 0.5f; p.lens[3] = 0.00125f;
 	p.flags[0] = envi("Q2VR_EYESWAP", 0) != 0; p.flags[1] = fmt_is_srgb(c->fmt);
 	p.flags[2] = tw_mode() == 1 && !envi("Q2VR_OLDLENS", 0);
 	p.canvas[0] = 1832.0f; p.canvas[1] = 1920.0f; p.canvas[2] = TW_RSQ; p.canvas[3] = tw_tmax();

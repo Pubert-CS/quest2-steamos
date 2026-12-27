@@ -217,7 +217,7 @@ def push_package(link, verify=True):
         dest = f'{REMOTE_ROOT}/{rel}'
         parent = dest.rsplit('/', 1)[0]
         link.exec(f'mkdir -p {parent} && chmod 755 {parent}', 15)
-        mode = '755' if (p.suffix in ('.sh', '.py') or p.name in ('q2island', 'q2island-inner', 'q2track_ossdk', 'q2islandhost', 'libq2island.so', 'driver_q2hmd.so', 'q2islandmount')) else '644'
+        mode = '755' if (p.suffix in ('.sh', '.py') or p.name in ('q2island', 'q2island-inner', 'q2track_ossdk', 'q2mbbroker', 'q2mbroker', 'q2islandhost', 'libq2island.so', 'driver_q2hmd.so', 'q2islandmount')) else '644'
         link.push(p.read_bytes(), dest, mode)
         print(f'  [{i:2d}/{len(files)}] {rel:50s} {p.stat().st_size:7d} B', flush=True)
     link.push((PKG / 'MANIFEST.sha256').read_bytes(), f'{REMOTE_ROOT}/MANIFEST.sha256', '644')

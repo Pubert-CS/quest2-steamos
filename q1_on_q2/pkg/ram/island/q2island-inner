@@ -272,7 +272,7 @@ fwloader() {
     for d in /sys/class/firmware/*/; do
       [ -f "$d/loading" ] || continue; n=$(basename "$d" | tr '!' '/'); b=$(basename "$n")
       if echo "$b" | grep -qiE "$BLOCK"; then echo -1 > "$d/loading"; echo "q2fw-refused $n" > /dev/kmsg; log "  FIRMWARE REFUSED: $n"; continue; fi
-      f=""; for c in $R/vendor/firmware_mnt/image/$n $R/vendor/firmware/$n $R/odm/firmware/$n $R/vendor/firmware_mnt/$n; do [ -f "$c" ] && { f=$c; break; }; done
+      f=""; for c in $R/vendor/firmware_mnt/image/$n $R/vendor/firmware/$n $R/odm/firmware/$n $R/vendor/firmware_mnt/$n $R/persist/$n; do [ -f "$c" ] && { f=$c; break; }; done
       if [ -n "$f" ]; then echo 1 > "$d/loading"; cat "$f" > "$d/data"; echo 0 > "$d/loading"; log "  firmware served: $n"
       else echo -1 > "$d/loading"; log "  firmware not found: $n"; fi
     done
@@ -389,6 +389,32 @@ alive standins || abort "stand-in services exited: $(tail -n 5 $O/standins.log |
 start mrsystem "$SYSLP" /system_ext/bin/mrsystemservice; sleep 0.8
 mkdir "$R/q2/tracklib" || abort "tracklib"
 ln -s /system_ext/lib64/libripcclient.oculus.so "$R/q2/tracklib/libripcsystem.so" || abort "RuntimeIPC alias"
+
+# q1q2: Meta's V2 MemoryBroker daemon (IMemoryBrokerService/default), supervised with RAM-only staging/logs.
+for b in q2mbbroker q2mbroker; do cp "$BIN/$b" "$R/q2/$b" && chmod 755 "$R/q2/$b" || abort "copy $b"; done
+(
+  # Supervisor: fresh process per registerService() call (one-shot __cxa_guard + addService assert in Meta's code).
+  first=1
+  while [ ! -e "$RUN/stop" ] && [ ! -e /run/q1q2/nombroker ]; do
+    MB=q2mbbroker; [ ! -e /run/q1q2/ownbroker ] || MB=q2mbroker
+    if [ "$first" = 1 ]; then first=0; else
+      sleep 2
+      [ -e "$RUN/stop" ] && break
+      # Restart ONLY our own libossdk client (q2track_ossdk serve) after a broker restart so it re-acquires
+      # broker shared memory in a fresh process; trackingservice recovers natively via HostConnection callbacks.
+      for d in /proc/[0-9]*; do
+        [ "$(cat "$d/comm" 2>/dev/null)" = "q2track_ossdk" ] || continue
+        tr '\000' ' ' < "$d/cmdline" 2>/dev/null | grep -q ' serve ' && kill -9 "${d#/proc/}" 2>/dev/null || true
+      done
+      sleep 2
+    fi
+    /usr/bin/env -i PATH=/system/bin:/system_ext/bin:/vendor/bin:/odm/bin LD_LIBRARY_PATH="$SYSLP:/q2/tracklib:/odm/lib64:/vendor/lib64" LD_PRELOAD=/q2/libq2island.so ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata /usr/bin/chroot "$R" /q2/$MB >> "$O/mbbroker.log" 2>&1
+    mrc=$?
+    echo "$(date +%T.%3N) $MB exited rc=$mrc" >> "$O/mbbroker_restarts.txt"
+    [ -e "$RUN/stop" ] && break
+  done
+) &
+PIDS="$PIDS $!"; log "started q2mbbroker supervisor (pid $!) -> IMemoryBrokerService/default"; sleep 1
 start tracking "$SYSLP:/q2/tracklib:/odm/lib64:/vendor/lib64" /odm/bin/trackingservice
 
 # q1q2: our native libossdk client (Quest1-SteamOS q1trackd model) -> /dev/shm/q2ossdk.
@@ -413,6 +439,14 @@ PIDS="$PIDS $!"; log "started q2track_ossdk supervisor (pid $!) -> /dev/shm/q2os
   sleep 35
   [ -e "$RUN/stop" ] || timeout 15 /usr/bin/env -i PATH=/system/bin:/system_ext/bin:/vendor/bin:/odm/bin LD_LIBRARY_PATH="$SYSLP" LD_PRELOAD=/q2/libq2island.so ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata /usr/bin/chroot "$R" /data/local/tmp/q2track_ossdk probe > "$O/trackprobe.log" 2>&1
   cp "$O/trackprobe.log" /run/q1q2/trackprobe_done 2>/dev/null || true
+) &
+PIDS="$PIDS $!"
+(
+  sleep 70
+  for i in 1 2 3; do
+    [ -e "$RUN/stop" ] && break
+    echo "== $(date +%T)"; timeout 5 /usr/bin/env -i PATH=/system/bin:/system_ext/bin:/vendor/bin:/odm/bin LD_LIBRARY_PATH="$SYSLP" LD_PRELOAD=/q2/libq2island.so ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata /usr/bin/chroot "$R" /system_ext/bin/trackinginterface_cli handsenabled; timeout 5 /usr/bin/env -i PATH=/system/bin:/system_ext/bin:/vendor/bin:/odm/bin LD_LIBRARY_PATH="$SYSLP" LD_PRELOAD=/q2/libq2island.so ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata /usr/bin/chroot "$R" /system_ext/bin/trackinginterface_cli gethandtrackingdata 0 json; timeout 5 /usr/bin/env -i PATH=/system/bin:/system_ext/bin:/vendor/bin:/odm/bin LD_LIBRARY_PATH="$SYSLP" LD_PRELOAD=/q2/libq2island.so ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata /usr/bin/chroot "$R" /system_ext/bin/trackinginterface_cli getcontrollertrackingdata 0 json; sleep 20
+  done > "$O/hands.txt" 2>&1
 ) &
 PIDS="$PIDS $!"
 take_snap() {   # take_snap <name>: Meta's own status dump, the tracker's memory map / threads / shared memory

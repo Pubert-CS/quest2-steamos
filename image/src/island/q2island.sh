@@ -22,10 +22,9 @@ if fuser -s /dev/syncboss0 /dev/syncboss_stream0 /dev/video0 /dev/video1 2>/dev/
   log "tracking hardware still in use ($(fuser -v /dev/syncboss0 /dev/video0 2>&1 | tr -s ' ' | tr '\n' '|')) - test skipped"
 else
   if [ "$MODE" = live ]; then unshare -m --propagation private /bin/bash /usr/bin/q2island-inner live; RC=$?
-    # desk-251d: Meta's tracker failed while the controllers were listed -> once more without them (head tracking only)
-    if [ "$RC" != 0 ] && [ -e /run/q2island-ctl-listed ] && [ ! -e /run/q2island-noctl ]; then
-      touch /run/q2island-noctl
-      log "Meta's tracker failed with the controllers listed (rc=$RC) - starting it again WITHOUT controllers (head only, until reboot)"
+    # desk-430: Meta's tracker gave no head pose (q2island-inner made the marker) -> once more, then as it is until reboot
+    if [ "$RC" != 0 ] && [ -e /run/q2island-retry ] && [ ! -e /run/q2island-retried ]; then
+      touch /run/q2island-retried
       mkdir -p $O/try1; cp $O/*.log $O/*.txt /var/log/q2/metapose.txt $O/try1/ 2>/dev/null; cp -r $O/snap* $O/try1/ 2>/dev/null; tar -czf /var/log/q2/island_try1.bin -C $O try1 2>/dev/null
       sleep 2; unshare -m --propagation private /bin/bash /usr/bin/q2island-inner live; RC=$?
     fi

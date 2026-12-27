@@ -17,7 +17,7 @@ Last tested build: **desk-403** (November 2026).
 | Bluetooth                                               | Works                        | The QCA6390 combo chip, through a patched kernel driver                                                |
 | Display (both panels, lens correction)                  | Works                        | 72 Hz by default (Meta's own panel mode), 90 Hz available; the compositor draws straight into the display's scanout buffers |
 | Head tracking                                           | Works                        | Meta's own tracker, about 860 pose updates per second                                                  |
-| Touch controllers (tracking, buttons, sticks, triggers) | Works                        | Meta's own tracker; shown with the Quest 1 controller models                                          |
+| Touch controllers (tracking, buttons, sticks, triggers) | Works                        | Meta's own tracker; shown with the Quest 2 controller models                                          |
 | SteamVR                                                 | Works                        | Classic renderer; the compositor needs about 6 to 8 ms of GPU time per frame. The GPU runs on Qualcomm's KGSL driver, which can pause other GPU work mid-draw for the compositor |
 | Steam's VR interface (library, store, settings)         | Works                        | GPU-accelerated; can stutter while it loads a lot at once                                             |
 | Desktop mode (the "+" button in Steam)                  | Works                        | Nested KDE Plasma desktop inside VR                                                                    |
@@ -26,7 +26,7 @@ Last tested build: **desk-403** (November 2026).
 | Sound                                                   | Works                        | Speakers through the Kona sound modules; the volume buttons change the level                          |
 | Power menu                                              | Works                        | Shut down and Restart in Steam's power menu                                                            |
 | SSH over Wi-Fi                                          | Works (opt-in)               | Put public keys in `/var/lib/q2/authorized_keys` ([SETTINGS.md](docs/SETTINGS.md))                    |
-| Sleep                                                   | Doesn't work                 | Turned off on purpose: the headset does not wake up again                                              |
+| Sleep                                                   | Off by default (opt-in tests) | Default refuses sleep. Opt-in `sleepstandby` safe awake standby (screen dark, CPU on, button wake) and experimental, unverified `allowsuspend` kernel suspend - see [SLEEP.md](docs/SLEEP.md) |
 | Android apps (VRChat through Lepton)                    | Partly                       | Steam-launched Android apps run on their own network as on the Steam Frame: VRChat in VR and online, Open Brush at 72 fps. Memory is tight with VRChat |
 | Linux x86 games (through FEX)                           | Not tested                   | Windows x86 games do run through FEX inside Proton                                                     |
 | Firmware updates                                        | **Blocked on purpose** | Headset and controller firmware updates would brick the hardware                                       |
