@@ -96,7 +96,7 @@ int main() { g_host = &host; hm.id = 0; g_pred_pct = 100; put(vt); Q2Hmd::pose_t
 def build(d, name, text):
     src, exe = os.path.join(d, name + '.cpp'), os.path.join(d, name + ('.exe' if os.name == 'nt' else ''))
     open(src, 'w', encoding='utf-8').write(text)
-    subprocess.run([clang, '-O1', '-w', '-std=c++17', '-fpermissive', '-Iimage/src/hmd', src, '-o', exe] +
+    subprocess.run([clang, '-O1', '-w', '-std=c++17', '-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH', '-fpermissive', '-Iimage/src/hmd', src, '-o', exe] +
                    ([] if os.name == 'nt' else ['-lm']) + (['-llegacy_stdio_definitions'] if os.name == 'nt' else []), check=True)
     return [float(x) for x in subprocess.run([exe], check=True, capture_output=True, text=True, timeout=60).stdout.split()]
 def longs(s): return re.sub(r'\blong\b(?! long)(?<!long long)', 'long long', s)      # Linux's 64-bit long on Windows too
