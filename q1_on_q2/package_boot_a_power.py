@@ -280,6 +280,10 @@ def merge_main_init(prod):
     # q2buttons was rewritten here, sleep standby included: production's changes to the old one are not merged
     btns = lambda t: t[t.index(b"<<'Q2BUTTONS'\n"):t.index(b'\nQ2BUTTONS\n')]
     prod = prod.replace(btns(prod), btns(base))
+    # desk-435: so was q2sleep.  Production's block (script, sleep.conf.d, drop-in) gives way to the one in our init.
+    end = b'cat > "$NR/etc/systemd/system/q2-buttons.service"'
+    block = lambda t, start: t[t.index(start):t.index(end)]
+    prod = prod.replace(block(prod, b'# Staged sleep policy'), block(base, b"# desk-300: Steam's short power press asks for sleep;"))
     with tempfile.TemporaryDirectory() as tmp:
         for name, data in (('prod', prod), ('base', base), ('new', (ROOT / 'image/src/init/init').read_bytes())):
             (Path(tmp) / name).write_bytes(data)
@@ -287,6 +291,8 @@ def merge_main_init(prod):
     assert r.returncode == 0, f'init merge: {r.returncode} conflict(s)' + r.stderr.decode()
     s = r.stdout.decode('utf-8')
     assert "<<'Q2BUTTONS'\n" + btn.decode('utf-8') + 'Q2BUTTONS\n' in s, 'q2buttons in init and image/src/prof differ'
+    slp = (ROOT / 'image/src/prof/q2sleep').read_text(encoding='utf-8')
+    assert "<<'Q2SLEEP_EOF'\n" + slp + 'Q2SLEEP_EOF\n' in s and s.count('Q2SLEEP_EOF') == 2, 'q2sleep in init and image/src/prof differ'
     return s
 
 

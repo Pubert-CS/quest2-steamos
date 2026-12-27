@@ -20,6 +20,7 @@ on:
     paths:
       - image/src/init/init
       - image/src/prof/q2buttons
+      - image/src/prof/q2sleep
       - image/prebuilt/driver_q2hmd.so
       - image/prebuilt/libq2vrdisplay.so
       - image/src/island/q2island.sh
@@ -29,6 +30,8 @@ on:
       - image/src/hmd/**
       - image/src/island/metapose.c
       - tools/test_headpose.py
+      - tools/test_q2buttons.py
+      - tools/test_q2sleep.py
       - final_prod_210_20261225_152712/**
       - q1_on_q2/**
       - island_fix_2_10_rev2/v14/**
@@ -53,6 +56,11 @@ jobs:
           sh -n image/src/init/init
           sh -n image/src/island/q2island.sh
           bash -n image/src/island/q2island-inner.sh
+
+      - name: Standby stops and wakes real processes
+        run: |
+          python3 -B tools/test_q2sleep.py
+          sudo python3 -B tools/test_q2sleep.py --linux
 
       - name: Download the released boot images
         env:
@@ -105,7 +113,10 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           python -X utf8 -B tools/test_headpose.py
       - name: Sleep tests
-        run: python -X utf8 -B q1_on_q2/tests/test_review_sleep_regressions.py
+        run: |
+          python -X utf8 -B tools/test_q2sleep.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -X utf8 -B q1_on_q2/tests/test_review_sleep_regressions.py
       - name: Boot, power and packer tests
         env:
           GH_TOKEN: ${{ github.token }}

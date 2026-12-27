@@ -26,13 +26,18 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `use_valve_powerbuttond`         | Valve's own power-button daemon instead of the port's (no power menu, no forced power-off) |
 | `forceoff_s` (`3` to `8.5`)      | Seconds of holding the power button until the forced power-off (default 8; the headset's own hard reset, which restarts it, comes at about 10) |
 | `noled`                          | Leave the power LED alone                                         |
-| `sleepstandby` | Opt-in **safe awake standby**: screen planes blanked (no panel off/on), CPU stays on, wakes on power/volume button, `/run/q2sleep/wake`, or timeout. Never enters kernel suspend. Also unblocks logind sleep for Steam's Sleep button. |
-| `allowsuspend` | Without `sleepstandby`: opt-in **experimental, UNVERIFIED** kernel `mem` suspend test (`deep` by default, mandatory RTC self-wake timer). Not proven to resume yet - see [SLEEP.md](SLEEP.md). |
-| `sleeptimeout` | Seconds for auto-wake: standby default `600` (`15`..`3600`); deep RTC self-wake timer default `120` (`20`..`1800`) |
-| `sleepprox` | With `allowsuspend` deep test only: also hold `/dev/syncboss_powerstate0` open so proximity wake is armed (leave prox uncovered first). Default off (power button + RTC wake only) |
+| `sleepstandby`                   | Sleep allowed: power button tap and Steam's Sleep button. Made once by default; delete it and restart = sleep off ([SLEEP.md](SLEEP.md)) |
+| `tapmenu`                        | A tap on the power button opens the SteamVR menu instead of sleeping |
+| `sleeptimeout` (seconds)         | Wake by itself after this time (default: never; deep test: RTC alarm, default 120, 20 to 1800) |
+| `sleeptracking` (seconds)        | Stop tracking after this time asleep: saves power, waking takes longer (default: never) |
+| `sleepoff` (hours)               | Shut down after this time asleep on battery (default: never; at 5 % battery always) |
+| `sleepprox`                      | Wake when the headset is put on (untested sensor; with the deep test: arms the proximity wake-up) |
+| `autosleep` (seconds)            | Sleep this long after the headset was taken off (untested sensor; restart after creating it) |
+| `sleepnofreeze`                  | Leave Steam, SteamVR and games running while asleep               |
+| `allowsuspend` | Without `sleepstandby`: **experimental, UNVERIFIED** kernel `mem` suspend test (mandatory RTC self-wake timer). Not proven to resume yet - see [SLEEP.md](SLEEP.md). |
 | `sleepbt_off` | With deep test only: detach `q2btattach` / stop Bluetooth before suspending (`ttyHS0` open makes kernel UART suspend fail `-EBUSY`) and re-attach after. Without it deep refuses if `ttyHS0` is open (for one-off RAM tests use env `Q2SLEEP_SLEEPBT_OFF=1`; `nobt` only prevents BT attach at the next boot) |
 | `sleepmode` | With deep test only: `deep` (default, PSCI SoC sleep) or `s2idle` (shallow freeze loop, higher power) |
-| `sleepnomute` | Do not mute the default audio sink during `sleepstandby` standby |
+| `sleepnomute` | Do not mute the sound while asleep |
 | `authorized_keys`                | SSH public keys, one per line: at boot they become root's keys and `sshd` starts (key login only). Delete the file and reboot to turn SSH off |
 
 ## VR display
@@ -129,19 +134,9 @@ These are set in the boot image (`image/build.sh` changes them with `--cmdline-s
 
 ## Sleep and standby
 
-Sleep is **off by default** (`q2-nosuspend.conf` `AllowSuspend=no`, `q2kmsd` masks `sleep.target`/`suspend.target`,
-`q2island` holds a `systemd-inhibit --mode=block` sleep inhibitor, and power button short press opens Steam's power
-menu). None of that changes unless you opt in.
+A tap on the power button (or Steam's Sleep button) switches the screen off, mutes the sound and stops Steam, SteamVR and games
+until a button is pressed; the kernel stays awake. Off: `sudo rm /var/lib/q2/sleepstandby` and restart. The files above, how it
+works and the experimental kernel suspend: [SLEEP.md](SLEEP.md).
 
-- **`sudo touch /var/lib/q2/sleepstandby`** + reboot: enables **safe awake standby**. Steam's power-menu Sleep or
-  `sudo systemctl suspend` runs `/usr/bin/q2sleep` in awake standby: display planes go dark through `q2kmsd` (CRTC
-  and mode stay active, so no DSI panel off/on), audio is muted only if it was unmuted, and the CPU/tracking stay on.
-  Wake with a power or volume button press, `sudo q2sleep wake`, or automatically after `sleeptimeout` (10 min default).
-  You can also test it immediately over serial without any flag or reboot: `sudo q2sleep standby`.
-- **`sudo touch /var/lib/q2/allowsuspend`** (without `sleepstandby`) + reboot: enables the **experimental, UNVERIFIED**
-  kernel `mem` suspend test. You can also run `sudo q2sleep deep` directly over serial without any flag. Always RAM-boot
-  (`fastboot boot`, never flash) for deep tests, unplug USB-C from the PC before suspending, and follow the staged
-  protocol and rollback steps in [SLEEP.md](SLEEP.md).
-
-If the screen ever stayed blank: `sudo /usr/bin/q2kms on` from serial/SSH re-enables the planes, `sudo q2sleep wake`
-ends an active standby, and deleting `/run/q2sleep/ignore` re-enables `q2buttons` immediately.
+If the headset does not wake, hold the power button for 8 s; from serial or SSH: `sudo q2sleep wake`, `sudo q2sleep recover`,
+`sudo q2kms on`.

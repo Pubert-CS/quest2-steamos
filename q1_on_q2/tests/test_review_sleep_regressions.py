@@ -38,7 +38,7 @@ def heredoc(text, tag):
 
 Q2BUTTONS_SRC = heredoc(INIT_TEXT, 'Q2BUTTONS')
 Q2KMS_SRC = heredoc(INIT_TEXT, 'Q2KMS_EOF')
-Q2SLEEP_SRC = heredoc(INIT_TEXT, 'Q2SLEEP_EOF')
+Q2SLEEP_SRC = (REPO / 'image/src/prof/q2sleep').read_text(encoding='utf-8')   # merge_main_init puts it in every image
 
 
 def load_q2sleep():
@@ -210,7 +210,8 @@ PRESS, RELEASE = [(1, 116, 1)], [(1, 116, 0)]
 
 class TestButtonPidIgnore(unittest.TestCase):
     def steam(self, runs):
-        return [args[-1] for args in runs if args[-1].startswith('steam://')]
+        return ['sleep' if args[:2] == ['systemctl', 'suspend'] else args[-1] for args in runs
+                if args[-1].startswith('steam://') or args[:2] == ['systemctl', 'suspend']]
 
     def test_pre_sleep_press_and_long_frozen_suspend_never_power_off(self):
         # The press starts before the marker, then 180 s frozen in systemd-sleep: no timer may fire on waking.
@@ -232,7 +233,7 @@ class TestButtonPidIgnore(unittest.TestCase):
     def test_dead_pid_is_not_trusted_negative_control(self):
         # A stale marker whose process is gone: the button works as always.
         tap = [(0.0, PRESS, 4242, False), (0.3, RELEASE, 4242, False), (0.1, [], 4242, False)]
-        self.assertEqual(self.steam(run_buttons(OUR_BUTTONS, tap)[0]), ['steam://shortpowerpress'])
+        self.assertEqual(self.steam(run_buttons(OUR_BUTTONS, tap)[0]), ['sleep'])
         hold = [(0.0, PRESS, 4242, False), (2.2, [], 4242, False), (0.1, [], 4242, False)]
         self.assertEqual(self.steam(run_buttons(OUR_BUTTONS, hold)[0]), ['steam://longpowerpress'])
 

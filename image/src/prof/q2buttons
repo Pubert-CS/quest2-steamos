@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 # q2buttons (desk-298, desk-430) - the Quest 2's own buttons and power LED.  Same text as in src/init/init.
 #   power button (qpnp_pon, KEY_POWER):
-#     tap            sleep (steam://shortpowerpress); where sleep is refused (q2-nosuspend.conf): opens / closes the SteamVR
-#                    menu (desk-433: works without controllers); without VR, Steam's power menu
+#     tap            sleep (desk-435: q2sleep).  Where sleep is refused (q2-nosuspend.conf) or /var/lib/q2/tapmenu exists:
+#                    opens / closes the SteamVR menu (desk-433: works without controllers); without VR, Steam's power menu
 #     held 2 s       power menu in the headset: Shut down / Restart / Cancel (drawn by q2vrdash); without VR, Steam's own
 #     held 8 s       forced power-off straight from the kernel: the LED turns red, and it is off once the button is let
 #                    go, or 0.7 s later.  It has to come before the PMIC's own hard reset (~10 s), which restarts the
@@ -124,6 +124,16 @@ def start_pc(why):
     except Exception: pass
     subprocess.Popen(['/usr/bin/q2usbpc'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
+def go_to_sleep():
+    # Not through Steam (steam://shortpowerpress), which may be busy or not running.  -i: whatever inhibits sleep, the button wins.
+    for cmd in (['systemctl', 'suspend', '-i'],
+                ['systemd-run', '--no-block', '--collect', '--unit=q2-standby', '-p', 'ExecStopPost=/usr/bin/q2sleep recover', '/usr/bin/q2sleep', 'standby']):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            log('-> %s: rc %d %s' % (' '.join(cmd[:2]), r.returncode, r.stderr.strip()[:160]))
+            if r.returncode == 0: return
+        except Exception as e: log('%s: %s' % (cmd[0], e)); return   # it may still be under way: not a second one
+
 # ---- LED
 led_now = None
 def led(rgb):
@@ -200,9 +210,10 @@ def act(a):
     elif a == 'menu': log('power button held %.0f s: power menu' % MENU_S); bg(power_menu)
     elif a == 'tap':
         if 'menu' in ui(): menu('close'); return
-        awake = os.path.exists(NOSLEEP); log('power button tap')
-        if awake and vr_up(): menu('dash')
-        else: bg(steam_url, 'steam://longpowerpress' if awake else 'steam://shortpowerpress')
+        log('power button tap')
+        if not (os.path.exists(NOSLEEP) or os.path.exists('/var/lib/q2/tapmenu')): bg(go_to_sleep)
+        elif vr_up(): menu('dash')
+        else: bg(steam_url, 'steam://longpowerpress')
     elif a == 'click':
         if 'menu' in ui(): menu('click')
         else: bg(tap_trigger)

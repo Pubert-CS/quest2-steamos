@@ -1,71 +1,71 @@
-# Sleep and standby on Quest 2 (hollywood)
+# Sleep mode on Quest 2 (hollywood)
 
-**Status: experimental.** Default boot behavior is unchanged and safe: sleep is refused, a tap on the power button opens
-the SteamVR menu (held for 2 s: the port's power menu; for 8 s: forced power-off), and tracking keeps its block sleep inhibitor.
+**A tap on the power button puts the headset to sleep, the next press wakes it** (desk-435). Steam's Sleep button does the
+same. Checked with simulations and, in CI, with real Linux processes; **not tried on a headset yet**.
 
-Three independent layers refuse sleep by default:
+This is a *standby*: the kernel itself stays awake, because nobody has seen the Quest 2 come back from a real kernel suspend
+under SteamOS yet (that one is the separate experiment [below](#2-experimental-deep-suspend-allowsuspend-without-sleepstandby-or-manual-sudo-q2sleep-deep)).
+It uses less than an idle headset, but more than Quest OS asleep; how much has not been measured.
 
-1. `/etc/systemd/sleep.conf.d/q2-nosuspend.conf` sets `AllowSuspend=no` (written by `init` unless opted in).
-2. `q2kmsd` (`q2kms serve`) masks `sleep.target` and `suspend.target` at runtime so SDE never suspends the DSI panel and
-   brings it back with different device-tree timing.
-3. `q2island.sh` wraps Meta's tracking stack in `systemd-inhibit --what=sleep --mode=block --who=q2island --why=tracking`.
-
-`q2sleep` and the staged flags below lift those layers **only when explicitly opted in**. Default installs behave exactly
-as before.
+To switch sleep off: `sudo rm /var/lib/q2/sleepstandby` and restart (it stays off). A tap then opens the SteamVR menu, as
+before desk-435. To keep sleep in Steam's menu but have the tap open the SteamVR menu: `sudo touch /var/lib/q2/tapmenu`.
 
 ## Modes
 
-### 1. Safe awake standby (`sleepstandby`, or manual `sudo q2sleep standby`)
+### 1. Standby (`sleepstandby`, on by default, or manual `sudo q2sleep standby`)
 
-Never writes `/sys/power/state`; the kernel never suspends. The CPU, `q2island` tracking and Steam stay running.
+Going to sleep, in this order:
 
-- `q2kmsd` receives `PAUSE` on `/run/q2kms-ctl.sock` and commits `FB_ID=0, CRTC_ID=0` on display planes only (`flags=0`,
-  no `ALLOW_MODESET`, no `CRTC_ACTIVE`/`MODE_ID` change). Because the CRTC and panel timing stay active there is no DSI
-  off/on cycle and no dtbo timing switch. While blanked `q2kmsd` refuses `HZ` and new VR connections and answers `S k`
-  (skipped) to `F k` frame submissions so the compositor's buffer pool never stalls.
-- Default audio sink is muted only if it was unmuted (`pactl` as `steamos`), and unmuted on wake only if we muted it
-  (opt out entirely with `/var/lib/q2/sleepnomute`).
-- `/run/q2sleep/ignore` contains the active `q2sleep` PID. `q2buttons` validates that PID and its `/proc/<pid>/cmdline`,
-  so the marker remains valid throughout a multi-minute frozen suspend but stops working immediately when `q2sleep`
-  exits or is killed (including `SIGKILL`). While active, `q2buttons` clears all held-button and long-press timers so a
-  press begun before sleep cannot fire during or after wake. Keeping the marker briefly after screen restore stops the
-  wake press from also opening Steam's power menu or triggering long-press actions on release.
-  Only the forced power-off (power held for 8 s) keeps working.
-- Wake sources: power or volume button **press** (`val == 1`, after a 2 s minimum dwell), `sudo q2sleep wake` (or
-  `touch /run/q2sleep/wake`), `SIGTERM` (e.g. `systemctl stop systemd-suspend.service`), or timeout (`sleeptimeout`,
-  default 600 s, clamped 15..3600 s). Panel restore (`ON`), audio restore, cooldown and flag cleanup all run in `finally`.
-- `q2sleep` holds a non-blocking `flock` on `/run/q2sleep.lock` so a manual run and a logind-triggered run cannot overlap.
+1. **Screen off.** `q2kmsd` gets `PAUSE` on `/run/q2kms-ctl.sock` and disables the display planes only (no `ALLOW_MODESET`, CRTC
+   and panel timing stay active, so no DSI off/on). While blanked it refuses `HZ` and new VR connections and answers `S k`
+   (skipped) to frames. The backlight goes to 0. If neither works, sleep is refused and nothing else is touched.
+2. **Sound muted**, if it was not already (`sleepnomute` = leave it alone).
+3. **Steam, SteamVR, games and Android apps stopped** with `SIGSTOP`: everything of user `steamos` and of its containers.
+   Left running: sound servers, message buses, logins and terminals, system services and Meta's tracking (`sleepnofreeze` =
+   stop nothing). They go on where they were. Network connections may have timed out by then, so an online game can drop out.
+4. **GPU allowed to power down** (`force_clk_on`, `force_bus_on`, `force_rail_on`, `idle_timer`; `init` keeps it on for VR).
 
-When booted with `/var/lib/q2/sleepstandby`:
-- `q2-nosuspend.conf` is removed and `q2-sleep-test.conf` sets `AllowSuspend=yes` (hibernate off, `SuspendState=mem`,
-  `MemorySleepMode=deep`), and a `systemd-suspend.service.d/q2-sleep.conf` drop-in resets `ExecStart=` and runs
-  `/usr/bin/q2sleep systemd` with `TimeoutStartSec=86400` (so systemd's default 90 s start timeout never kills standby).
-- `q2kmsd` does not mask `sleep.target`/`suspend.target` (hibernate targets stay masked) and clears stale `/run` masks.
-- `q2island.sh` omits its `systemd-inhibit` wrapper (it was launched with the flag present) so logind's `Suspend` and
-  Steam's power-menu Sleep reach `systemd-suspend.service`. `q2sleep systemd` itself still refuses if no flag is present.
+Tracking keeps running, so the picture is right immediately after waking. `echo 600 > /var/lib/q2/sleeptracking` stops it (and
+slows the memory bus) after 600 s asleep to save more power; it then needs a while to start again on waking.
 
-If you create `/var/lib/q2/sleepstandby` after boot, restart `q2-island.service` (or reboot) to drop the old island
-inhibitor and unmask the targets. Or simply run `sudo q2sleep standby` directly over serial - it needs neither flags
-nor inhibitor changes.
+**Waking:** power or volume button, `sudo q2sleep wake`, `SIGTERM`, after `sleeptimeout` seconds if that is set, or putting the
+headset on if `sleepprox` exists. The press that wakes it does nothing else. Holding power for 8 s still forces it off.
+Everything is then put back in the opposite order, whatever ended the sleep. The changes are also noted in
+`/run/q2sleep/restore.json` before they are made: if `q2sleep` itself is killed, `q2sleep recover` (`ExecStopPost=` of the
+service) or the next sleep restores them.
 
-The main driver's 2.10 image (`tools/package_main_210.py`) keeps the released tracker scripts, so its inhibitor always
-holds and the Sleep button does nothing there; `sudo q2sleep standby` works.
+**Battery:** at 5 % while discharging, the headset is shut down properly. `sleepoff` = hours asleep on battery after which it
+is shut down as well (default: never).
 
-### RAM-only environment overrides (zero persistent `/var/lib/q2` flag writes)
+**Sleep when taken off** (`echo 60 > /var/lib/q2/autosleep` + restart = after 60 s): `q2-autosleep.service` reads the proximity
+sensor while Meta's tracking runs. Off by default, like `sleepprox`, since the sensor has not been tested under SteamOS. It does
+nothing until the sensor has reported the headset on a head once.
 
-For direct root runs over serial/SSH (`q2sleep standby` or `q2sleep deep`), these environment variables act like the
-matching `/var/lib/q2` flags for that single run only:
+| File in `/var/lib/q2` | Meaning |
+| --- | --- |
+| `sleepstandby` | Sleep allowed (made once by `init`, with the marker `defaults435`) |
+| `tapmenu` | A tap on the power button opens the SteamVR menu instead of sleeping |
+| `sleeptimeout` | Wake by itself after this many seconds (at least 15; default: never) |
+| `sleeptracking` | Stop tracking after this many seconds asleep (default: never) |
+| `sleepoff` | Shut down after this many hours asleep on battery (default: never) |
+| `sleepprox` | Wake when the headset is put on |
+| `autosleep` | Sleep this many seconds after it was taken off (at least 5) |
+| `sleepnofreeze`, `sleepnomute` | Leave the apps running / the sound on |
 
-- `Q2SLEEP_TIMEOUT=<seconds>` (still clamped: standby 15..3600, deep 20..1800)
-- `Q2SLEEP_MODE=deep|s2idle`
-- `Q2SLEEP_PROX=1` (arm proximity wake via `powerstate0` + `persist` cal)
-- `Q2SLEEP_SLEEPBT_OFF=1` (detach/re-attach BT UART around deep test)
-- `Q2SLEEP_NOBT=1` (skip BT re-attach even if BT was stopped)
-- `Q2SLEEP_NOMUTE=1` (skip audio mute in standby)
+How it fits together: `init` writes `/usr/bin/q2sleep` (source: `image/src/prof/q2sleep`), `AllowSuspend=yes` and a
+`systemd-suspend.service.d/q2-sleep.conf` that runs `q2sleep systemd` instead of a kernel suspend. `q2kmsd` leaves `sleep.target`
+and `suspend.target` unmasked and `q2island.sh` holds no sleep inhibitor when `sleepstandby` or `allowsuspend` existed as they
+started. `/run/q2sleep/ignore` holds the PID of the running `q2sleep`, which tells `q2buttons` that a press only wakes; it counts
+only while that process lives. NetworkManager takes Wi-Fi down for the time asleep, so SSH drops.
 
-Example (unplug USB-C after typing, or run with a delayed start):
-`sudo Q2SLEEP_TIMEOUT=60 q2sleep deep` or `sudo Q2SLEEP_PROX=1 Q2SLEEP_TIMEOUT=90 q2sleep deep`.
-`q2sleep systemd` (logind path) deliberately ignores these env vars and requires the real file flags.
+If it does not wake: hold power for 8 s. From serial: `sudo q2sleep wake`, `sudo q2sleep recover`, `sudo q2kms on`.
+Log: `/var/log/q2/sleep.txt`; `q2sleep status` shows settings and state.
+
+### For one run, without files
+
+As root (`sudo Q2SLEEP_TIMEOUT=60 q2sleep standby`), like the files of the same name: `Q2SLEEP_TIMEOUT=<seconds>` (deep: 20..1800),
+`Q2SLEEP_PROX=1`, `Q2SLEEP_NOMUTE=1`, `Q2SLEEP_NOFREEZE=1`; for deep also `Q2SLEEP_MODE=deep|s2idle`, `Q2SLEEP_SLEEPBT_OFF=1`,
+`Q2SLEEP_NOBT=1` (no Bluetooth re-attach). `q2sleep systemd` still picks its mode by the files only.
 
 ### 2. Experimental deep suspend (`allowsuspend` without `sleepstandby`, or manual `sudo q2sleep deep`)
 
@@ -161,18 +161,13 @@ and kernel `prox_cal_read_attempted` cached `prox_canc = thdl = thdh = -1` perma
 (`syncboss_powerstate.c:104-107,529-531`). Adding `$R/persist/$n` to `fwloader`'s candidate paths lets first open load the
 real calibration from the read-only persist mount.
 
-## Rollback to default
+## Back to the defaults
 
 ```
-sudo rm -f /var/lib/q2/sleepstandby /var/lib/q2/allowsuspend /var/lib/q2/sleepprox /var/lib/q2/sleepbt_off /var/lib/q2/sleepnomute /var/lib/q2/sleepmode /var/lib/q2/sleeptimeout
-sudo rm -f /run/q2sleep/ignore /run/q2sleep/wake /run/systemd/sleep.conf.d/zz-q2sleep.conf
-sudo rm -f /etc/systemd/system/systemd-suspend.service.d/q2-sleep.conf
-sudo /usr/bin/q2kms on
+cd /var/lib/q2 && sudo rm -f allowsuspend tapmenu autosleep sleepprox sleepbt_off sleepnomute sleepnofreeze sleepmode sleeptimeout sleeptracking sleepoff defaults435
 sudo reboot
 ```
 
-Also delete `/var/lib/q2/nobt` only if you created it just for these tests and want Bluetooth back on the next boot. If you
-manually added unit drop-ins or unmasked targets in `/run` (tmpfs), a reboot clears them automatically.
-
-`init` rewrites `sleep.conf.d`, the `systemd-suspend.service.d` drop-in and `/usr/bin/q2sleep` from its heredocs on every
-boot, so removing the flags in `/var/lib/q2` and rebooting restores the exact default sleep-refusal configuration.
+Without `defaults435`, `init` makes `sleepstandby` again. For the deep test instead: remove `sleepstandby`, create `allowsuspend`.
+Delete `/var/lib/q2/nobt` only if you created it for these tests and want Bluetooth back. `init` rewrites `sleep.conf.d`, the
+`systemd-suspend.service.d` drop-in and `/usr/bin/q2sleep` on every boot, so changes to those files do not last.

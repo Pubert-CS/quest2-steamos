@@ -86,7 +86,7 @@ From now on every restart comes back to SteamOS from internal storage.
 - **Wi-Fi:** set it up in Steam's settings. Saved networks are kept.
 - **Controllers:** they work like in any SteamVR setup. The menu button opens Steam's dashboard.
 - **Volume buttons:** change the volume. **Hold both for 2 seconds** to collect the logs (see below).
-- **Power button:** hold it for 2 seconds for the power menu. Holding it for 8 seconds, until the LED turns red, forces the headset off. A short press opens Steam's power menu, because sleep is turned off.
+- **Power button:** hold it for 2 seconds for the power menu. Holding it for 8 seconds, until the LED turns red, forces the headset off. A short press puts the headset to sleep, and the next one wakes it ([SLEEP.md](SLEEP.md)).
 - **Without controllers:** look at what you want in the dashboard and tap a volume button to click it.
 - **Desktop:** the "+" button in Steam's VR interface opens a KDE Plasma desktop inside VR.
 - **Windows games:** install and start them from Steam as usual. See [PROTON.md](PROTON.md).
