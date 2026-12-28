@@ -6,7 +6,7 @@
 #   q2pcvr start    start the stream now         q2pcvr stop    end it         q2pcvr status
 # /var/lib/q2/pcvr empty: as above.  "auto": without the question.  "manual": everything ready, but the stream only starts by "q2pcvr start" or from
 # Steam's menu.  A stream that you end stays ended until the cable is plugged in again.  Log: /var/log/q2/pcvr.txt
-import base64, json, os, re, socket, struct, subprocess, sys, time, urllib.request
+import base64, json, os, re, socket, struct, subprocess, sys, time
 SET = '/var/lib/q2/pcvr'; Q = '/usr/share/q2pcvr'; PC = '10.86.200.234'; DEC = '/dev/video32'; APP = 250820   # 250820 = SteamVR
 ON = '/dev/shm/q2pcvr.on'
 ASK = '/run/q2req/pcvr'; ANSWER = '/run/q2req/pcvr-answer'   # the question: "<number>"; q2vrdash's answer: "<number> yes|no"
@@ -90,6 +90,7 @@ def rd(p, d=''):
 
 def js(code):
     """Run JavaScript in Steam's interface (its debug port, only on this headset and only open while PC VR is switched on)."""
+    import urllib.request                                   # only here: 4 MB
     tabs = json.load(urllib.request.urlopen('http://127.0.0.1:8080/json', timeout=5))
     path = next(t for t in tabs if t['title'] == 'SharedJSContext')['webSocketDebuggerUrl'].split('8080', 1)[1]
     with socket.create_connection(('127.0.0.1', 8080), 5) as s:

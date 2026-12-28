@@ -71,6 +71,8 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `noposert`      | off     | If the file exists, the pose reader, the driver's pose thread and the display layer's vsync, present and flip threads run at normal priority instead of real-time. Read when each starts |
 | `vrwatchdog`    | off     | SteamVR's thread watchdogs back on (they abort SteamVR when a thread stalls ~5 s, e.g. under memory pressure) |
 | `nozramtune`    | off     | Keep SteamOS's own zram (half of RAM) instead of zram = RAM with zstd and `swappiness` 100. The boot argument `q2_zram=<percent>` (from the locked-headset installer app) sets the size instead; `q2_zram=0` turns zram off |
+| `readahead` (KB) | `128` | How much btrfs reads around a missing piece of a file. `4096` = btrfs' own value, as before desk-448: large files may load faster, but with little free memory programs push each other out. Restart to apply |
+| `noidlereclaim` | off | Don't compress the memory of idle programs when less than 1.5 GB is available (`q2shmclean`; what it did is in `/var/log/q2/shmclean.txt`) |
 | `rpmerge`       | off     | Merge the compositor's one-draw render passes (from Quest1-SteamOS). Leave it off with KGSL: it made frames much slower |
 | `deskres` (`WxH`) | `1280x720` | Resolution of the desktop view ("+" in Steam) |
 | `vrenv`         | none    | Shell lines sourced before SteamVR starts, to add environment variables (for profiling) |
@@ -112,6 +114,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | ------------------- | ------------------------------------------------------------- |
 | `nolaunchwrap`    | Start games without `q2launchwrap` (no game logs, no fixes) |
 | `gamelog`         | Proton writes a log for every game (slower; off by default since desk-446). See [PROTON.md](PROTON.md) |
+| `xalia`           | Let Proton start Xalia, which makes launcher windows usable with a gamepad (needs about 50 MB next to every game). Restart Steam to apply |
 | `gamefdm` (`0` or `1`) | **Untested.** Valve's foveation layer for games (edges drawn coarser): `1` on, `0` off, no file: as Steam decides. Restart Steam to apply |
 | `norubyfix`       | Don't patch Proton's `ucrtbase.dll` for Ruby games          |
 | `noucrtfix`       | Skip the prefix repair for Ruby games                         |

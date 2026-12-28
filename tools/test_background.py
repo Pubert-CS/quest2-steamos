@@ -157,6 +157,49 @@ assert run({'a': 300 * M}, 'a', 300) == ([0], ['a']), 'a lot, all in use: one lo
 assert run({'a': 300 * M}, 'a', 300, {100: {'b': 90 * M}}) == ([0, 100, 101], ['a']), 'and again when it has grown'
 print('ok: shared memory')
 
+# desk-448: idle programs give up their memory
+n = {'os': os}; exec('class Idle:' + clean.split('\nclass Idle:', 1)[1].split('\nidle = Idle()', 1)[0], n)
+with tempfile.TemporaryDirectory() as t:
+    P = {}; w = lambda *a: open(os.path.join(t, *a[:-1]), 'w').write(a[-1])
+    def proc(pid, name, mb, ticks=0, state='S', lock=0, start=5):
+        P[pid] = [name, mb, ticks, state, lock, start]; os.makedirs(os.path.join(t, str(pid)), exist_ok=True); w(str(pid), 'reclaim', '')
+    def go(avail=900, **busy):
+        w('meminfo', 'MemTotal: 5963588 kB\nMemAvailable:    %d kB\n' % (avail << 10))
+        for pid, (name, mb, ticks, state, lock, start) in P.items():
+            P[pid][2] = ticks = ticks + busy.get('p%d' % pid, 0)
+            w(str(pid), 'stat', '%d (%s) %s 1 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 0 1 0 %d 0 %d 0\n' % (pid, name, state, ticks // 2, ticks - ticks // 2, start, (mb + 4) * 256))
+            w(str(pid), 'status', 'Name:\tx\nVmLck:\t%d kB\nRssAnon:\t%d kB\n' % (lock, mb << 10)); w(str(pid), 'reclaim', '')
+        got = [int(x[0]) for x in x.step()]
+        assert sorted(got) == sorted(i for i in P if open(os.path.join(t, str(i), 'reclaim')).read() == 'anon'); return sorted(got)
+    proc(10, 'steamwebhelper.', 80); proc(11, 'Beat Saber.exe', 700); proc(12, 'a) b (c', 30); proc(13, 'small', 9); proc(14, 'trackingservice', 190, lock=999)
+    proc(15, 'vrcompositor', 90); proc(16, 'stopped', 90, state='T')
+    x = n['Idle'](t, os.path.join(t, 'off')); g = dict(p11=4000)
+    assert go(2500, **g) == [] and go(2500, **g) == [], 'enough memory: nothing'
+    assert go(**g) == [], 'first a whole minute of watching'
+    assert go(**g) == [10, 12], 'the idle ones'
+    assert [go(**g) for _ in range(9)] == [[]] * 9 and go(**g) == [10, 12] and [go(**g) for _ in range(19)] == [[]] * 19 and go(**g) == [10, 12], 'the same one after 10, 20 ... minutes'
+    P[16][3] = 'S'; assert go(**g) == [] and go(p16=500, **g) == [] and go(**g) == [16], 'after sleep: watched first'
+    proc(20, 'new', 50); proc(21, 'busy', 50); assert go(p21=31, **g) == [] and go(p21=31, **g) == [20]
+    proc(20, 'other', 50, start=9); assert go(p21=31, **g) == [], 'another program under the same number'
+    w('off', ''); assert go(**g) == [] and go(**g) == []
+print('ok: idle programs')
+
+# desk-448: gamescope's copy is on the disk
+import shutil
+if shutil.which('sh') and shutil.which('cmp'):
+    gsc = init.split("<<'Q2GSCOPY_EOF'\n", 1)[1].split('\nQ2GSCOPY_EOF\n', 1)[0]
+    with tempfile.TemporaryDirectory() as t:
+        t = t.replace(os.sep, '/'); os.mkdir(t + '/b'); open(t + '/s', 'w', newline='').write(gsc)
+        def go(text):
+            open(t + '/b/gamescope', 'w', newline='').write('#!/bin/sh\necho %s\n' % text); os.chmod(t + '/b/gamescope', 0o755)
+            r = subprocess.run(['sh', '-c', 'cd "$0" && PATH="$PWD/b:$PATH" Q2GSDIR="$PWD/d" sh ./s "$PWD/link" && ./link', t], capture_output=True, text=True); assert r.returncode == 0, r.stderr
+            return r.stdout.strip()
+        assert go('one') == 'one'; m1 = os.stat(t + '/d/gamescope').st_mtime_ns; assert go('one') == 'one' and os.stat(t + '/d/gamescope').st_mtime_ns == m1, 'not copied again'
+        assert go('two') == 'two' and os.listdir(t + '/d') == ['gamescope']
+        shutil.rmtree(t + '/d'); open(t + '/d', 'w').close(); assert go('three') == 'three' and not os.path.islink(t + '/link'), 'no room: in memory as before'
+    print('ok: gamescope copy')
+assert init.count('/sys/class/bdi/btrfs-*/read_ahead_kb') == 1 and init.index('/sys/class/bdi/btrfs-') < init.index('env _Q=1 $GLENV Xvfb :0'), 'read-ahead is set before the desktop, Steam and SteamVR start'
+
 for unit in ('q2shmclean', 'q2klog', 'q2leptonlog', 'q2vraffinity', 'q2pcvr run'):
     assert re.search(r'ExecStart=.*/usr/bin/%s.*\nCPUAffinity=0-3\n' % unit, init), unit + ': not on the small cores'
 assert 'taskset -c 0-7 /usr/bin/q2vrrelay' in init, 'the relay of Android games may use every core'

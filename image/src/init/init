@@ -1234,6 +1234,13 @@ if [ -d $K ]; then
   CAP=$(cat $K/gpu_available_frequencies 2>/dev/null | awk '{best=-1; bf=0; for(i=1;i<=NF;i++) if($i<=587000000 && $i>bf){bf=$i; best=i-1} print best}')
   [ -n "$CAP" ] && [ "$CAP" -ge 0 ] && echo $CAP > $K/max_pwrlevel 2>/dev/null
 fi
+# desk-448: btrfs reads 4 MB around every page of a program or library that is missing in memory (4.19: open_ctree sets the read-ahead
+# to at least 4 MB, do_sync_mmap_readahead takes all of it).  Short of memory, that pushes out other programs' pages, which are then
+# missing too: with Beat Saber 100 to 430 MB/s were read and a dozen btrfs threads took four cores.  Counts for files opened from
+# now on, so it is set before Steam and SteamVR start.  128 KB is Linux's own value; in a simulation 512 still went round in circles.
+# Large files may load a little slower.  /var/lib/q2/readahead = KB (4096 = as before)
+RA=$(cat /var/lib/q2/readahead 2>/dev/null | tr -cd 0-9 | head -c 5); RA=${RA:-128}
+for f in /sys/class/bdi/btrfs-*/read_ahead_kb; do [ -e "$f" ] && { O=$(cat $f); echo $RA > $f; L "read-ahead: $O -> $(cat $f) KB ($f)"; }; done 2>/dev/null
 # desk-142: memory / cache bus at full speed.  Every frame is copied twice by the CPU (VR: 28 MB GPU->shm, then shm->panel), and
 # those copies were bus-limited (q2blit 320-640 rows/ms while the screen scans 442 rows/ms).  CPU-side bus scalers only (L3,
 # LLCC, DDR); anything GPU / kgsl is left alone.  Off: q2_busperf=0 on the kernel cmdline or echo 0 > /var/lib/q2/busperf
@@ -1552,7 +1559,8 @@ fi
 GEVR=""; GSVR=""
 if [ -f $Q2GPUICD ] && [ "$(cat /var/lib/q2/vrgpu 2>/dev/null)" != 0 ] && command -v gamescope >/dev/null 2>&1; then
   # a copy without file capabilities: with cap_sys_nice the loader ignores VK_ICD_FILENAMES / LD_LIBRARY_PATH
-  cp "$(command -v gamescope)" /tmp/q2gamescope-vr && chmod 755 /tmp/q2gamescope-vr
+  # desk-448: on the disk (/tmp is memory), one for both; the link gives each its own name
+  /usr/bin/q2gscopy /tmp/q2gamescope-vr
   HLO="--backend headless"; gamescope --help 2>&1 | grep -q -- '--backend' || HLO="--headless"
   # desk-265: Steam's UI redraws its interface 60x a second on the same GPU as the VR compositor, even with the dashboard
   # closed.  45 (= half the panel rate) halves that work; /var/lib/q2/steamuihz overrides (e.g. 60 = old).
@@ -1764,6 +1772,8 @@ while [ \$k -lt 30 ]; do
   FRA=""; if [ -n "\$VRA" ] && [ ! -e /var/lib/q2/noframeargs ]; then FRA="-deckard -steamdeck -steamos3"
     export STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xfc STEAM_LAUNCH_WRAPPER_SCOPE=true PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1 PRESSURE_VESSEL_IMPORT_OPENXR_1_LAYERS=1
   fi
+  # desk-448: Proton starts Xalia (gamepad control for launcher windows, with a .NET of its own: 53 MB next to Beat Saber) with every game
+  [ -e /var/lib/q2/xalia ] || export PROTON_USE_XALIA=0
   # desk-446: Valve's foveation layer (coarser towards the edges), for testing: /var/lib/q2/gamefdm = 1 on, 0 off, no file: as Steam decides
   case "\$(cat /var/lib/q2/gamefdm 2>/dev/null)" in 1) export STEAM_LAUNCH_WRAPPER_FDM=1;; 0) export STEAM_LAUNCH_WRAPPER_FDM=0 DISABLE_VULKAN_FDM_INJECTION_LAYER=1;; esac
   # desk-318 (opt-in: touch /var/lib/q2/steamsentinel): SteamOS's gamescope session gives Steam two sentinel files; with them set,
@@ -3449,7 +3459,7 @@ printf '%s\0' "$MODEL" > /tmp/q2vr-model
 rm -f /tmp/q2vrweb.sh
 if [ -x /usr/bin/q2vrweb ] && [ ! -e /var/lib/q2/novrweb ] && [ -f /opt/q2gpu/share/vulkan/icd.d/freedreno_icd.aarch64.json ] && command -v gamescope >/dev/null 2>&1; then
   # without file capabilities, as for Steam's gamescope (q2steam); a new file, the old one may still be running
-  rm -f /tmp/q2gamescope-web; cp "$(command -v gamescope)" /tmp/q2gamescope-web && chmod 755 /tmp/q2gamescope-web && cp /usr/bin/q2vrweb /tmp/q2vrweb.sh && chmod 755 /tmp/q2vrweb.sh
+  /usr/bin/q2gscopy /tmp/q2gamescope-web && cp /usr/bin/q2vrweb /tmp/q2vrweb.sh && chmod 755 /tmp/q2vrweb.sh
 fi
 VRNS="unshare -m --propagation private sh -c '[ ! -x /tmp/q2vrweb.sh ] || mount --bind /tmp/q2vrweb.sh /opt/steamvr/bin/vrwebhelper/linuxarm64/vrwebhelper.sh; mount --bind /tmp/q2vr-model /sys/firmware/devicetree/base/model && { [ -n \"\$Q2VR_KEEP_CV\" ] || mount -t tmpfs q2nocv /opt/steamvr/drivers/cv; } && exec prlimit --rtprio=95:95 --nice=40:40 runuser -u $U -- \"\$0\"'"
 L "device-tree model for SteamVR: $MODEL ; Frame tracking driver (drivers/cv) hidden from SteamVR: its libArcturusPerception uses ARMv8.4 instructions (stlurb) the Quest 2 CPU lacks -> SIGILL in desk-95"
@@ -4315,6 +4325,17 @@ while [ $n -lt 10 ] && pgrep -x vrserver >/dev/null; do
 done
 Q2VRWEB_EOF
   chmod 755 $NR/usr/bin/q2vrweb
+  cat > $NR/usr/bin/q2gscopy <<'Q2GSCOPY_EOF'
+#!/bin/sh
+# q2gscopy <link> - gamescope without its file capabilities (desk-254), kept in /var/lib/q2/bin and renewed when SteamOS brings a new one
+G=$(command -v gamescope) || exit 1; C=${Q2GSDIR:-/var/lib/q2/bin}/gamescope
+if ! cmp -s "$G" "$C"; then
+  # a new file, the old one may still be running; no room on the disk: a copy in memory, as before
+  mkdir -p "${C%/*}" && cp "$G" "$C.n" && chmod 755 "$C.n" && mv -f "$C.n" "$C" || { rm -f "$C.n" "$1"; cp "$G" "$1" && chmod 755 "$1"; exit; }
+fi
+ln -sfn "$C" "$1"
+Q2GSCOPY_EOF
+  chmod 755 $NR/usr/bin/q2gscopy
   cat > $NR/usr/bin/q2vrdash <<'Q2VRDASH_EOF'
 #!/usr/bin/python3
 # q2vrdash - the Quest 2 Oculus button (right) / Menu button (left) opens and closes the SteamVR dashboard.
@@ -6071,8 +6092,43 @@ def in_use():
                     if k >= 0: used.add(line[k:].strip().split(' (deleted)')[0])
         except OSError: pass
     return used
+# desk-448: programs that do nothing (hidden web pages, crash handlers, Proton's helpers) give up their memory before a game needs it:
+# the kernel compresses it (zram, a third to a quarter of the size).  Left to the kernel, that happens while the game waits for memory.
+# Not for locked memory (tracking), stopped programs (sleep) and SteamVR itself.  Off: /var/lib/q2/noidlereclaim
+class Idle:
+    SHORT = 1536 << 10; BIG = 16 << 10; TICKS = 30      # KB available, KB of its own, 1/100 s of processor per minute
+    KEEP = ('vrcompositor', 'vrserver', 'pipewire', 'wireplumber', 'systemd')
+    def __init__(s, proc='/proc', off='/var/lib/q2/noidlereclaim'): s.proc = proc; s.off = off; s.cpu = {}; s.wait = {}; s.n = 0
+    def rd(s, *p):
+        with open('/'.join((s.proc,) + p), 'rb') as f: return f.read().decode('latin1')
+    def step(s):
+        # once a minute -> [(pid, name, KB given up)]
+        s.n += 1; old, s.cpu = s.cpu, {}; done = []
+        if os.path.exists(s.off) or int(s.rd('meminfo').split('MemAvailable:')[1].split()[0]) > s.SHORT: return done
+        for p in os.listdir(s.proc):
+            if not p.isdigit(): continue
+            try:
+                a, f = s.rd(p, 'stat').rsplit(')', 1); name = a.split('(', 1)[1]; f = f.split()
+                if int(f[21]) * 4 < s.BIG or f[0] in 'TtZ' or name in s.KEEP: continue      # not in s.cpu: watched for a full minute after sleep
+                k = (p, f[19]); s.cpu[k] = t = int(f[11]) + int(f[12])
+                if k not in old or t - old[k] > s.TICKS or s.n < s.wait.get(k, (0, 0))[0]: continue
+                own = lambda: {l.split(':')[0]: int(l.split()[1]) for l in s.rd(p, 'status').splitlines() if l.startswith(('RssAnon:', 'VmLck:'))}
+                m = own()
+                if m.get('VmLck', 0) or m.get('RssAnon', 0) < s.BIG: continue
+                with open('%s/%s/reclaim' % (s.proc, p), 'r+') as g: g.write('anon')
+                x = s.wait.get(k, (0, 5))[1] * 2; s.wait[k] = (s.n + x, x)                  # 10, 20, 40 ... minutes: it may need it again
+                done.append((p, name, m['RssAnon'] - own().get('RssAnon', 0)))
+            except (OSError, ValueError, IndexError): pass
+        s.wait = {k: v for k, v in s.wait.items() if k in s.cpu or v[0] > s.n}
+        return done
+idle = Idle()
 prev = set(); after = 0        # after = what was left when nothing more could go: not again before it has grown by a quarter
 while True:
+    try:
+        got = idle.step()
+        if got:
+            with open(LOG, 'a') as lg: lg.write('%s idle programs, %d MB compressed: %s\n' % (time.strftime('%F %T'), sum(x[2] for x in got) // 1024, ' '.join('%s(%s):%d' % (n, p, kb // 1024) for p, n, kb in got)))
+    except Exception: pass
     if not prev and held() < max(MUCH, after * 5 // 4): time.sleep(60); continue
     used = in_use()
     unused = {f for f in glob.glob(PFX + '*') if os.path.isfile(f) and f not in used}
@@ -6090,7 +6146,7 @@ Q2SHM_EOF
   chmod 755 $NR/usr/bin/q2shmclean
   cat > $NR/etc/systemd/system/q2-shmclean.service <<'UNIT'
 [Unit]
-Description=Quest 2 port: free shared memory left behind by crashed or killed Steam / SteamVR processes
+Description=Quest 2 port: compress idle programs' memory, free shared memory left behind by crashed or killed Steam / SteamVR processes
 [Service]
 Type=simple
 Nice=10
@@ -7733,6 +7789,7 @@ while sleep 15; do   # desk-445: was 3 s - each time the flash has to finish wri
   sync $D/kmsg-current.log $D/vrlogs/* 2>/dev/null   # desk-191: VR logs too, so a hard freeze loses at most ~15 s of them
   # desk-440: these are in RAM and only ever grew (Steam's web UI writes all day).  Every 5 min: over 8 MB, keep the newest 1 MB
   n=$((n+1)); [ $((n % 20)) = 0 ] || continue
+  ls -t /tmp/dumps/*.dmp 2>/dev/null | tail -n +4 | while read -r f; do rm -f "$f"; done   # desk-448: Steam's crash dumps, in memory as well: the newest three stay
   for f in /tmp/q2steam.out /tmp/q2-gpuproc.log /tmp/q2-gpuwarp.log /tmp/q2-blit.log /tmp/q2-xterm.log; do
     [ "$(stat -c %s $f 2>/dev/null || echo 0)" -gt 8000000 ] && { tail -c 1000000 $f > $f.old; truncate -c -s 0 $f; }
   done
@@ -9660,7 +9717,7 @@ cat > "$NR/usr/bin/q2pcvr" <<'Q2PCVR_EOF'
 #   q2pcvr start    start the stream now         q2pcvr stop    end it         q2pcvr status
 # /var/lib/q2/pcvr empty: as above.  "auto": without the question.  "manual": everything ready, but the stream only starts by "q2pcvr start" or from
 # Steam's menu.  A stream that you end stays ended until the cable is plugged in again.  Log: /var/log/q2/pcvr.txt
-import base64, json, os, re, socket, struct, subprocess, sys, time, urllib.request
+import base64, json, os, re, socket, struct, subprocess, sys, time
 SET = '/var/lib/q2/pcvr'; Q = '/usr/share/q2pcvr'; PC = '10.86.200.234'; DEC = '/dev/video32'; APP = 250820   # 250820 = SteamVR
 ON = '/dev/shm/q2pcvr.on'
 ASK = '/run/q2req/pcvr'; ANSWER = '/run/q2req/pcvr-answer'   # the question: "<number>"; q2vrdash's answer: "<number> yes|no"
@@ -9744,6 +9801,7 @@ def rd(p, d=''):
 
 def js(code):
     """Run JavaScript in Steam's interface (its debug port, only on this headset and only open while PC VR is switched on)."""
+    import urllib.request                                   # only here: 4 MB
     tabs = json.load(urllib.request.urlopen('http://127.0.0.1:8080/json', timeout=5))
     path = next(t for t in tabs if t['title'] == 'SharedJSContext')['webSocketDebuggerUrl'].split('8080', 1)[1]
     with socket.create_connection(('127.0.0.1', 8080), 5) as s:
