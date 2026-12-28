@@ -5962,6 +5962,9 @@ def in_use():
                     if k >= 0: used.add(line[k:].strip().split(' (deleted)')[0])
         except OSError: pass
     return used
+# only in time nobody else wants: with an Android game this reads 2000 threads' tables, a hitch every minute
+try: os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+except OSError: os.nice(19)
 prev = set()
 while True:
     used = in_use()

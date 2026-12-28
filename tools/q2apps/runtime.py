@@ -134,11 +134,18 @@ def android_sound(path=Path('/etc/pipewire/pipewire-pulse.conf.d/50-q2-android.c
         tmp=path.with_name(path.name+'.new');tmp.write_text(PULSE);tmp.chmod(0o644);os.replace(tmp,path)
         return True
     except OSError as e:print('Android sound:',e,flush=True);return False
+def quiet():
+    """The cleaner of shared memory reads every process's tables once a minute: a hitch in a game.  Now only in idle time."""
+    for p in Path('/proc').glob('[0-9]*'):
+        try:
+            if b'/usr/bin/q2shmclean' in (p/'cmdline').read_bytes().split(b'\0'):os.sched_setscheduler(int(p.name),os.SCHED_IDLE,os.sched_param(0))
+        except OSError:pass
 def main():
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
     if late():print('Speaker: no longer 30 s late',flush=True)
     if android_sound():print('Android sound: no longer busy all the time',flush=True)
     if len(sys.argv)>1 and sys.argv[1]=='early':return   # before the desktop, which starts the sound
+    quiet()
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)
     if standby():print('Standby: after 60 s without movement',flush=True)
