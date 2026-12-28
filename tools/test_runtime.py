@@ -5,6 +5,8 @@ root = pathlib.Path(__file__).resolve().parent.parent
 sp = importlib.util.spec_from_file_location('runtime', root / 'tools/q2apps/runtime.py')
 rt = importlib.util.module_from_spec(sp); sp.loader.exec_module(rt)
 h = lambda b: hashlib.sha256(b).hexdigest()
+dash = (root / 'image/src/init/init').read_bytes().split(b"<<'Q2VRDASH_EOF'\n", 1)[1].split(b'Q2VRDASH_EOF', 1)[0]
+assert h(dash) == rt.DASHBOARD['q2vrdash'][1]
 for n, (_, new) in rt.FILES.items(): assert h((root / 'image/prebuilt' / n).read_bytes()) == new, n
 with tempfile.TemporaryDirectory() as t:
     t = pathlib.Path(t); s, d = t / 's', t / 'd'; s.mkdir(); (d / 'island').mkdir(parents=True)

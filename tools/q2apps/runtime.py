@@ -14,6 +14,9 @@ FILES={ # installed path: (sha256 of the image's own file, sha256 of the matched
     'island/q2metapose':('7c1f3d5731cb207f8a7c62ce4206c0a77039c6ae0087bf5a829d71e3b3cb1231',
                          'ecf1c0c5e9a398e1fd385743fa1f49dd41e9dae60101ecd13bdead6a14e2f84c'),
 }
+# Independent of the display/pose pair. Never overwrite a newer image's helper.
+DASHBOARD={'q2vrdash':('b92134d575896e2cb9acd3c412127566b838850d51a5b562fd10f44576ac2ad3',
+                       '9fad28ae4f4f28167c74076f2a3b52f3b47bb7dbb17f9da22be9e429f19c4a16')}
 def install(src=SRC,dst=DST,files=FILES):
     """All of them or none: a new display layer with an old pose reader (or the other way round) does not match."""
     todo=[]
@@ -82,5 +85,6 @@ def main():
     if buttons():print('Left X/Y: mapped',flush=True)
     if standby():print('Standby: after 60 s without movement',flush=True)
     if Path('/var/lib/q2/stock-runtime').exists():return
+    if install(dst=Path('/usr/bin'),files=DASHBOARD):print('Quest 2 dashboard updated',flush=True)
     print('Quest runtime:',', '.join(install()) or 'nothing to replace',flush=True)
 if __name__=='__main__':main()

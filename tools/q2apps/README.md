@@ -19,3 +19,5 @@ The frame timing lines in vrdash.txt repeat the last awake sample during standby
 `runtime.py` also sets SteamVR's standby to 60 s without movement (its default of 5 s stopped the picture for a head held still, because it is not told that the headset is worn).
 
 `scanout.py` reads the picture from memory SteamVR draws into again soon after. Black lines in captures of a moving picture went from about 80 % of the frames to between 12 and 57 %; they are only in captures, not on the display.
+
+For the older Quest 2 image, copy the contents of the Q2VRDASH_EOF heredoc from image/src/init/init (LF, without delimiters) to /opt/q2apps/runtime/q2vrdash. The runtime hook checks both hashes before replacing the dashboard helper independently of the display and pose pair. The stock-runtime switch also disables this update.
