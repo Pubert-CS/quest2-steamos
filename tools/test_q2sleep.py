@@ -164,17 +164,19 @@ s = world(); s.open_input_fds = lambda: {}; assert s.run_standby() == 1 and not 
 PL = {30: {'FB_ID': (1, 77), 'CRTC_ID': (2, 9), 'CRTC_X': (3, 2**64 - 4), 'alpha': (8, 5)}, 31: {'FB_ID': (1, 0), 'CRTC_ID': (2, 0)}}
 def old_kmsd(fail=0, **kw):
     s = world(**kw); s.kms_ctl = lambda *a, **k: (False, 'ERR usage: HZ n'); s.drm_open = lambda: 900; s.commits = []; left = [fail]
-    def atomic(fd, req):
+    def atomic(fd, req, modeset=False):
+        assert modeset == (req[0][0] == 9)
         if req[0][1][0][1] and left[0]: left[0] -= 1; raise OSError('busy')
         s.commits.append((req, len(s.stopped()), s.get('/sys/class/backlight/panel0/brightness')))
-    q.drm_planes, q.drm_atomic = lambda fd: PL, atomic; return s
+    q.drm_planes, q.drm_atomic = lambda fd: PL, atomic; q.drm_props = lambda fd, o, k, n: {'ACTIVE': (6, 1)}; return s
+POFF, PON = [[9, [[6, 0]]]], [[9, [[6, 1]]]]
 OFFP, ONP = [[30, [[1, 0], [2, 0]]]], [[30, [[1, 77], [2, 9], [3, 2**64 - 4]]]]
 for fail in (0, 2):
     s = old_kmsd(fail, script={5: KEY(116)}); assert s.run_standby() == 0; check_awake(s)
-    assert s.commits == [(OFFP, 6, '0'), (ONP, 6, '0')], s.commits
+    assert s.commits == [(x, 6, '0') for x in (OFFP, POFF, PON, ONP)], s.commits
 s = old_kmsd(script={5: KEY(116)}, flags={'sleepnofreeze': ''}); s.run_standby(); assert not s.commits
 s = old_kmsd(script={5: KEY(116)}); s.drm_open = lambda: 1 / 0 if 0 else (_ for _ in ()).throw(OSError('gone')); assert s.run_standby() == 0; check_awake(s)
-s = old_kmsd(script={5: RuntimeError}); s.run_standby(); assert [c[0] for c in s.commits] == [OFFP, ONP]; check_awake(s)
+s = old_kmsd(script={5: RuntimeError}); s.run_standby(); assert [c[0] for c in s.commits] == [OFFP, POFF, PON, ONP]; check_awake(s)
 # sound that was off stays off
 s = world(script={5: KEY(116)}); s.muted = True; s.run_standby(); assert s.muted
 # sleepnofreeze

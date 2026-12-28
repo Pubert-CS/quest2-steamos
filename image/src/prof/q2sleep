@@ -72,7 +72,7 @@ KEEP_RUNNING = frozenset(('pipewire', 'pipewire-pulse', 'wireplumber', 'pulseaud
 
 
 def new_undo():
-    return {'planes': [], 'pids': [], 'wrappers': [], 'knobs': [], 'kms': False, 'muted': False, 'island': False}
+    return {'planes': [], 'crtc': [], 'pids': [], 'wrappers': [], 'knobs': [], 'kms': False, 'muted': False, 'island': False}
 
 
 def parse_prox(data):
@@ -164,30 +164,33 @@ def drm_ioctl(fd, nr, data):
     return b
 
 
-def drm_planes(fd):
-    """{plane: {property name: (property id, value)}}"""
+def drm_props(fd, obj, kind, names):
+    """{property name: (property id, value)}; names caches the names by id."""
     def ptr(a):
         return a.buffer_info()[0]
+    k = struct.unpack_from('<I', drm_ioctl(fd, 0xB9, struct.pack('<QQIII4x', 0, 0, 0, obj, kind)), 16)[0]
+    pid, val = array.array('I', [0] * max(1, k)), array.array('Q', [0] * max(1, k))
+    drm_ioctl(fd, 0xB9, struct.pack('<QQIII4x', ptr(pid), ptr(val), k, obj, kind))
+    for i in pid[:k]:
+        if i not in names:
+            names[i] = bytes(drm_ioctl(fd, 0xAA, struct.pack('<QQII32sII', 0, 0, i, 0, b'', 0, 0))[24:56]).split(b'\0')[0].decode('latin1')
+    return {names[i]: (i, v) for i, v in zip(pid[:k], val[:k])}
+
+
+def drm_planes(fd):
+    """{plane: {property name: (property id, value)}}"""
     n = struct.unpack_from('<I', drm_ioctl(fd, 0xB5, struct.pack('<QI4x', 0, 0)), 8)[0]
     ids = array.array('I', [0] * max(1, n))
-    drm_ioctl(fd, 0xB5, struct.pack('<QI4x', ptr(ids), n))
-    out, names = {}, {}
-    for plane in ids[:n]:
-        k = struct.unpack_from('<I', drm_ioctl(fd, 0xB9, struct.pack('<QQIII4x', 0, 0, 0, plane, 0xeeeeeeee)), 16)[0]
-        pid, val = array.array('I', [0] * max(1, k)), array.array('Q', [0] * max(1, k))
-        drm_ioctl(fd, 0xB9, struct.pack('<QQIII4x', ptr(pid), ptr(val), k, plane, 0xeeeeeeee))
-        for i in pid[:k]:
-            if i not in names:
-                names[i] = bytes(drm_ioctl(fd, 0xAA, struct.pack('<QQII32sII', 0, 0, i, 0, b'', 0, 0))[24:56]).split(b'\0')[0].decode('latin1')
-        out[plane] = {names[i]: (i, v) for i, v in zip(pid[:k], val[:k])}
-    return out
+    drm_ioctl(fd, 0xB5, struct.pack('<QI4x', ids.buffer_info()[0], n))
+    names = {}
+    return {plane: drm_props(fd, plane, 0xeeeeeeee, names) for plane in ids[:n]}
 
 
-def drm_atomic(fd, req):
-    """[[plane, [[property id, value], ...]], ...] in one blocking commit.  No ALLOW_MODESET: panel and timing stay as they are."""
+def drm_atomic(fd, req, modeset=False):
+    """[[object, [[property id, value], ...]], ...] in one blocking commit.  modeset = ALLOW_MODESET, to switch the panel."""
     objs, cnt = array.array('I', [o for o, _ in req]), array.array('I', [len(x) for _, x in req])
     ids, val = array.array('I', [i for _, x in req for i, _ in x]), array.array('Q', [v for _, x in req for _, v in x])
-    drm_ioctl(fd, 0xBC, struct.pack('<IIQQQQQQ', 0, len(objs), *([a.buffer_info()[0] for a in (objs, cnt, ids, val)] + [0, 0])))
+    drm_ioctl(fd, 0xBC, struct.pack('<IIQQQQQQ', 0x400 if modeset else 0, len(objs), *([a.buffer_info()[0] for a in (objs, cnt, ids, val)] + [0, 0])))
 
 
 class SleepSession:
@@ -634,7 +637,8 @@ class SleepSession:
         return fds[0]
 
     def planes_off(self):
-        """The picture itself off, for a q2kmsd without PAUSE: on this panel a backlight of 0 still shows a dim picture.
+        """The picture and the panel off, for a q2kmsd without PAUSE.  /sys/class/backlight does nothing on this panel (the power
+        drawn is the same at 0 and 255): only switching the panel off makes it dark, and saves about 1.1 W of 3.4.
         Only with the apps stopped: a frame of SteamVR's in between would fail."""
         self.sleep(0.15)   # the last frame reaches the panel
         fd = self.drm_open()
@@ -651,23 +655,35 @@ class SleepSession:
             self.save_undo()
             drm_atomic(fd, off)
             self.log('picture off (%d planes)' % len(save), to_kmsg=True)
+            crtc = dict((i, v) for i, v in save[0][1])[drm_planes(fd)[save[0][0]]['CRTC_ID'][0]]
+            active = drm_props(fd, crtc, 0xcccccccc, {}).get('ACTIVE')
+            if active and active[1]:
+                self.undo['crtc'] = [crtc, active[0]]
+                self.save_undo()
+                drm_atomic(fd, [[crtc, [[active[0], 0]]]], modeset=True)
+                self.log('panel off', to_kmsg=True)
         finally:
             os.close(fd)
 
     def planes_on(self):
-        for left in (2, 1, 0):
-            try:
-                fd = self.drm_open()
+        def once(what, f):
+            for left in (4, 3, 2, 1, 0):
                 try:
-                    drm_atomic(fd, self.undo['planes'])
-                finally:
-                    os.close(fd)
-                self.log('picture on again', to_kmsg=True)
-                return
-            except OSError as e:
-                self.log('picture on: %s' % e, to_kmsg=True)
-                if left:
-                    self.sleep(0.3)
+                    fd = self.drm_open()
+                    try:
+                        f(fd)
+                    finally:
+                        os.close(fd)
+                    self.log(what, to_kmsg=True)
+                    return
+                except OSError as e:
+                    self.log('%s: %s' % (what, e), to_kmsg=True)
+                    if left:
+                        self.sleep(0.3)
+        if self.undo['crtc']:
+            crtc, prop = self.undo['crtc']
+            once('panel on again', lambda fd: drm_atomic(fd, [[crtc, [[prop, 1]]]], modeset=True))
+        once('picture on again', lambda fd: drm_atomic(fd, self.undo['planes']))
 
     def backlight_off(self):
         d = self.p('/sys/class/backlight')
