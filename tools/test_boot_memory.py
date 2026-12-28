@@ -49,7 +49,7 @@ def kmsd():
         def close(s): pass
     props = {k: (k,) for k in ('FB_ID', 'CRTC_ID', 'SRC_X', 'SRC_Y', 'SRC_W', 'SRC_H', 'CRTC_X', 'CRTC_Y', 'CRTC_W', 'CRTC_H')}
     fbs[99] = 0   # the desktop's own full-size buffer, there from the start
-    ns = dict(struct=struct, time=__import__('time'), fd=0, fmt=0, crtc=1, W=1920, H=3664, VRN=4, fb=99, split=(2, 3), P=lambda *a: None, save=lambda *a: None,
+    ns = dict(struct=struct, time=__import__('time'), fd=0, fmt=0, crtc=1, W=1920, H=3664, VRN=4, fb=99, desk_blit=lambda stop: None, split=(2, 3), P=lambda *a: None, save=lambda *a: None,
               pls={i: {'props': props} for i in range(2, 6)}, ioctl=ioctl, atomic=atomic, IOWR=lambda nr, sz: nr,
               os=types.SimpleNamespace(close=fds.remove, read=lambda *a: b''), select=types.SimpleNamespace(select=lambda *a: ([], [], [])),
               socket=types.SimpleNamespace(timeout=TimeoutError, send_fds=lambda c, m, f: c.sendall(m[0])))

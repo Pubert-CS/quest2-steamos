@@ -15,21 +15,60 @@ FILES={ # installed path: (sha256 of the image's own file, sha256 of the matched
                          'ecf1c0c5e9a398e1fd385743fa1f49dd41e9dae60101ecd13bdead6a14e2f84c'),
 }
 def install(src=SRC,dst=DST,files=FILES):
-    done=[]
-    for name,(old,new) in files.items():
-        target=dst/name
-        try:
-            if hashlib.sha256(target.read_bytes()).hexdigest()!=old:continue
+    """All of them or none: a new display layer with an old pose reader (or the other way round) does not match."""
+    todo=[]
+    try:
+        for name,(old,new) in files.items():
+            target=dst/name
+            have=target.read_bytes();h=hashlib.sha256(have).hexdigest()
+            if h==new:continue
             data=(src/Path(name).name).read_bytes()
-        except OSError:continue
-        if hashlib.sha256(data).hexdigest()!=new:continue
-        tmp=target.with_name(target.name+'.new')
-        tmp.write_bytes(data);tmp.chmod(0o755)
-        os.replace(tmp,target)       # the running program keeps the file it has open
-        done.append(name)
-    return done
+            if h!=old or hashlib.sha256(data).hexdigest()!=new:return []
+            todo.append((name,target,have,data))
+        for _,target,_,data in todo:
+            tmp=target.with_name(target.name+'.new')
+            tmp.write_bytes(data);tmp.chmod(0o755)
+    except OSError as e:
+        print('Quest runtime left alone:',e,flush=True);return []
+    done=[]
+    try:
+        for name,target,have,_ in todo:
+            os.replace(target.with_name(target.name+'.new'),target)   # the running program keeps the file it has open
+            done.append((target,have))
+    except OSError as e:
+        print('Quest runtime put back:',e,flush=True)
+        for target,have in done:
+            tmp=target.with_name(target.name+'.new');tmp.write_bytes(have);tmp.chmod(0o755);os.replace(tmp,target)
+        return []
+    return [t[0] for t in todo]
+STICK="    stick = any(isinstance(d, dict) and d.get('type') == 'joystick' for d in isrc.values())\n"
+XY="""    if (isrc.get('/input/dpad_down') or {}).get('side') == 'left':
+        for n in 'xy': src.pop(n)
+        src.update(dpad_down='a', dpad_left='b')
+"""
+def buttons(path=Path('/usr/bin/q2vrtest')):
+    # The Frame has A, B, X and Y on the right and a D-pad on the left; Valve's own Touch mapping is X = down, Y = left.
+    # The older image feeds x/y: the left buttons then do nothing in games and the right A also presses X.
+    try:
+        s=path.read_text()
+        if XY in s or 'src.update(dpad_down=' in s or s.count(STICK)!=1:return False
+        tmp=path.with_name(path.name+'.new')
+        tmp.write_text(s.replace(STICK,STICK+XY));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
+        return True
+    except OSError as e:print('Left X/Y:',e,flush=True);return False
+def legacy_input(vr=Path('/opt/steamvr')):
+    # SteamVR looks for config/legacy_actions.json from its program folder: without it, games on the older input
+    # system get no buttons, triggers or sticks at all.
+    link=vr/'bin/linuxarm64/config'
+    if link.exists() or not (vr/'resources/config/legacy_actions.json').is_file():return False
+    try:
+        if link.is_symlink():link.unlink()
+        link.symlink_to('../../resources/config');return True
+    except OSError as e:print('Legacy input:',e,flush=True);return False
 def main():
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
+    if legacy_input():print('Legacy input: linked',flush=True)
+    if buttons():print('Left X/Y: mapped',flush=True)
     if Path('/var/lib/q2/stock-runtime').exists():return
     print('Quest runtime:',', '.join(install()) or 'nothing to replace',flush=True)
 if __name__=='__main__':main()

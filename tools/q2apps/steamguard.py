@@ -44,7 +44,7 @@ def abandoned():
     p,start=found[0]
     return None if has_child(p.name) else (p,start)
 def main():
-    if os.getuid()!=1000 or 'androidboot.hardware=hollywood' not in (P/'cmdline').read_text().split() or not (P/'device-tree/model').read_bytes().startswith(b'Hollywood'):return
+    if os.getuid()!=1000 or 'androidboot.hardware=hollywood' not in (P/'cmdline').read_text().split() or b'hollywood' not in (P/'device-tree/model').read_bytes().lower():return
     while True:
         time.sleep(15)
         a=abandoned()

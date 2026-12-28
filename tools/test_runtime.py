@@ -11,8 +11,33 @@ with tempfile.TemporaryDirectory() as t:
     f = {'a.so': (h(b'old'), h(b'new')), 'island/b': (h(b'old'), h(b'new')), 'gone': (h(b'old'), h(b'new'))}
     (s / 'a.so').write_bytes(b'new'); (s / 'b').write_bytes(b'cut off')
     (d / 'a.so').write_bytes(b'old'); (d / 'island/b').write_bytes(b'old')
-    assert rt.install(s, d, f) == ['a.so'] and (d / 'a.so').read_bytes() == b'new' and (d / 'island/b').read_bytes() == b'old'
+    assert rt.install(s, d, f) == [] and (d / 'a.so').read_bytes() == b'old', 'half of a pair'
+    del f['gone']
+    assert rt.install(s, d, f) == [] and (d / 'a.so').read_bytes() == b'old', 'one replacement is broken'
+    (s / 'b').write_bytes(b'new')
+    assert rt.install(s, d, f) == ['a.so', 'island/b'] and (d / 'a.so').read_bytes() == (d / 'island/b').read_bytes() == b'new'
     assert rt.install(s, d, f) == []
+    (d / 'a.so').write_bytes(b'old')
     (s / 'b').write_bytes(b'new'); (d / 'island/b').write_bytes(b'someone else')
     assert rt.install(s, d, f) == [] and (d / 'island/b').read_bytes() == b'someone else'
+    # games on the older input system, and the left X/Y
+    v = t / 'vr'; (v / 'bin/linuxarm64').mkdir(parents=True); (v / 'resources/config').mkdir(parents=True)
+    assert rt.legacy_input(v) is False
+    (v / 'resources/config/legacy_actions.json').write_text('{}')
+    try: (t / 'l').symlink_to('x')
+    except OSError: print('skipped: link (not allowed here)')
+    else: assert rt.legacy_input(v) and (v / 'bin/linuxarm64/config/legacy_actions.json').is_file() and not rt.legacy_input(v)
+    init = (root / 'image/src/init/init').read_text(encoding='utf-8')
+    body = init[init.index("    src = {'a': 'a', 'x': 'a'"):init.index("    model = ''\n", init.index("    src = {'a': 'a', 'x': 'a'"))]
+    q = t / 'q2vrtest'; new = body.split(rt.STICK)[1].split('    for path, d in')[0]
+    q.write_text(body.replace(new, '')); assert rt.buttons(q) and not rt.buttons(q)
+    side = lambda s: {'type': 'button', 'side': s, 'click': True}
+    frame = {'/input/a': side('right'), '/input/b': side('right'), '/input/x': side('right'), '/input/y': side('right'),
+             '/input/dpad_down': side('left'), '/input/dpad_left': side('left'), '/input/dpad_up': side('left')}
+    touch = {'/input/' + n: side('left' if n in 'xy' else 'right') for n in 'abxy'}
+    for text in (body, q.read_text()):
+        for prof, want in ((frame, {'a/click=ac', 'b/click=bc', 'dpad_down/click=ac', 'dpad_left/click=bc'}),
+                           (touch, {'a/click=ac', 'b/click=bc', 'x/click=ac', 'y/click=bc'})):
+            ns = {'j': {'input_source': prof}, 'prof': '', 'print': lambda *a: None}
+            exec('if 1:\n' + text, ns); assert set(ns['comps']) == {'/input/' + w for w in want}, ns['comps']
 print('runtime: ok')

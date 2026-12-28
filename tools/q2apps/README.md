@@ -9,3 +9,5 @@ Before publishing, test a cold boot, Steam dashboard and Touch shortcuts, captur
 `runtime.py` puts the display layer and pose reader of commit 8b25605 (copied to /opt/q2apps/runtime) in place of the image's older ones before SteamVR and the tracker start; they belong with that driver. `touch /var/lib/q2/stock-runtime` and reboot goes back. `deskidle.py` pauses the hidden desktop blitter during VR; newer images do that in q2kmsd. Neither has been through a reboot yet.
 
 The frame timing lines in vrdash.txt repeat the last awake sample during standby. Use the "zero-copy: N flips" lines in vrserver-stdout.txt to see whether frames were shown.
+
+`runtime.py` also makes two controller fixes the older image lacks: games on SteamVR's older input system got no input at all (SteamVR could not find `config/legacy_actions.json`), and left X/Y did nothing in games while right A also pressed X (now fed as the Frame's D-pad down/left, as in Valve's own Touch mapping). After changing it, use `q2vr stop` and `q2vr start`: with `systemctl restart q2-vr` the old Steam can start SteamVR again with the old settings.

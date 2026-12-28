@@ -3132,6 +3132,9 @@ SYSDV=false; [ "$(cat /var/lib/q2/vrsysdistort 2>/dev/null)" = 1 ] && SYSDV=true
 SCANV=""; [ "$(cat /var/lib/q2/vrscanout 2>/dev/null)" = 1 ] && SCANV='"enableScanoutScaling": true,'
 sed -i -e "s/@FACET@/$FACETV/" -e "s/@SYSD@/$SYSDV/" -e "s/@SCANLINE@/$SCANV/" "$CFG/steamvr.vrsettings"
 sed -i -e "s/DASHMATCH/$DASHMATCH/" -e "s/OVLQ/$OVLQ/" "$CFG/steamvr.vrsettings"
+# SteamVR looks for config/legacy_actions.json from its program folder and does not find it: every game on the older input
+# system then gets no buttons, triggers or sticks at all.
+[ -e $B/config ] || [ ! -f $VR/resources/config/legacy_actions.json ] || ln -sfn ../../resources/config $B/config
 # desk-305: like the Frame's steamvr_first_init.sh: SteamVR is the OpenXR runtime (~/.config/openxr/1/active_runtime.json
 # -> /opt/steamvr/steamxr_linuxarm64.json).  Proton's VR helper found none ("xrCreateInstance failed").
 XRJ=$(ls /opt/steamvr/steamxr_linuxarm64.json 2>/dev/null || ls /opt/steamvr/steamxr_linux*.json 2>/dev/null | head -n 1)
@@ -3248,6 +3251,11 @@ if pick:
     comps = []; skipped = []
     isrc = j.get('input_source') or {}
     stick = any(isinstance(d, dict) and d.get('type') == 'joystick' for d in isrc.values())
+    if (isrc.get('/input/dpad_down') or {}).get('side') == 'left':
+        # the Frame has A, B, X and Y on the right and a D-pad on the left: Valve's own Touch mapping is X = down, Y = left.
+        # Fed as x/y, the left buttons did nothing in games and the right A also pressed X.
+        for n in 'xy': src.pop(n)
+        src.update(dpad_down='a', dpad_left='b')
     for path, d in sorted(isrc.items()):
         if not path.startswith('/input/') or not isinstance(d, dict): continue
         n = path.split('/')[-1]; k = src.get(n); ty = d.get('type', '')
