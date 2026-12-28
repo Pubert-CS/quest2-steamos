@@ -3,7 +3,18 @@ from pathlib import Path
 import cairo, socket, base64
 import camera, threading, queue
 W,H=1440,900
+SIDE,FOOT=290,68          # side bar, footer
+X,CW=SIDE+40,W-SIDE-80    # the page's left edge and width
+CARD=(CW-40)/3
 runtime=Path('/run/user/1000')
+# Colours from Steam's style sheets
+PAGE,DARK,DARK2,FOOTER,ROW2,ROW,FOCUS='0e141b','0e141b','171d25','0b0f14','1a2028','23262e','3d4450'
+TEXT,SOFT,DIM='dcdedf','b8bcbf','8b929a'
+FONT='Noto Sans'   # Steam's own, Motiva Sans, is only there in a scrambled form
+# file in /var/lib/q2, name, note, choices, value when there is no file.  settings.py (root) writes them.
+SETTINGS=(('vrscale','Game resolution','Lower runs smoother, higher looks sharper',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'1.0'),
+          ('panelscale','Panel sharpness','Size of the finished picture. 100 % costs the most speed',(('100','100 %'),('80','80 %'),('65','65 %')),'80' if Path('/run/q2-panel80').exists() else '65'),
+          ('ledlevel','Charging light','Brightness of the light on the headset',(('5','Dim'),('25','Medium'),('100','Bright'),('0','Off')),'5'))
 request=runtime/'quest-panel'
 handpath=runtime/'q2-hands.json'
 key=b'local.quest.tools'
@@ -71,6 +82,21 @@ def hide():
             c.sendall(bytes([0x81, 0x80 | len(m)]) + k + bytes(x ^ k[i % 4] for i, x in enumerate(m))); time.sleep(0.1)
     except OSError as e: print('Dashboard close failed',e,flush=True)
 
+def stat(file,default='?'):
+    try:return Path(file).read_text().strip()
+    except OSError:return default
+def size(n):
+    for unit in ('B','KB','MB'):
+        if n<1000:return '%.0f %s'%(n,unit)
+        n/=1000
+    return '%.1f GB'%n
+def temperature():
+    t=stat('/sys/class/power_supply/battery/temp','')
+    return '%.0f °C'%(int(t)/10) if t.lstrip('-').isdigit() else 'Unknown'
+def pager(ui,button,label,count,per):
+    if ui.page:button(X,748,170,56,'Previous','prev')
+    if count>per*(ui.page+1):button(X+CW-170,748,170,56,'Next','next')
+    if count>per:label(X+CW/2-60,784,'Page %d of %d'%(ui.page+1,(count+per-1)//per),23,SOFT)
 def paint(ctx,color):
     ctx.set_source_rgb(*(int(color[i:i+2],16)/255 for i in (0,2,4)))
 def rect(ctx,x,y,w,h,color,r=17):
@@ -79,15 +105,11 @@ def rect(ctx,x,y,w,h,color,r=17):
     for i,(cx,cy) in enumerate([(x+w-r,y+r),(x+w-r,y+h-r),(x+r,y+h-r),(x+r,y+r)]):
         ctx.arc(cx,cy,r,(i-1)*math.pi/2,i*math.pi/2)
     ctx.close_path();ctx.fill()
-def text(ctx,x,y,s,size=26,color='f1f6ff',bold=False):
-    paint(ctx,color)
-    ctx.select_font_face('DejaVu Sans',0,int(bold))
-    ctx.set_font_size(size);ctx.move_to(x,y);ctx.show_text(s)
 def icon():
     surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,160,160)
-    ctx=cairo.Context(surf);rect(ctx,0,0,160,160,'145ddb',34)
-    for x in (32,88):
-        for y in (32,88):rect(ctx,x,y,40,40,'ffffff',10)
+    ctx=cairo.Context(surf);rect(ctx,0,0,160,160,ROW,8)
+    rect(ctx,24,46,112,68,'ffffff',28)
+    for x in (56,104):rect(ctx,x-15,65,30,30,ROW,15)
     return surf
 
 class Panel:
@@ -102,23 +124,38 @@ class Panel:
         self.hand=None
         self.lastpinch=False
         self.cache={}
+        self.asked={}
         self.jobs=queue.Queue(maxsize=12)
         self.changed=threading.Event()
         threading.Thread(target=self.worker,daemon=True).start()
     def navigate(self,path):
         self.tab='Files';self.page=0;self.folder=path;self.preview=None;self.message=''
+    def setting(self,key):
+        if key=='restart':self.message='Restarting SteamVR...'
+        else:
+            name,choices,default=next((n,[v for v,_ in c],d) for k,n,_,c,d in SETTINGS if k==key)
+            now=self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
+            self.asked[key]=choices[(choices.index(now)+1)%len(choices) if now in choices else 0]
+            self.message=''
+        tmp=runtime/'q2-set.tmp'
+        tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key=='restart' else ''))
+        tmp.replace(runtime/'q2-set')
     def activate(self,action):
+        if isinstance(action,tuple) and action[0]=='set':
+            try:self.setting(action[1])
+            except OSError as e:self.message=str(e)[:58]
+            return
         self.focus=-1
         try:
             if isinstance(action,tuple):action=action[1]
             if isinstance(action,Path):
                 if action.is_dir():self.navigate(action)
                 elif action.suffix.lower() in ('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov'):
-                    p=sp.run(['ffmpeg','-v','error','-nostdin','-i',str(action),'-frames:v','1','-vf','scale=1230:540:force_original_aspect_ratio=decrease','-f','image2pipe','-vcodec','png','-'],stdout=sp.PIPE,timeout=6,check=True)
+                    p=sp.run(['ffmpeg','-v','error','-nostdin','-i',str(action),'-frames:v','1','-vf','scale=1070:600:force_original_aspect_ratio=decrease','-f','image2pipe','-vcodec','png','-'],stdout=sp.PIPE,timeout=6,check=True)
                     import io
                     self.preview=cairo.ImageSurface.create_from_png(io.BytesIO(p.stdout))
-                    self.message=action.name[:44]+'   /   Preview'
-                else:self.message=action.name[:38]+'   /   '+str(action.stat().st_size)+' bytes'
+                    self.message=action.name[:60]
+                else:self.message=action.name[:44]+'   '+size(action.stat().st_size)
             elif action in ('Camera','Gallery','Files','Display'):
                 self.tab=action;self.page=0;self.message='';self.preview=None
             elif action in ('photo','record'):
@@ -157,130 +194,168 @@ class Panel:
             k=self.jobs.get()
             try:
                 if k not in self.cache:continue
-                data=sp.check_output(['ffmpeg','-nostdin','-loglevel','error','-threads','1','-i',str(k[0]),'-frames:v','1','-vf','scale=440:240:force_original_aspect_ratio=increase,crop=440:240','-vcodec','png','-threads','1','-f','image2pipe','-'],timeout=4)
+                data=sp.check_output(['ffmpeg','-nostdin','-loglevel','error','-threads','1','-i',str(k[0]),'-frames:v','1','-vf','scale=480:270:force_original_aspect_ratio=increase,crop=480:270','-vcodec','png','-threads','1','-f','image2pipe','-'],timeout=4)
                 img=cairo.ImageSurface.create_from_png(io.BytesIO(data))
                 if k in self.cache:self.cache[k]=img;self.changed.set()
             except Exception:pass
     def draw(self):
+        # Steam's own look (its style sheets): dark page, grey rows, whatever has the focus turns white with dark text.
         self.targets=[]
         surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
         g=cairo.Context(surf)
-        def grad(x,y,w,h,a,b,r=12):
-            pat=cairo.LinearGradient(x,y,x+w,y+h)
-            for i,col in enumerate((a,b)):pat.add_color_stop_rgb(i,*(int(col[k:k+2],16)/255 for k in (0,2,4)))
-            g.save();g.new_sub_path()
-            for i,(xx,yy) in enumerate(((x+w-r,y+r),(x+w-r,y+h-r),(x+r,y+h-r),(x+r,y+r))):g.arc(xx,yy,r,(i-1)*math.pi/2,i*math.pi/2)
-            g.close_path();g.set_source(pat);g.fill();g.restore()
-        def label(x,y,s,size=28,col='f4f8fc',bold=False,limit=0):
+        def label(x,y,s,size=26,col=TEXT,bold=False,limit=0,right=False):
             s=str(s).encode('utf8','replace').decode()
-            g.select_font_face('Noto Sans',0,int(bold));g.set_font_size(size)
+            g.select_font_face(FONT,0,int(bold));g.set_font_size(size)
             if limit and g.text_extents(s)[4]>limit:
                 while s and g.text_extents(s+'…')[4]>limit:s=s[:-1]
                 s+='…'
-            paint(g,col);g.move_to(x,y);g.show_text(s)
+            w=g.text_extents(s)[4]
+            paint(g,col);g.move_to(x-w if right else x,y);g.show_text(s)
+            return w
         def hit(x,y,w,h,a):
             on=len(self.targets)==self.focus
             self.targets.append((x,y,w,h,a))
-            if on:rect(g,x-5,y-5,w+10,h+10,'f5fbff',15)
             return on
-        def button(x,y,w,h,name,a):
+        def button(x,y,w,h,name,a,color=ROW):
             on=hit(x,y,w,h,a)
-            rect(g,x,y,w,h,'1673a9' if on else '30475c',10)
-            label(x+20,y+h/2+9,name,25,'ffffff',True,w-40)
-        def ring(x,y,r,col,width):
-            paint(g,col);g.set_line_width(width);g.arc(x,y,r,0,math.tau);g.stroke()
-        def line(x,y,w):rect(g,x,y,w,2,'344659',0)
-        def stat(file,default='?'):
-            try:return Path(file).read_text().strip()
-            except OSError:return default
-        def card(x,y,item):
+            rect(g,x,y,w,h,'ffffff' if on else color,4)
+            g.select_font_face(FONT,0,1);g.set_font_size(24)
+            tw=min(g.text_extents(name)[4],w-24)
+            label(x+(w-tw)/2,y+h/2+9,name,24,DARK if on else TEXT,True,w-24)
+        def stroke(col,width,*pts):
+            paint(g,col);g.set_line_width(width);g.set_line_cap(1);g.set_line_join(1)
+            g.move_to(*pts[0])
+            for p in pts[1:]:g.line_to(*p)
+            g.stroke()
+        def circle(x,y,r,col,width=0):
+            paint(g,col);g.new_sub_path();g.arc(x,y,r,0,math.tau)
+            if width:g.set_line_width(width);g.stroke()
+            else:g.fill()
+        def glyph(kind,x,y,col,back):   # 32 x 32, centred on x, y
+            if kind=='Camera':
+                rect(g,x-16,y-9,32,22,col,4);rect(g,x-7,y-14,14,8,col,2);circle(x,y+2,6.5,back);circle(x,y+2,3.5,col)
+            elif kind=='Gallery':
+                rect(g,x-16,y-13,32,26,col,4);rect(g,x-13,y-10,26,20,back,2)
+                stroke(col,3,(x-11,y+7),(x-3,y-2),(x+2,y+3),(x+6,y-1),(x+11,y+7));circle(x+6,y-5,2.5,col)
+            elif kind=='Files':
+                rect(g,x-16,y-12,15,9,col,3);rect(g,x-16,y-8,32,21,col,3)
+            elif kind=='Display':
+                rect(g,x-16,y-9,32,19,col,8);circle(x-7,y,4,back);circle(x+7,y,4,back)
+            elif kind=='file':
+                rect(g,x-11,y-14,22,28,col,3)
+                for i in range(3):stroke(back,2,(x-6,y-6+6*i),(x+6,y-6+6*i))
+        def hint(x,name,word):   # right to left, as in Steam's footer
+            x-=label(x,874,word,21,TEXT,True,right=True)+12
+            for n in reversed(name):
+                circle(x-15,866,15,TEXT)
+                g.select_font_face(FONT,0,1);g.set_font_size(20);tw=g.text_extents(n)[4]
+                label(x-15-tw/2,873,n,20,DARK,True);x-=38
+            return x-14
+        def card(x,y,w,item):
+            h=w*9/16
             stamp,p=item
-            on=hit(x,y,431,249,('preview',p))
-            rect(g,x,y,431,249,'186a96' if on else '25384b',11)
+            on=hit(x,y,w,h+46,('preview',p))
+            if on:rect(g,x-5,y-5,w+10,h+10,'ffffff',6)
+            rect(g,x,y,w,h,ROW,3)
             im=self.thumbnail(p,stamp)
             if im:
-                g.save();g.rectangle(x+2,y+2,427,182);g.clip();g.set_source_surface(im,x-4,y-27);g.paint();g.restore()
-            else:label(x+138,y+104,'Preview',27,'96afc6')
-            video=p.suffix.lower() in ('.mp4','.mkv')
-            rect(g,x+15,y+14,110,38,'101c2b',7)
-            label(x+29,y+41,'VIDEO' if video else 'PHOTO',21,'e3f5ff',True)
-            label(x+20,y+226,time.strftime('%b %d, %Y    %H:%M',time.localtime(stamp)),24,'e5f0fb',True)
-        grad(0,0,W,H,'1b3046','101721',0)
-        rect(g,0,0,W,108,'101923',0)
-        ring(68,53,23,'64ccff',6);ring(68,53,9,'64ccff',4)
-        label(110,66,'Quest 2',36,'ffffff',True)
-        for i,(t,name) in enumerate(zip(('Camera','Gallery','Files','Display'),('Capture','Gallery','Files','Headset'))):
-            x=344+196*i
-            on=hit(x,18,182,70,t)
-            rect(g,x,18,182,70,'156b9f' if on else '23384b' if self.tab==t else '101923',10)
-            label(x+28,63,name,27,'ffffff' if self.tab==t or on else 'adc1d3',True)
-            if self.tab==t:rect(g,x+24,98,134,5,'53caff',2)
+                g.save();g.rectangle(x,y,w,h);g.clip();g.translate(x,y);g.scale(w/im.get_width(),h/im.get_height())
+                g.set_source_surface(im,0,0);g.paint();g.restore()
+            else:glyph('Gallery',x+w/2,y+h/2,DIM,ROW)
+            if p.suffix.lower() in ('.mp4','.mkv'):
+                circle(x+w/2,y+h/2,27,DARK);paint(g,'ffffff')
+                g.move_to(x+w/2-8,y+h/2-13);g.line_to(x+w/2+14,y+h/2);g.line_to(x+w/2-8,y+h/2+13);g.close_path();g.fill()
+            label(x,y+h+33,time.strftime('%b %d, %Y   %H:%M',time.localtime(stamp)),21,TEXT if on else SOFT,False,w)
+        def title(s,note=''):
+            w=label(X,86,s,36,'ffffff',True)
+            if note:label(X+w+20,86,note,23,DIM)
+        rect(g,0,0,W,H,PAGE,0)
+        rect(g,0,0,SIDE,H-FOOT,DARK2,0)
+        label(36,84,'Quest 2',32,'ffffff',True)
+        for i,(t,name) in enumerate((('Camera','Capture'),('Gallery','Media'),('Files','Files'),('Display','Settings'))):
+            y=128+72*i
+            on=hit(16,y,SIDE-32,62,t)
+            back='ffffff' if on else ROW if self.tab==t else DARK2
+            rect(g,16,y,SIDE-32,62,back,4)
+            col=DARK if on else 'ffffff' if self.tab==t else SOFT
+            glyph(t,54,y+31,col,back);label(88,y+40,name,26,col,self.tab==t or on)
         rec=camera.active()
-        label(1175,63,'● REC' if rec else time.strftime('%H:%M'),26,'ff8383' if rec else 'c2d3e4',True)
-        label(1300,63,stat('/sys/class/power_supply/battery/capacity')+'%',25,'9de6ce',True)
+        # battery and time, bottom of the side bar
+        cap=stat('/sys/class/power_supply/battery/capacity','0')
+        level=min(100,int(cap)) if cap.isdigit() else 0
+        paint(g,SOFT);g.set_line_width(2.5);g.rectangle(38,768,40,20);g.stroke();rect(g,79,773,4,10,SOFT,1)
+        rect(g,41,771,max(2,34*level/100),14,'ff5c5c' if level<=15 else SOFT,1)
+        label(96,787,cap+'%',23,SOFT);label(SIDE-34,787,time.strftime('%H:%M'),23,SOFT,right=True)
+        if rec:circle(48,730,9,'ff5c5c');label(70,738,'Recording',23,TEXT,True)
         if self.preview:
-            button(46,133,210,63,'‹   Back','back')
-            label(290,175,self.message,27,'cedfed',False,1030)
-            g.set_source_surface(self.preview,(W-self.preview.get_width())/2,214+(540-self.preview.get_height())/2);g.paint()
+            title('Media');im=self.preview;k=min(CW/im.get_width(),600/im.get_height())
+            w,h=im.get_width()*k,im.get_height()*k
+            g.save();g.translate(X+(CW-w)/2,122+(600-h)/2);g.scale(k,k);g.set_source_surface(im,0,0);g.paint();g.restore()
+            button(X,748,170,56,'Back','back');label(X+196,784,self.message,23,SOFT,False,CW-200)
         elif self.tab=='Camera':
-            label(46,182,'Capture',42,'ffffff',True)
-            label(914,178,'One eye    /    Silent video    /    15 fps',24,'b3cadc')
-            for i,(name,bind,a) in enumerate((('Take screenshot','Right grip  +  A','photo'),('Stop recording' if rec else 'Record video','Right grip  +  B','record'))):
-                x=46+687*i
-                on=hit(x,216,661,221,a)
-                grad(x,216,661,221,*((('17669b','183e65') if not i else ('783743','422439') if rec else ('364d72','253451')) if not on else ('118acf','135586')))
-                cx=x+107
-                ring(cx,326,55,'dbefff',5)
-                if i:
-                    if rec:rect(g,cx-25,301,50,50,'ff6868',7)
-                    else:rect(g,cx-39,287,78,78,'ff7275',39)
-                else:
-                    rect(g,cx-36,303,72,49,'e9f9ff',8);rect(g,cx-16,295,32,15,'e9f9ff',4);ring(cx,327,14,'165985',6)
-                label(x+197,317,name,37,'ffffff',True)
-                label(x+199,366,bind,27,'d7e9fa')
-            label(46,508,'Recent captures',32,'ffffff',True)
-            button(1173,458,221,62,'View gallery  ›','Gallery')
+            title('Capture','One eye, videos have no sound')
+            for i,(name,bind,a) in enumerate((('Take screenshot','Right grip + A','photo'),('Stop recording' if rec else 'Record video','Right grip + B','record'))):
+                w=(CW-20)/2;x=X+i*(w+20);on=hit(x,124,w,170,a)
+                rect(g,x,124,w,170,'ffffff' if on else ROW,4)
+                ink=DARK if on else 'ffffff';circle(x+78,209,38,ink,4)
+                if i:rect(g,x+62,193,32,32,'ff5c5c',4) if rec else circle(x+78,209,22,'ff5c5c')
+                else:glyph('Camera',x+78,208,ink,'ffffff' if on else ROW)
+                label(x+146,204,name,29,ink,True,w-160);label(x+146,240,bind,23,DARK if on else SOFT)
+            label(X,362,'Recent',28,'ffffff',True)
             items=self.media()[:3]
-            for i,item in enumerate(items):card(46+i*458,544,item)
-            if not items:label(46,645,'Your screenshots and recordings will appear here.',28,'b2c8db')
+            for i,item in enumerate(items):card(X+i*(CARD+20),394,CARD,item)
+            if items:button(X,664,220,56,'View all media','Gallery')
+            else:label(X,424,'Your screenshots and recordings will appear here.',25,SOFT)
         elif self.tab=='Gallery':
             items=self.media();self.page=min(self.page,max(0,(len(items)-1)//6))
-            label(46,185,'Gallery',41,'ffffff',True)
-            label(260,181,str(len(items))+' captures',26,'bed2e3')
-            if self.page:button(914,135,216,64,'‹   Previous','prev')
-            if len(items)>6*(self.page+1):button(1156,135,238,64,'Next   ›','next')
-            for i,item in enumerate(items[6*self.page:6*self.page+6]):card(46+i%3*458,227+i//3*286,item)
-            if not items:label(46,315,'No captures yet',29,'b4c9dc')
+            title('Media','%d item%s'%(len(items),'' if len(items)==1 else 's'))
+            for i,item in enumerate(items[6*self.page:6*self.page+6]):card(X+i%3*(CARD+20),124+i//3*262,CARD,item)
+            if not items:label(X,160,'No screenshots or recordings yet.',25,SOFT)
+            pager(self,button,label,len(items),6)
         elif self.tab=='Files':
-            for i,(name,a) in enumerate((('‹   Up','back'),('Home',Path.home()),('Downloads',Path.home()/'Downloads'),('Pictures',camera.PHOTO),('Videos',camera.VIDEO),('Desktop','desktop'))):
-                button(46+i*227,139,212,64,name,a)
-            label(48,258,str(self.folder),26,'b5d6eb',False,1310)
+            title('Files')
+            for i,(name,a) in enumerate((('Up','back'),('Home',Path.home()),('Downloads',Path.home()/'Downloads'),('Pictures',camera.PHOTO),('Videos',camera.VIDEO),('Desktop','desktop'))):
+                button(X+i*(CW+12)/6,122,(CW+12)/6-12,56,name,a)
+            label(X,220,self.folder,22,DIM,False,CW)
             try:entries=sorted((p for p in self.folder.iterdir() if not p.name.startswith('.') and not p.is_symlink() and (p.is_file() or p.is_dir())),key=lambda p:(not p.is_dir(),p.name.casefold()))
             except OSError:entries=[];self.message='Folder unavailable'
-            self.page=min(self.page,max(0,(len(entries)-1)//5))
-            for i,p in enumerate(entries[self.page*5:self.page*5+5]):
-                y=286+83*i;on=hit(46,y,1348,72,p)
-                rect(g,46,y,1348,72,'166da1' if on else '25384b',8)
-                label(72,y+47,'DIR' if p.is_dir() else 'FILE',22,'80d6ff',True)
-                label(190,y+47,p.name,27,'ffffff',False,1120)
-                if p.is_dir():label(1330,y+49,'›',38)
-            if not entries:label(46,352,'Empty folder',28,'acbfd1')
-            if self.page:button(46,718,220,63,'‹   Previous','prev')
-            if len(entries)>5*(self.page+1):button(1174,718,220,63,'Next   ›','next')
-            label(614,760,'Page %d of %d'%(self.page+1,max(1,(len(entries)+4)//5)),25,'c4d4e4')
+            self.page=min(self.page,max(0,(len(entries)-1)//6))
+            for i,p in enumerate(entries[self.page*6:self.page*6+6]):
+                y=242+80*i;on=hit(X,y,CW,72,p);back='ffffff' if on else ROW;ink=DARK if on else TEXT
+                rect(g,X,y,CW,72,back,4)
+                glyph('Files' if p.is_dir() else 'file',X+42,y+36,ink if on else SOFT,back)
+                label(X+86,y+45,p.name,25,ink,False,CW-300)
+                if p.is_dir():stroke(ink,3,(X+CW-36,y+26),(X+CW-26,y+36),(X+CW-36,y+46))
+                else:
+                    try:label(X+CW-28,y+45,size(p.stat().st_size),22,DARK if on else DIM,right=True)
+                    except OSError:pass
+            if not entries:label(X,280,'This folder is empty.',25,SOFT)
+            pager(self,button,label,len(entries),6)
         else:
+            title('Settings')
+            for i,(key,name,note,choices,default) in enumerate(SETTINGS):
+                y=120+94*i;on=hit(X,y,CW,84,('set',key))
+                rect(g,X,y,CW,84,FOCUS if on else ROW2,4)
+                label(X+24,y+37,name,26,'ffffff' if on else TEXT,on);label(X+24,y+66,note,20,SOFT)
+                v=self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
+                word=dict(choices).get(v,v+' %')
+                rect(g,X+CW-274,y+15,250,54,'ffffff' if on else ROW,4);label(X+CW-250,y+50,word,24,DARK if on else TEXT,True,190)
+                c=DARK if on else SOFT;stroke(c,3,(X+CW-56,y+38),(X+CW-48,y+46),(X+CW-40,y+38))
+            y=120+94*len(SETTINGS)
+            button(X,y+2,300,58,'Restart SteamVR',('set','restart'))
+            if set(self.asked)-{'ledlevel'}:label(X+324,y+39,'Restart SteamVR to see the picture changes',22,'ffc82c')
             pos=stat('/run/q2ipdpos');mode=hz='Unknown'
             for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
                 if 'vr display connected: ' in ln:mode=ln.split('connected: ')[1].split()[0]
                 if 'refresh rate ' in ln:hz=ln.split('refresh rate ')[1].split(' (')[0]
-            label(46,184,'Headset',42,'ffffff',True)
-            for i,(title,value) in enumerate((('Panel output', 'Native  •  1832 × 1920 per eye' if mode=='1920x3664' else mode),('Refresh rate',hz),('Lens position',pos+'    /    '+{'1':'58','2':'63','3':'68'}.get(pos,'?')+' mm'),('Storage available','%.1f GiB'%(shutil.disk_usage(Path.home()).free/(1<<30))),('Input','Touch controllers'),('Hand tracking','Unavailable on this build'))):
-                y=212+i*86
-                label(50,y+53,title,28,'b7cde0');label(614,y+53,value,29,'eef7ff',True);line(46,y+80,1348)
-            label(48,783,'Restart SteamVR after adjusting the lens slider.',26,'a5c8df')
-        rect(g,0,820,W,80,'0e1721',0)
-        label(48,871,self.message if self.message and not self.preview else 'X  /  Y     Move focus',24,'bdd2e6',True,720)
-        label(962,871,'A    Select',25,'e3f1fb',True);label(1194,871,'B    Close',25,'e3f1fb',True)
+            y+=106;label(X,y,'About this headset',28,'ffffff',True)
+            for i,(k,v) in enumerate(row for row in (('Picture drawn at',mode.replace('x',' x ')),('Refresh rate',hz),('Lens position',pos+'   '+{'1':'58','2':'63','3':'68'}.get(pos,'?')+' mm'),
+                                      ('Free storage','%.1f GB'%(shutil.disk_usage(Path.home()).free/1e9)),('Hand tracking','Not available'),('Battery heat',temperature())) if row[1]!='Unknown'):
+                x=X+i%2*(CW/2+10);yy=y+46+i//2*46
+                label(x,yy,k,23,DIM);label(x+220,yy,v,23,TEXT,False,CW/2-230)
+        rect(g,0,H-FOOT,W,FOOT,FOOTER,0)
+        label(36,874,self.message if self.message and not self.preview else '',22,TEXT,False,760)
+        x=hint(W-36,'B','CLOSE');x=hint(x,'A','SELECT');hint(x,'XY','MOVE')
         if self.focus>=len(self.targets):self.focus=-1
         return surf
     def point(self,x,y,click):
@@ -343,7 +418,7 @@ def main():
         if action=='Hands':action='Display'   # its page went; the Headset page shows the hand tracking state
         if action:
             if action in ('Camera','Gallery','Files','Display'):
-                manual_until=time.monotonic()+3;ui.activate(action);ui.focus=4 if action in ('Camera','Files') else (1 if action=='Gallery' else 3);api.show(key)
+                manual_until=time.monotonic()+3;ui.activate(action);ui.focus=4;api.show(key)
                 print('Shown',action,api.visible(api.main),flush=True)
             elif action=='close':api.hide(api.main)
             elif action=='prev' and visible and ui.targets:ui.focus=(ui.focus-1)%len(ui.targets)

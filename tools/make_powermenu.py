@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws the power menu's pictures (panel, tile highlight, centre dot) and puts them into q2vrdash in image/src/init/init.
-Needs Pillow and any sans-serif .ttf:  python tools/make_powermenu.py [font.ttf]"""
+Steam's colours: page 171d25, tiles 23262e, text dcdedf, white focus.  Needs Pillow and any sans-serif .ttf:  python tools/make_powermenu.py [font.ttf]"""
 import base64, io, re, sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -13,11 +13,11 @@ def pic(w, h, draw, colors):
     b = io.BytesIO(); im.save(b, 'PNG', optimize=True); return base64.b64encode(b.getvalue()).decode()
 def sc(*v): return [x * S for x in v]
 def panel(d):
-    f = lambda px: ImageFont.truetype(FONT, px * S); fg = (240, 240, 240, 255); w = 9 * S
-    d.rounded_rectangle(sc(0, 0, W - 1, H - 1), 36 * S, fill=(24, 26, 30, 240))
+    f = lambda px: ImageFont.truetype(FONT, px * S); fg = (220, 222, 223, 255); w = 9 * S
+    d.rounded_rectangle(sc(0, 0, W - 1, H - 1), 8 * S, fill=(23, 29, 37, 250))
     d.text(sc(W / 2, 66), 'Power', font=f(52), fill=fg, anchor='mm')
     for x, name in zip(TX, ('SteamVR menu', 'Shut down', 'Restart', 'Cancel')):
-        d.rounded_rectangle(sc(x, TY, x + TW, TY + TH), 24 * S, fill=(52, 56, 64, 255))
+        d.rounded_rectangle(sc(x, TY, x + TW, TY + TH), 6 * S, fill=(35, 38, 46, 255))
         cx, cy, r = x + TW / 2, TY + 115, 48; box = sc(cx - r, cy - r, cx + r, cy + r)
         if name == 'SteamVR menu':
             for dx in (-46, 6):
@@ -29,7 +29,7 @@ def panel(d):
         else: d.line(sc(cx - 36, cy - 36, cx + 36, cy + 36), fg, w); d.line(sc(cx - 36, cy + 36, cx + 36, cy - 36), fg, w)
         d.text(sc(cx, TY + 235), name, font=f(44), fill=fg, anchor='mm')
 pics = {'PANEL_PNG': pic(W, H, panel, 32),
-        'TILE_PNG': pic(TW, TH, lambda d: d.rounded_rectangle(sc(0, 0, TW - 1, TH - 1), 24 * S, fill=(120, 170, 255, 90)), 16),
+        'TILE_PNG': pic(TW, TH, lambda d: d.rounded_rectangle(sc(0, 0, TW - 1, TH - 1), 6 * S, fill=(255, 255, 255, 50), outline=(255, 255, 255, 255), width=6 * S), 16),
         'DOT_PNG': pic(64, 64, lambda d: (d.ellipse(sc(2, 2, 61, 61), fill=(0, 0, 0, 150)), d.ellipse(sc(10, 10, 53, 53), fill=(255, 255, 255, 255))), 16)}
 p = Path(__file__).resolve().parent.parent / 'image/src/init/init'; s = p.read_text(encoding='utf-8')
 for k, v in pics.items():

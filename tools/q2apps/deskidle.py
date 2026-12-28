@@ -24,11 +24,12 @@ def apply(stop,found,kill=os.kill):
 def main():
     if len(sys.argv)>1 and sys.argv[1]=='resume':return apply(False,blitters())
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
-    was=False
+    was=False;due=0
     while True:
         now=vr_has_panel()
-        # Look at the processes on a change, and while VR runs in case a new blitter was started.
-        if now or was:apply(now,blitters())
+        # Reading 650 processes takes 40 ms: only on a change, and now and then during VR in case a new blitter was started.
+        if now!=was or now and time.monotonic()>=due:
+            apply(now,blitters());due=time.monotonic()+15
         was=now
         time.sleep(1)
 if __name__=='__main__':main()

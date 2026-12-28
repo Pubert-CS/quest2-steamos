@@ -56,6 +56,17 @@ def buttons(path=Path('/usr/bin/q2vrtest')):
         tmp.write_text(s.replace(STICK,STICK+XY));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
         return True
     except OSError as e:print('Left X/Y:',e,flush=True);return False
+STILL="""else sed -i '/^  POWERJSON$/d' "$CFG/steamvr.vrsettings"; fi"""
+STILL60="""else sed -i 's/^  POWERJSON$/  "power": { "turnOffScreensTimeout": 60 },/' "$CFG/steamvr.vrsettings"; fi"""
+def standby(path=Path('/usr/bin/q2vrtest')):
+    # SteamVR is not told that the headset is worn: after 5 s with the head held still it stopped the picture.
+    try:
+        s=path.read_text()
+        if s.count(STILL)!=1:return False
+        tmp=path.with_name(path.name+'.new')
+        tmp.write_text(s.replace(STILL,STILL60));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
+        return True
+    except OSError as e:print('Standby time:',e,flush=True);return False
 def legacy_input(vr=Path('/opt/steamvr')):
     # SteamVR looks for config/legacy_actions.json from its program folder: without it, games on the older input
     # system get no buttons, triggers or sticks at all.
@@ -69,6 +80,7 @@ def main():
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)
+    if standby():print('Standby: after 60 s without movement',flush=True)
     if Path('/var/lib/q2/stock-runtime').exists():return
     print('Quest runtime:',', '.join(install()) or 'nothing to replace',flush=True)
 if __name__=='__main__':main()

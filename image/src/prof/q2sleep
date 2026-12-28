@@ -655,15 +655,40 @@ class SleepSession:
             self.save_undo()
             drm_atomic(fd, off)
             self.log('picture off (%d planes)' % len(save), to_kmsg=True)
-            crtc = dict((i, v) for i, v in save[0][1])[drm_planes(fd)[save[0][0]]['CRTC_ID'][0]]
-            active = drm_props(fd, crtc, 0xcccccccc, {}).get('ACTIVE')
-            if active and active[1]:
-                self.undo['crtc'] = [crtc, active[0]]
-                self.save_undo()
-                drm_atomic(fd, [[crtc, [[active[0], 0]]]], modeset=True)
-                self.log('panel off', to_kmsg=True)
+            self.crtc_off(fd, dict((i, v) for i, v in save[0][1])[drm_planes(fd)[save[0][0]]['CRTC_ID'][0]])
         finally:
             os.close(fd)
+
+    def crtc_off(self, fd, crtc):
+        active = drm_props(fd, crtc, 0xcccccccc, {}).get('ACTIVE')
+        if active and active[1]:
+            self.undo['crtc'] = [crtc, active[0]]
+            self.save_undo()
+            drm_atomic(fd, [[crtc, [[active[0], 0]]]], modeset=True)
+            self.log('panel off', to_kmsg=True)
+
+    def crtc_used(self):
+        """The CRTC that shows the picture (asked before PAUSE, which takes the planes off it), or None."""
+        try:
+            fd = self.drm_open()
+            try:
+                return next((pr['CRTC_ID'][1] for _, pr in sorted(drm_planes(fd).items()) if 'CRTC_ID' in pr and pr['CRTC_ID'][1]), None)
+            finally:
+                os.close(fd)
+        except (OSError, AttributeError) as e:
+            self.log('panel: %s' % e)
+            return None
+
+    def panel_off(self, crtc):
+        """After PAUSE: q2kmsd took the picture away, but the panel is still on, glows and gets warm."""
+        try:
+            fd = self.drm_open()
+            try:
+                self.crtc_off(fd, crtc)
+            finally:
+                os.close(fd)
+        except (OSError, AttributeError) as e:
+            self.log('panel stays on: %s' % e, to_kmsg=True)
 
     def planes_on(self):
         def once(what, f):
@@ -683,7 +708,8 @@ class SleepSession:
         if self.undo['crtc']:
             crtc, prop = self.undo['crtc']
             once('panel on again', lambda fd: drm_atomic(fd, [[crtc, [[prop, 1]]]], modeset=True))
-        once('picture on again', lambda fd: drm_atomic(fd, self.undo['planes']))
+        if self.undo['planes']:
+            once('picture on again', lambda fd: drm_atomic(fd, self.undo['planes']))
 
     def backlight_off(self):
         d = self.p('/sys/class/backlight')
@@ -761,7 +787,7 @@ class SleepSession:
             rc, _, err = self._run(['systemctl', 'start', '--no-block', 'q2-island.service'], timeout=15)
             self.log('tracking started again (rc=%d %s)' % (rc, err.strip()[-160:]))
         step('power settings', lambda: knobs(False))
-        if self.undo['planes']:
+        if self.undo['planes'] or self.undo['crtc']:
             step('picture', self.planes_on)   # before SteamVR draws again
         step('apps', self.thaw_apps)
         if self.undo['kms']:
@@ -918,6 +944,7 @@ class SleepSession:
             # The marks are made before the change: a signal in between then undoes a little too much, never too little.
             self.undo['kms'] = True
             self.save_undo()
+            crtc = self.crtc_used()
             ok, msg = self.kms_ctl('PAUSE', timeout=4.0, tries=3)
             self.kms_blanked = ok
             dark = self.backlight_off()
@@ -940,6 +967,8 @@ class SleepSession:
                         self.log('picture stays on: %s' % e, to_kmsg=True)
                 self.gpu_idle()
                 self.cpu_idle()
+            if ok and crtc:
+                self.panel_off(crtc)
             prox_fd = self.open_prox() if self.flag_on('sleepprox') else None
             self.drain_fds(in_fds)
             self.set_state('standby')

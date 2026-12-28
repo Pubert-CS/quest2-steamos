@@ -41,3 +41,11 @@ with tempfile.TemporaryDirectory() as t:
             ns = {'j': {'input_source': prof}, 'prof': '', 'print': lambda *a: None}
             exec('if 1:\n' + text, ns); assert set(ns['comps']) == {'/input/' + w for w in want}, ns['comps']
 print('runtime: ok')
+# standby after 60 s instead of 5: once, in the older image's script; the current init has it already
+import tempfile as _t; from pathlib import Path
+_f = Path(_t.mkdtemp()) / 'q2vrtest'; _i = (Path(__file__).resolve().parent.parent / 'image/src/init/init').read_text(encoding='utf-8')
+import importlib.util as _u
+_s = _u.spec_from_file_location('rt', Path(__file__).resolve().parent / 'q2apps/runtime.py'); _m = _u.module_from_spec(_s); _s.loader.exec_module(_m)
+_f.write_text('a\n' + _m.STILL + '\nb\n'); assert _m.standby(_f) and _f.read_text() == 'a\n' + _m.STILL60 + '\nb\n' and not _m.standby(_f)
+assert _i.count(_m.STILL60) == 1 and _m.STILL not in _i
+print('standby time: ok')

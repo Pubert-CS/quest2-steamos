@@ -177,6 +177,12 @@ for fail in (0, 2):
 s = old_kmsd(script={5: KEY(116)}, flags={'sleepnofreeze': ''}); s.run_standby(); assert not s.commits
 s = old_kmsd(script={5: KEY(116)}); s.drm_open = lambda: 1 / 0 if 0 else (_ for _ in ()).throw(OSError('gone')); assert s.run_standby() == 0; check_awake(s)
 s = old_kmsd(script={5: RuntimeError}); s.run_standby(); assert [c[0] for c in s.commits] == [OFFP, POFF, PON, ONP]; check_awake(s)
+# a q2kmsd with PAUSE: it takes the picture away, q2sleep switches the panel off after that and on again before "ON"
+for flags in ({}, {'sleepnofreeze': ''}):
+    s = old_kmsd(script={5: KEY(116)}, flags=flags); s.kms_ctl = types.MethodType(Fake.kms_ctl, s)
+    real, order = q.drm_atomic, []; q.drm_atomic = lambda *a, **k: (real(*a, **k), order.append(len(s.kms)))
+    assert s.run_standby() == 0 and [c[0] for c in s.commits] == [POFF, PON] and order == [1, 1] and s.kms[-1][0] == 'ON', (s.commits, order)
+s = old_kmsd(script={5: RuntimeError}); s.kms_ctl = types.MethodType(Fake.kms_ctl, s); s.run_standby(); assert [c[0] for c in s.commits] == [POFF, PON]; check_awake(s)
 # sound that was off stays off
 s = world(script={5: KEY(116)}); s.muted = True; s.run_standby(); assert s.muted
 # sleepnofreeze

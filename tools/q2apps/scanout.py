@@ -17,6 +17,13 @@ def active(fd):
         if crtc and fb:return fb
     raise RuntimeError('No active plane')
 
+def mapping(fd,fb):
+    _,w,h,p,bpp,depth,handle=ioctl(fd,0xad,'7I',fb,0,0,0,0,0,0)
+    if not (handle and bpp==32 and 0<w<=1920 and 0<h<=3664 and w*4<=p<=8192):
+        raise RuntimeError('Unsupported scanout format')
+    _,_,off=ioctl(fd,0xb3,'IIQ',handle,0,0)
+    return w,h//2,p,mmap.mmap(fd,p*(h//2),flags=mmap.MAP_SHARED,prot=mmap.PROT_READ,offset=off)
+
 def serve(conn):
     cache={}
     with open('/dev/dri/card0','rb+',buffering=0) as dev:
@@ -24,17 +31,18 @@ def serve(conn):
         fcntl.ioctl(fd,0x4010640d,struct.pack('<QQ',2,1))
         conn.settimeout(4)
         while conn.recv(1)==b'F':
-            fb=active(fd)
-            if fb not in cache:
-                _,w,h,p,bpp,depth,handle=ioctl(fd,0xad,'7I',fb,0,0,0,0,0,0)
-                if not (handle and bpp==32 and 0<w<=1920 and 0<h<=3664 and w*4<=p<=8192):
-                    raise RuntimeError('Unsupported scanout format')
-                _,_,off=ioctl(fd,0xb3,'IIQ',handle,0,0)
-                buf=mmap.mmap(fd,p*(h//2),flags=mmap.MAP_SHARED,prot=mmap.PROT_READ,offset=off)
-                cache[fb]=(w,h//2,p,buf)
-            w,h,p,buf=cache[fb]
+            # SteamVR draws into this buffer again soon after it left the screen, and the display's memory is slow to read
+            # (20 to 50 ms): read too late, the picture had black lines.  So start right after a new picture came up, and
+            # send only when it is copied.  One more try if that copy was a slow one.
+            for attempt in range(2):
+                fb=old=active(fd);end=time.monotonic()+.03   # nothing new: standby, no hurry then
+                while fb==old and time.monotonic()<end:time.sleep(.001);fb=active(fd)
+                if fb not in cache:cache[fb]=mapping(fd,fb)
+                w,h,p,buf=cache[fb]
+                start=time.monotonic();data=buf[:]
+                if fb==old or time.monotonic()-start<.034:break
             conn.sendall(struct.pack('<III',w,h,p))
-            conn.sendall(buf)
+            conn.sendall(data)
             if len(cache)>12:return
 
 if __name__=='__main__':

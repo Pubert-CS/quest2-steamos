@@ -14,7 +14,7 @@ LOCK=RUN/'q2-record'
 FPS=15
 
 def notify(text):
-    sp.Popen(['notify-send','Quest Camera',text])
+    sp.Popen(['timeout','5','notify-send','Quest Camera',text],stdout=sp.DEVNULL,stderr=sp.DEVNULL)   # waits for ever when no desktop answers
 
 def active():
     with LOCK.open('a') as f:
