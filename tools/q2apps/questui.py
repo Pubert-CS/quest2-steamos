@@ -169,7 +169,8 @@ class Panel:
     def start_apk(self,path):
         if not (STEAM/'steamapps/common/Lepton/lepton').exists():self.message='Install Lepton Development in Steam first';return
         tmp=runtime/'q2-apk.tmp';tmp.write_text(str(path));tmp.replace(runtime/'q2-apk')
-        self.message='Starting %s, about a minute'%path.stem[:28]
+        self.message='Starting '+path.stem[:28]
+        if hasattr(self,'launched'):self.launched(path.stem)
     def steam(self,url,name):
         sp.Popen(['steam','steam://'+url],env=ENV,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
         self.message='Opening '+name[:40]

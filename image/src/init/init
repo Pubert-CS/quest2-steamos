@@ -3163,7 +3163,7 @@ for sec, vals in old.items():
     tgt = new.setdefault(sec, {})
     if not isinstance(tgt, dict): continue
     for k, v in vals.items():
-        if k not in tgt: tgt[k] = v; kept += 1
+        if k not in tgt and k != 'blocked_by_safe_mode': tgt[k] = v; kept += 1   # one crash would block our only headset driver for good
 json.dump(new, open(new_p, 'w'), indent=3, sort_keys=True)
 print(kept)
 Q2MERGE_EOF

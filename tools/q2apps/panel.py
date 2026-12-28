@@ -49,6 +49,10 @@ class Overlay:
         self.check(fn(52,integer,u,ptr)(self.main,(c.c_float*2)(W,H)))
         self.check(fn(11,integer,u,integer,c.c_bool)(self.main,1<<21,True))   # cairo's colours are multiplied by alpha
         self.scale=fn(66,integer,u,ptr,ptr)
+        addr=lib.VR_GetGenericInterface(b'FnTable:IVRApplications_007',c.byref(err))
+        table=c.cast(addr,c.POINTER(ptr)) if addr and not err.value else None
+        self.scene=c.CFUNCTYPE(integer)(table[29]) if table else lambda:0
+        self.scene_state=c.CFUNCTYPE(c.c_int)(table[25]) if table else lambda:0
     def texture(self):
         # One permanent GPU image for the panel.  SetOverlayRaw drops the old picture before the new one is there, so the
         # panel vanished for a frame at every change.  Without Vulkan it still works, with that flicker.
@@ -164,6 +168,37 @@ class Overlay:
                 x,y=struct.unpack_from('<ff',buf,12)
                 yield x,height-y,typ==301
 
+class Launch:
+    """An APK on its way: says how far it is, and puts the menu away: when the game reaches SteamVR (with the
+    menu open it loads 10 s longer) and once more when its picture is there."""
+    def __init__(self,unit=Path('/sys/fs/cgroup/system.slice/q2-apk-game.service'),error=Path('/run/q2-apk-error')):
+        self.unit,self.error=unit,error;self.began=self.told=0;self.name='';self.up=self.met=False;self.ident=self.inode();self.old=0;self.since=0
+    def start(self,name,now,scene):
+        self.began=self.told=now;self.name=name[:28];self.up=self.met=False;self.old=scene;self.ident=self.inode();self.since=time.time()-.1
+    def inode(self):
+        try:return self.unit.stat().st_ino
+        except OSError:return None
+    def step(self,now,scene,running):
+        """(close the menu, text or None).  scene: process of the game SteamVR shows, running: it has drawn something"""
+        if now-self.told<.5:return False,None
+        self.told=now
+        if not self.began:   # started some other way than from this panel
+            ident=self.inode();new=ident not in (None,self.ident);self.ident=ident
+            if new:self.start('the app',now,scene);self.up=True
+            return False,None
+        took=int(now-self.began)
+        try:text=self.error.read_text().strip()[-80:] if self.error.stat().st_mtime>=self.since else ''
+        except OSError:text=''
+        if text:self.began=0;return False,text
+        ident=self.inode()
+        if ident is not None and ident!=self.ident:self.up=True;self.ident=ident   # not the game that was open before
+        if self.up and ident is None:self.began=0;return False,self.name+' closed before it was ready'
+        if self.up and scene and scene!=self.old:
+            if running:self.began=0;return True,''
+            if not self.met:self.met=True;return True,None
+        if took>240 or not self.up and took>45:self.began=0;return False,self.name+' did not start'
+        return False,'Starting %s, %d s'%(self.name,took//5*5)
+
 def hide():
     # desk-438: ShowDashboard(NULL) closed the menu in older SteamVR; 2.17 only ever opens with it.  Its own dashboard page
     # closes on this message, sent the way that page's scripts do: the web socket of vrserver on this machine
@@ -183,6 +218,7 @@ def show_steam(api,ui):
 def main():
     api=Overlay();ui=Panel();ui.hide=lambda:api.hide(api.main)
     ui.eye_test=api.eye_test;ui.show_steam=lambda:show_steam(api,ui)
+    game=Launch();ui.launched=lambda name:game.start(name,time.monotonic(),api.scene())
     ui.focus=0;quest=ui.style=='quest';shown=False;hidden=False
     if quest:api.make_bar();api.submit(api.bar,ui.draw_bar())
     print('Menu style:',ui.style,flush=True)
@@ -190,6 +226,7 @@ def main():
     oldvis=None;oldrec=None;minute=barminute=None;was_open=False;manual_until=0
     again=0;retry=0   # SteamVR ignores a request to open that comes while the menu is still closing
     first=quest;settled=0;began=time.monotonic()   # Steam puts its own page up when it joins, seconds after SteamVR started
+    closing=closed=0
     clicked=selected=0   # one press of A can arrive both as a laser click and as the shortcut
     while Path('/tmp/q2vr/pid').exists():
         opened=api.dashboard()
@@ -212,6 +249,10 @@ def main():
                 api.fn(44,integer,u)(api.bar);shown=False;ui.shut=False;ui.bar[1]=-1
             if ui.shut!=hidden:hidden=ui.shut;api.fn(16,integer,u,c.c_float)(api.main,0.0 if hidden else 1.0)
         was_open=opened
+        close,text=game.step(time.monotonic(),api.scene(),api.scene_state()==3)
+        if text is not None and text!=ui.message:ui.message=text;ui.changed.set()
+        if close:print('Game loads, menu closes' if game.began else 'Game ready',flush=True);again=0;first=False;closing=time.monotonic()+5
+        if opened and closed<time.monotonic()<closing:closed=time.monotonic()+1.5;hide()   # Steam's page may be the open one
         if opened:manual_until=0
         if first:
             now=time.monotonic()

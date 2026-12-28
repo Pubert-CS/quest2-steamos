@@ -51,3 +51,9 @@ _s = _u.spec_from_file_location('rt', Path(__file__).resolve().parent / 'q2apps/
 _f.write_text('a\n' + _m.STILL + '\nb\n'); assert _m.standby(_f) and _f.read_text() == 'a\n' + _m.STILL60 + '\nb\n' and not _m.standby(_f)
 assert _i.count(_m.STILL60) == 1 and _m.STILL not in _i
 print('standby time: ok')
+# a crash of SteamVR must not block the headset driver for good
+_f.write_text('a\n' + _m.KEPT + 'b\n'); assert _m.safe_mode(_f) and not _m.safe_mode(_f)
+assert "k != 'blocked_by_safe_mode'" in _f.read_text() and "k != 'blocked_by_safe_mode'" in _i and _m.KEPT not in _i
+_g = {}; exec('def f(old, new):\n    kept = 0\n    for sec, vals in old.items():\n        tgt = new.setdefault(sec, {})\n        for k, v in vals.items():\n    ' + _f.read_text().split('\n')[1] + '\n    return new', _g)
+assert _g['f']({'d': {'blocked_by_safe_mode': True, 'x': 1, 'y': 2}}, {'d': {'y': 3}}) == {'d': {'x': 1, 'y': 3}}
+print('safe mode: ok')

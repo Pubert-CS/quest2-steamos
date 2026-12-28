@@ -19,6 +19,7 @@ HOME = Path('/home/steamos')
 STEAM = HOME / '.local/share/Steam'
 LEPTON = STEAM / 'steamapps/common/Lepton/lepton'
 REQUEST = Path('/run/user/1000/q2-apk')
+ERROR = Path('/run/q2-apk-error')   # shown by the panel
 HERE = Path(__file__).resolve().parent
 LAYER = Path('/usr/share/q2quest')
 UNIT = 'q2-apk-game'
@@ -88,7 +89,8 @@ def command(apk, folder, number, quest, loader, steam_env, steam_limits):
     if loader:
         env['LEPTON_Q2_XRLOADER'] = loader
     return ['systemd-run', '--unit=' + UNIT, '--collect', '-p', 'User=steamos', '-p', 'Group=steamos', '-p', 'Delegate=yes',
-            '-p', 'KillMode=mixed', '-p', 'TimeoutStopSec=25', *steam_limits,
+            '-p', 'KillMode=mixed', '-p', 'CPUAffinity=0-6',   # services get 1-4 here: slow; 7 stays SteamVR's
+            '-p', 'TimeoutStopSec=25', *steam_limits,
             *(x for k, v in env.items() for x in ('-E', f'{k}={v}')),
             '/bin/bash', '-c', WRAPPER, str(LEPTON), 'waitforexitandrun', '--', str(apk)]
 
@@ -146,7 +148,12 @@ def main():
         return
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split() or os.getuid():
         parser.error('Run as root on a Quest 2')
-    launch(args.apk or take_request())
+    ERROR.unlink(missing_ok=True)
+    try:
+        launch(args.apk or take_request())
+    except (ValueError, RuntimeError, OSError, zipfile.BadZipFile, sp.SubprocessError) as error:
+        ERROR.write_text('Could not start it' if isinstance(error, sp.SubprocessError) else str(error))
+        raise
 
 
 if __name__ == '__main__':

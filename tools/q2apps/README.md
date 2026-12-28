@@ -26,7 +26,7 @@ For the older Quest 2 image, copy the contents of the Q2VRDASH_EOF heredoc from 
 
 ## Quest APKs
 
-Install **Lepton Development** from the Steam library once. Then open Files in the Quest panel and choose an `.apk`; it starts in VR in about a minute (longer the first time). From a root shell: `python3 /opt/q2apps/apk.py /home/steamos/Downloads/Game.apk`, and `systemctl stop q2-apk-game` ends it.
+Install **Lepton Development** from the Steam library once. Then open Files in the Quest panel and choose an `.apk`; it starts in VR in 30-35 s, up to a minute right after SteamVR has started or the first time (measured with one game: 34 s, 53 s right after a restart; about 140 s before). The panel shows the progress or the error, and the menu closes by itself when the game reaches SteamVR: the game loads about 10 s faster without it. From a root shell: `python3 /opt/q2apps/apk.py /home/steamos/Downloads/Game.apk`, and `systemctl stop q2-apk-game` ends it.
 
 `apk.py` runs Valve's Lepton the way Steam does, with a private app ID per file name, so the install and the save data are kept. For these launches only:
 
@@ -37,3 +37,9 @@ Install **Lepton Development** from the Steam library once. Then open Files in t
 `lepton-patch.sh` is made from the image's `init` by `tools/make_lepton_patch.py` and redoes the port's Lepton edits, which are otherwise missing until a reboot after Steam installs or updates Lepton.
 
 Limits: apps that need the Meta account, store or platform services do not work, nor do passthrough, hand and body tracking through Meta extensions. Memory is tight: large games swap.
+
+What makes games start faster and take input:
+
+- `vrmem.py` shrinks a 256 MB upload buffer that every SteamVR program holds (64 MB; 128 MB in the compositor): over 1 GB more free memory. Only the exact SteamVR files it knows are changed; `touch /var/lib/q2/novrmem` and reboot puts the originals back
+- `driver_q2hmd.so` tells SteamVR whether the headset is worn (moved within the last 60 s). Without that a head held still cost the game its focus and with it the controllers. `Q2VR_WORN=0` turns it off. A headset lying on a table counts as not worn, so a game waits there
+- `runtime.py` keeps SteamVR from blocking the headset driver for good after one crash (`blocked_by_safe_mode`)
