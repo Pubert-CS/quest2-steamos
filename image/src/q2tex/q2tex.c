@@ -1,4 +1,4 @@
-// q2tex: one permanent Vulkan image for an OpenVR overlay, updated in place.
+// q2tex: permanent Vulkan images for OpenVR overlays (up to SLOTS), updated in place.
 // SetOverlayRaw makes SteamVR drop the old picture before the new one is loaded: the panel vanished for a frame at every
 // change.  SetOverlayTexture with an image of our own does not.
 //
@@ -18,8 +18,8 @@ typedef struct {   // vr::VRVulkanTextureData_t
 } VRTex;
 
 static VkInstance inst; static VkPhysicalDevice phys; static VkDevice dev; static VkQueue queue; static uint32_t family;
-static VkImage image; static VkBuffer stage; static uint8_t *map; static VkCommandPool pool; static VkCommandBuffer cmd;
-static VkFence fence; static uint32_t W, H; static int fresh;
+#define SLOTS 4
+static struct slot { VkImage image; VkBuffer stage; uint8_t *map; VkCommandPool pool; VkCommandBuffer cmd; VkFence fence; uint32_t w, h; int fresh; } S[SLOTS];
 static VkExtensionProperties props[512];
 
 static uint32_t pick(const char *const *want, uint32_t n, const char **out, uint32_t have) {
@@ -36,8 +36,7 @@ static uint32_t memtype(uint32_t bits, VkMemoryPropertyFlags f) {
 }
 #define T(x) do { VkResult r = (x); if (r) return -(__LINE__ * 1000) + (int)(r < 0 && r > -500 ? r : 0); } while (0)
 
-// 0, or minus (line * 1000 + Vulkan error)
-int q2tex_init(uint32_t w, uint32_t h, VRTex *t) {
+static int open_device(void) {
   static const char *const ie[] = {"VK_KHR_get_physical_device_properties2", "VK_KHR_external_memory_capabilities",
     "VK_KHR_external_semaphore_capabilities", "VK_KHR_external_fence_capabilities"};
   static const char *const de[] = {"VK_KHR_external_memory", "VK_KHR_external_memory_fd", "VK_KHR_external_semaphore",
@@ -46,7 +45,6 @@ int q2tex_init(uint32_t w, uint32_t h, VRTex *t) {
     "VK_KHR_image_format_list", "VK_KHR_bind_memory2", "VK_KHR_sampler_ycbcr_conversion", "VK_KHR_maintenance1",
     "VK_EXT_queue_family_foreign", "VK_KHR_timeline_semaphore"};
   const char *on[32]; uint32_t n = 512;
-  W = w; H = h;
   vkEnumerateInstanceExtensionProperties(0, &n, props);
   VkApplicationInfo ai = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "q2panel", .apiVersion = VK_API_VERSION_1_2};
   VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai,
@@ -64,50 +62,60 @@ int q2tex_init(uint32_t w, uint32_t h, VRTex *t) {
     .enabledExtensionCount = pick(de, sizeof de / sizeof *de, on, n), .ppEnabledExtensionNames = on};
   T(vkCreateDevice(phys, &dc, 0, &dev));
   vkGetDeviceQueue(dev, family, 0, &queue);
+  return 0;
+}
+
+// Slot i becomes a w x h image.  0, or minus (line * 1000 + Vulkan error)
+int q2tex_init(uint32_t i, uint32_t w, uint32_t h, VRTex *t) {
+  if (i >= SLOTS || S[i].map) return -3;
+  if (!queue) { int e = open_device(); if (e) return e; }
+  struct slot *s = &S[i]; s->w = w; s->h = h;
 
   VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_SRGB,
     .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = 1, .tiling = VK_IMAGE_TILING_OPTIMAL,
     .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-  T(vkCreateImage(dev, &ii, 0, &image));
-  VkMemoryRequirements mr; vkGetImageMemoryRequirements(dev, image, &mr);
+  T(vkCreateImage(dev, &ii, 0, &s->image));
+  VkMemoryRequirements mr; vkGetImageMemoryRequirements(dev, s->image, &mr);
   VkDeviceMemory mem;
   VkMemoryAllocateInfo ma = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-  T(vkAllocateMemory(dev, &ma, 0, &mem)); T(vkBindImageMemory(dev, image, mem, 0));
+  T(vkAllocateMemory(dev, &ma, 0, &mem)); T(vkBindImageMemory(dev, s->image, mem, 0));
   VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)w * h * 4, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
-  T(vkCreateBuffer(dev, &bi, 0, &stage)); vkGetBufferMemoryRequirements(dev, stage, &mr);
+  T(vkCreateBuffer(dev, &bi, 0, &s->stage)); vkGetBufferMemoryRequirements(dev, s->stage, &mr);
   ma.allocationSize = mr.size; ma.memoryTypeIndex = memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  T(vkAllocateMemory(dev, &ma, 0, &mem)); T(vkBindBufferMemory(dev, stage, mem, 0)); T(vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&map));
+  T(vkAllocateMemory(dev, &ma, 0, &mem)); T(vkBindBufferMemory(dev, s->stage, mem, 0)); T(vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&s->map));
   VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = family};
-  T(vkCreateCommandPool(dev, &pi, 0, &pool));
-  VkCommandBufferAllocateInfo ca = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1};
-  T(vkAllocateCommandBuffers(dev, &ca, &cmd));
+  T(vkCreateCommandPool(dev, &pi, 0, &s->pool));
+  VkCommandBufferAllocateInfo ca = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = s->pool, .commandBufferCount = 1};
+  T(vkAllocateCommandBuffers(dev, &ca, &s->cmd));
   VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
-  T(vkCreateFence(dev, &fi, 0, &fence));
-  fresh = 1;
-  *t = (VRTex){(uint64_t)image, dev, phys, inst, queue, family, w, h, ii.format, 1};
+  T(vkCreateFence(dev, &fi, 0, &s->fence));
+  s->fresh = 1;
+  *t = (VRTex){(uint64_t)s->image, dev, phys, inst, queue, family, w, h, ii.format, 1};
   return 0;
 }
 
-// The whole picture, BGRA rows of `stride` bytes.  Follow it with SetOverlayTexture.
-int q2tex_update(const uint8_t *src, uint32_t stride) {
-  T(vkWaitForFences(dev, 1, &fence, 1, 1000000000ull)); T(vkResetFences(dev, 1, &fence));
-  if (stride == W * 4) memcpy(map, src, (size_t)stride * H);
-  else for (uint32_t y = 0; y < H; y++) memcpy(map + (size_t)y * W * 4, src + (size_t)y * stride, W * 4);
+// The whole picture of slot i, BGRA rows of `stride` bytes.  Follow it with SetOverlayTexture.
+int q2tex_update(uint32_t i, const uint8_t *src, uint32_t stride) {
+  if (i >= SLOTS || !S[i].map) return -3;
+  struct slot *s = &S[i];
+  T(vkWaitForFences(dev, 1, &s->fence, 1, 1000000000ull)); T(vkResetFences(dev, 1, &s->fence));
+  if (stride == s->w * 4) memcpy(s->map, src, (size_t)stride * s->h);
+  else for (uint32_t y = 0; y < s->h; y++) memcpy(s->map + (size_t)y * s->w * 4, src + (size_t)y * stride, s->w * 4);
   VkCommandBufferBeginInfo b = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-  T(vkBeginCommandBuffer(cmd, &b));
-  VkImageMemoryBarrier m = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = fresh ? 0 : VK_ACCESS_TRANSFER_READ_BIT,
+  T(vkBeginCommandBuffer(s->cmd, &b));
+  VkImageMemoryBarrier m = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = s->fresh ? 0 : VK_ACCESS_TRANSFER_READ_BIT,
     .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image,
+    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = s->image,
     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &m);
-  VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {W, H, 1}};
-  vkCmdCopyBufferToImage(cmd, stage, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+  vkCmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &m);
+  VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {s->w, s->h, 1}};
+  vkCmdCopyBufferToImage(s->cmd, s->stage, s->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
   m.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; m.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
   m.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; m.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;   // what OpenVR expects
-  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &m);
-  T(vkEndCommandBuffer(cmd));
-  VkSubmitInfo s = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
-  T(vkQueueSubmit(queue, 1, &s, fence));
-  fresh = 0;
+  vkCmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &m);
+  T(vkEndCommandBuffer(s->cmd));
+  VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &s->cmd};
+  T(vkQueueSubmit(queue, 1, &si, s->fence));
+  s->fresh = 0;
   return 0;
 }

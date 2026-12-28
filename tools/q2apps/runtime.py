@@ -84,6 +84,12 @@ def main():
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)
     if standby():print('Standby: after 60 s without movement',flush=True)
+    try:
+        import settings
+        settings.frame_models()
+        f=Path('/var/lib/q2/uistyle')
+        if settings.menu_css(f.read_text().strip() if f.exists() else 'quest'):print('Menu style: SteamVR window buttons set',flush=True)
+    except Exception as e:print('Menu style:',e,flush=True)
     if Path('/var/lib/q2/stock-runtime').exists():return
     if install(dst=Path('/usr/bin'),files=DASHBOARD):print('Quest 2 dashboard updated',flush=True)
     print('Quest runtime:',', '.join(install()) or 'nothing to replace',flush=True)

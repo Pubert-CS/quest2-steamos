@@ -1,4 +1,5 @@
-"""The Quest panel's pages: a rounded window over a floating bar, in the manner of the Quest's own menus.
+"""The Quest panel's pages in two styles: Quest (a window with a title strip, and a bar of its own) and Steam (Steam's colours, no bar:
+Steam's own is there).
 
 Everything is drawn here with cairo; nothing is copied from Meta.  panel.py shows the picture in SteamVR.
 """
@@ -7,22 +8,25 @@ from pathlib import Path
 import cairo
 import camera
 W,H=1440,900
-WIN=780                   # height of the window; the bar floats below it
+WIN=780                   # height of the pages; below them the title strip (Quest) or the page tabs (Steam)
 X,CW=48,W-96              # the page's left edge and width
-BAR=(150,804,W-300,88)
+STRIP=812
+DW,DH=1180,204            # the Quest bar's picture: names on top, then the bar
 GAP=20
 CARD=(CW-2*GAP)/3
 runtime=Path('/run/user/1000')
 STEAM=Path.home()/'.local/share/Steam'
 ENV=dict(os.environ)      # for the programs the panel starts, before panel.py adds its Vulkan settings
-BG,TILE,TILE2,BARC='1c1e22','2a2d33','3b3f47','2a2d33'
-BLUE,RED,GREEN,AMBER='2b7fff','f0474c','35c26b','ffc24b'
-TEXT,SOFT,DIM='f3f5f8','b7bcc6','8b919c'
+THEMES={'quest':dict(BG='28353e',TILE='3a4852',TILE2='51606b',LOW='07161f',BLUE='0a78f0',TEXT='f5f8fa',SOFT='bcc8cf',DIM='91a0a9'),
+        'steam':dict(BG='0e141b',TILE='23262e',TILE2='3d4450',LOW='0b0f14',BLUE='1a9fff',TEXT='dcdedf',SOFT='b8bcbf',DIM='8b929a')}
+RED,GREEN,AMBER='f0474c','35c26b','ffc24b'
+COLOURS={'steam':'2196d6','store':'e08a12','Gallery':'9a68d8','Camera':'e0579a','Files':'18a5a0','Display':'33a866'}   # the bar's icons
 FONT='Noto Sans'
-TABS=(('Apps','App Library'),('Camera','Camera'),('Gallery','Gallery'),('Files','Files'),('Display','Settings'))
+TABS=(('Apps','App Library'),('Quick','Quick settings'),('Camera','Camera'),('Gallery','Gallery'),('Files','Files'),('Display','Settings'))
 PICTURES=('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov')
 # file in /var/lib/q2, name, note, choices, value when there is no file.  settings.py (root) writes them.
-SETTINGS=(('vrscale','Game resolution','Lower runs smoother, higher looks sharper',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'1.0'),
+SETTINGS=(('uistyle','Menu style','Quest or Steam: the menus and the controllers in your hands. Restarts SteamVR',(('quest','Quest'),('steam','Steam')),'quest'),
+          ('vrscale','Game resolution','Lower runs smoother, higher looks sharper',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'1.0'),
           ('panelscale','Display sharpness','Size of the finished picture. 100 % costs the most speed',(('100','100 %'),('80','80 %'),('65','65 %')),'80' if Path('/run/q2-panel80').exists() else '65'),
           ('ledlevel','Charging light','Brightness of the light on the headset',(('5','Dim'),('25','Medium'),('100','Bright'),('0','Off')),'5'))
 
@@ -41,15 +45,16 @@ def mix(a,b,f):
     return ''.join('%02x'%round(int(a[i:i+2],16)*(1-f)+int(b[i:i+2],16)*f) for i in (0,2,4))
 def paint(g,color,alpha=1):
     g.set_source_rgba(*(int(color[i:i+2],16)/255 for i in (0,2,4)),alpha)
-def shape(g,x,y,w,h,r):
+def outline(g,x,y,w,h,r):
     r=min(r,w/2,h/2);g.new_sub_path()
     for i,(cx,cy) in enumerate([(x+w-r,y+r),(x+w-r,y+h-r),(x+r,y+h-r),(x+r,y+r)]):
         g.arc(cx,cy,r,(i-1)*math.pi/2,i*math.pi/2)
     g.close_path()
-def rect(g,x,y,w,h,color,r=17,alpha=1):
-    paint(g,color,alpha);shape(g,x,y,w,h,r);g.fill()
+def box(g,x,y,w,h,color,r=17,alpha=1):
+    paint(g,color,alpha);outline(g,x,y,w,h,r);g.fill()
+rect=box
 def icon():
-    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,160,160)
+    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,160,160);TILE=THEMES['quest']['TILE']
     g=cairo.Context(surf);rect(g,0,0,160,160,TILE,44)
     rect(g,24,46,112,68,'ffffff',28)
     for x in (56,104):rect(g,x-15,65,30,30,TILE,15)
@@ -88,7 +93,13 @@ class Panel:
         self.lastpinch=False
         self.at=None
         self.listed=(-9,[])
-        self.volume=None;self.muted=False;self.wifi=None
+        self.style=stat('/var/lib/q2/uistyle','quest');self.style=self.style if self.style in THEMES else 'quest'
+        self.away=False       # Steam's page is open
+        self.want=False       # a page was chosen: show the window
+        self.shut=False       # the window was closed, the Quest bar stays
+        self.sure=-9          # when a change of style was asked for the first time
+        self.bar=[[],-1,{},False,time.monotonic()]   # the Quest bar's targets, focus, glow, moving, stamp
+        self.volume=None;self.muted=False;self.wifi=None;self.mic=None
         self.cache={}
         self.asked={}
         self.awake=threading.Event()
@@ -103,14 +114,16 @@ class Panel:
     def watch(self):
         while True:
             self.awake.wait()
-            old=(self.volume,self.muted,self.wifi)
+            old=(self.volume,self.muted,self.wifi,self.mic)
             out=self.run('wpctl','get-volume','@DEFAULT_AUDIO_SINK@');m=re.search(r'([\d.]+)',out)
             if m:self.volume=min(1,float(m[1]));self.muted='MUTED' in out
-            self.wifi=None
+            out=self.run('wpctl','get-volume','@DEFAULT_AUDIO_SOURCE@');self.mic='MUTED' not in out if 'Volume' in out else None
+            wifi=None
             for l in self.run('nmcli','-t','-f','ACTIVE,SIGNAL,SSID','dev','wifi','list','--rescan','no').splitlines():
                 if l.startswith('yes:'):
-                    s,n=l[4:].split(':',1);self.wifi=(n.replace('\\:',':'),int(s) if s.isdigit() else 0)
-            if old!=(self.volume,self.muted,self.wifi):self.changed.set()
+                    s,n=l[4:].split(':',1);wifi=(n.replace('\\:',':'),int(s) if s.isdigit() else 0)
+            self.wifi=wifi
+            if old!=(self.volume,self.muted,self.wifi,self.mic):self.changed.set()
             time.sleep(5)
     def set_volume(self,v):
         self.volume=min(1,max(0,round(v,2)));self.muted=False
@@ -131,7 +144,7 @@ class Panel:
             except OSError:found=[]
             for p in found:out.append((p.stem,'Quest APK',('apk',p),('apk',p,p.stat().st_mtime)))
         out.sort(key=lambda a:a[0].casefold())
-        out+=[('Steam library','Steam',('steam','open/games','Steam'),'Apps'),('Steam store','Steam',('steam','store','Steam store'),'store'),
+        out+=[('Steam library','Steam',('steam','open/games','Steam'),'steam'),('Steam store','Steam',('steam','store','Steam store'),'store'),
                     ('Camera','Quest 2','Camera','Camera'),('Gallery','Quest 2','Gallery','Gallery'),('Files','Quest 2','Files','Files'),
                     ('Quick settings','Quest 2','Quick','Quick'),('Settings','Quest 2','Display','Display')]
         self.listed=(time.monotonic(),out);return out
@@ -139,14 +152,19 @@ class Panel:
     def navigate(self,path):
         self.tab='Files';self.page=0;self.folder=path;self.preview=None;self.message=''
     def setting(self,key):
-        if key=='restart':self.message='Restarting SteamVR...'
+        if key=='uistyle':
+            other='steam' if self.style=='quest' else 'quest';name=dict(SETTINGS[0][3])[other]
+            if time.monotonic()-self.sure>6:
+                self.sure=time.monotonic();self.message='Press again for %s style. SteamVR restarts and closes games'%name;return
+            self.sure=-9;self.asked[key]=other;self.message='Switching to %s style, about a minute'%name
+        elif key=='restart':self.message='Restarting SteamVR...'
         else:
             choices,default=next(([v for v,_ in c],d) for k,_,_,c,d in SETTINGS if k==key)
             now=self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
             self.asked[key]=choices[(choices.index(now)+1)%len(choices) if now in choices else 0]
             self.message=''
         tmp=runtime/'q2-set.tmp'
-        tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key=='restart' else ''))
+        tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key in ('restart','uistyle') else ''))
         tmp.replace(runtime/'q2-set')
     def start_apk(self,path):
         if not (STEAM/'steamapps/common/Lepton/lepton').exists():self.message='Install Lepton Development in Steam first';return
@@ -171,6 +189,13 @@ class Panel:
                 return
             if kind=='steam':self.steam(*action[1:]);return
             if kind=='apk':self.start_apk(action[1]);return
+            if action in ('shut','mini'):
+                self.shut=True;self.focus=-1
+                if action=='shut':self.tab='Apps';self.page=0;self.preview=None
+                return
+            if action=='mic':
+                if self.mic is None:self.message='No microphone found';return
+                self.mic=not self.mic;self.quiet('wpctl','set-mute','@DEFAULT_AUDIO_SOURCE@','0' if self.mic else '1');return
             if action=='mute':
                 self.muted=not self.muted;self.quiet('wpctl','set-mute','@DEFAULT_AUDIO_SINK@','1' if self.muted else '0');return
             self.focus=-1
@@ -183,7 +208,7 @@ class Panel:
                 elif action.suffix.lower()=='.apk':self.start_apk(action)
                 else:self.message=action.name[:44]+'   '+size(action.stat().st_size)
             elif action in ('Apps','Camera','Gallery','Files','Display','Quick'):
-                self.tab=action;self.page=0;self.message='';self.preview=None
+                self.tab=action;self.page=0;self.message='';self.preview=None;self.shut=False;self.want=True
             elif action in ('photo','record'):
                 camera.launch(action)
                 self.message='Saving screenshot' if action=='photo' else 'Updating recording'
@@ -234,11 +259,23 @@ class Panel:
                 if k in self.cache:self.cache[k]=img;self.changed.set()
             except Exception as e:print('picture',k,e,flush=True)
     # ---- drawing
-    def draw(self):
+    def draw(self):return self.paint(False)
+    def draw_bar(self):
+        keep=[self.targets,self.focus,self.glow,self.moving,self.stamp]
+        self.targets,self.focus,self.glow,self.moving,self.stamp=self.bar
+        try:return self.paint(True)
+        finally:
+            self.bar=[self.targets,self.focus,self.glow,self.moving,self.stamp]
+            self.targets,self.focus,self.glow,self.moving,self.stamp=keep
+    def paint(self,bar):
+        quest=self.style=='quest'
+        BG,TILE,TILE2,LOW,BLUE,TEXT,SOFT,DIM=(THEMES[self.style][k] for k in ('BG','TILE','TILE2','LOW','BLUE','TEXT','SOFT','DIM'))
+        def shape(g,x,y,w,h,r):outline(g,x,y,w,h,r if quest else min(r,4))
+        def rect(g,x,y,w,h,color,r=17,alpha=1):box(g,x,y,w,h,color,r if quest else min(r,4),alpha)
         now=time.monotonic();step=min(.1,now-self.stamp);self.stamp=now
         self.targets=[];self.moving=False
         lit={}
-        surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
+        surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,*((DW,DH) if bar else (W,H)))
         g=cairo.Context(surf)
         def face(size,weight=0):
             g.select_font_face(FONT+(' Medium' if weight==1 else ''),0,int(weight==2));g.set_font_size(size)
@@ -254,7 +291,7 @@ class Panel:
             """Registers a target and returns how lit it is, 0 to 1."""
             on=len(self.targets)==self.focus
             self.targets.append((x,y,w,h,a))
-            k=(self.tab,str(a),int(x),int(y));f=self.glow.get(k,0)
+            k=('bar' if bar else self.tab,str(a),int(x),int(y));f=self.glow.get(k,0)
             f=min(1,f+step/.10) if on else max(0,f-step/.16)
             if f:lit[k]=f
             if f!=(1 if on else 0):self.moving=True
@@ -306,6 +343,11 @@ class Panel:
                 circle(-8,0,7,col,3);circle(8,0,7,col,3)
             elif kind=='restart':
                 circle(0,0,11,col,3.4,-.4,4.6);g.move_to(4,-17);g.line_to(4,-5);g.line_to(-5,-11);g.close_path();paint(g,col);g.fill()
+            elif kind=='mic':
+                rect(g,-5,-15,10,18,col,5);circle(0,-2,10,col,3,.25,math.pi-.25);stroke(col,3,(0,8),(0,14))
+                if self.mic is not True:stroke(RED,3.4,(-12,-13),(12,13))
+            elif kind=='style':
+                rect(g,-15,-13,13,11,col,3);rect(g,1,-13,14,11,col,3);rect(g,-15,1,13,12,col,3);rect(g,1,1,14,12,col,3)
             elif kind=='record':circle(0,0,14,col,3);circle(0,0,8,RED)
             elif kind=='stop':circle(0,0,14,col,3);rect(g,-6,-6,12,12,RED,2)
             g.restore()
@@ -342,10 +384,42 @@ class Panel:
             if self.page<n-1:button(X+CW-150,700,150,54,'More','next')
             for i in range(n):circle(W/2+(i-(n-1)/2)*24,727,6 if i==self.page else 4.5,TEXT if i==self.page else TILE2)
 
-        rect(g,0,0,W,WIN,BG,40)
         rec=camera.active()
         cap=stat('/sys/class/power_supply/battery/capacity','0');level=min(100,int(cap)) if cap.isdigit() else 0
         charging=stat('/sys/class/power_supply/battery/status','') in ('Charging','Full')
+        if bar:
+            y=56;h=DH-y-4;cy=y+h/2;box(g,0,y,DW,h,'14323a',30,.97)
+            f=hit(14,y+14,176,h-28,'Quick');tile(14,y+14,176,h-28,f,'3c4c58' if self.tab!='Quick' or self.shut else TILE2,22,2)
+            label(34,y+58,time.strftime('%H:%M'),30,TEXT,1);battery(34,y+88,level,charging,.95);wave(126,y+84,self.wifi[1] if self.wifi else 0,TEXT)
+            if rec:circle(166,y+48,8,RED)
+            pins=[(name,kind,a,pic) for name,kind,a,pic in self.apps() if isinstance(pic,tuple)][:2]
+            icons=[('Steam',('steam','open/games','Steam'),'steam'),('Store',('steam','store','Steam store'),'store'),('Gallery','Gallery','Gallery'),('Camera','Camera','Camera'),('Files','Files','Files')]
+            icons+=[(name,a,pic) for name,_,a,pic in pins]+[None,('Settings','Display','Display'),('App Library','Apps','Apps')]
+            step=104;x=206+(DW-206-14-step*(len(icons)-1)-24)/2
+            for it in icons:
+                if it is None:stroke('3f5c64',2.5,(x+12,y+30),(x+12,DH-34));x+=24;continue
+                name,a,pic=it;f=hit(x+4,y+18,96,h-36,a);e=4*f;on=not self.shut and a==self.tab;ix,iy,iw=x+8-e,cy-44-e,88+2*e
+                if isinstance(pic,tuple):
+                    im=self.picture(pic);box(g,ix,iy,iw,iw,TILE2,24)
+                    if im:
+                        k=iw/im.get_height();g.save();outline(g,ix,iy,iw,iw,24);g.clip();g.translate(ix+(iw-im.get_width()*k)/2,iy);g.scale(k,k)
+                        g.set_source_surface(im,0,0);g.paint();g.restore()
+                    else:label(x+52,cy+16,name[:1].upper(),46,TEXT,2,0,.5)
+                else:
+                    c=mix(COLOURS.get(pic,'3a525c'),'ffffff',.12*f);box(g,ix,iy,iw,iw,c,24);glyph(pic,x+52,cy,'ffffff',c,1.45+.08*f)
+                if on:box(g,x+38,DH-20,28,6,'c9d6db',3)
+                if f:
+                    paint(g,'ffffff',.9*f);g.set_line_width(3);outline(g,ix,iy,iw,iw,24);g.stroke()
+                if f>.5:
+                    face(22,1);w=min(300,g.text_extents(name)[4]);tx=max(w/2+20,min(DW-w/2-20,x+52));box(g,tx-w/2-18,2,w+36,44,'f3f5f8',22);label(tx,31,name,22,'1c1e22',1,300,.5)
+                x+=step
+            self.glow=lit
+            if self.focus>=len(self.targets):self.focus=-1
+            surf.flush();return surf
+        if quest:   # the window, darker strip below
+            outline(g,0,0,W,H,40);g.clip();paint(g,BG);g.paint();paint(g,LOW);g.rectangle(0,STRIP,W,H-STRIP);g.fill();g.reset_clip()
+        else:
+            paint(g,BG);g.paint();paint(g,LOW);g.rectangle(0,STRIP,W,H-STRIP);g.fill()
         if self.preview:
             title('Gallery',getattr(self,'caption',''));im=self.preview;k=min(CW/im.get_width(),570/im.get_height())
             w,h=im.get_width()*k,im.get_height()*k
@@ -368,26 +442,27 @@ class Panel:
             pager(len(items),per)
         elif self.tab=='Quick':
             title('Quick settings',time.strftime('%A, %B %d').replace(' 0',' '))
-            half=(CW-GAP)/2
-            rect(g,X,120,half,150,TILE,26);battery(X+34,195,level,charging,1.9)
-            label(X+134,190,cap+' %',36,TEXT,2);label(X+134,226,'Charging' if charging else 'Headset battery',22,SOFT)
-            x=X+half+GAP;rect(g,x,120,half,150,TILE,26);wave(x+66,195,self.wifi[1] if self.wifi else 0,TEXT)
-            label(x+134,190,self.wifi[0] if self.wifi else 'Not connected',30,TEXT,2,half-160);label(x+134,226,'Wi-Fi, signal %d %%'%self.wifi[1] if self.wifi else 'Wi-Fi',22,SOFT)
-            rect(g,X,290,CW,120,TILE,26)
-            f=hit(X+20,314,72,72,'mute');tile(X+20,314,72,72,f,TILE2,36,3);glyph('mute' if self.muted else 'sound',X+56,350,TEXT,TILE2)
-            f=hit(X+112,314,72,72,('volume',-.1));tile(X+112,314,72,72,f,TILE2,36,3);stroke(TEXT,4,(X+138,350),(X+158,350))
-            bx,bw=X+214,CW-430;f=hit(bx,322,bw,56,('volume',None));v=self.volume or 0
-            rect(g,bx,338-3*f,bw,24+6*f,TILE2,15)
-            rect(g,bx,338-3*f,max(24,bw*v),24+6*f,DIM if self.muted else BLUE,15);circle(bx+max(14,min(bw-14,bw*v)),350,15+3*f,'ffffff')
-            x=bx+bw+30;f=hit(x,314,72,72,('volume',.1));tile(x,314,72,72,f,TILE2,36,3);stroke(TEXT,4,(x+26,350),(x+46,350));stroke(TEXT,4,(x+36,340),(x+36,360))
-            label(X+CW-26,359,'Muted' if self.muted else '%d %%'%round(100*v),24,TEXT,1,0,1)
-            tw=(CW-3*GAP)/4
-            for i,(name,note,kind,a) in enumerate((('Screenshot','Right grip + A','Camera','photo'),('Stop recording' if rec else 'Record video','Right grip + B','stop' if rec else 'record','record'),
-                                            ('Eye test','Left and right picture','eyes','eyes'),('Restart SteamVR','If something is stuck','restart',('set','restart')))):
-                x=X+i*(tw+GAP);f=hit(x,430,tw,200,a);tile(x,430,tw,200,f,TILE,26)
-                circle(x+58,488,32,TILE2);glyph(kind,x+58,488,TEXT,TILE2)
-                label(x+26,564,name,25,TEXT,1,tw-40);label(x+26,596,note,20,SOFT,0,tw-40)
-            button(X,660,260,60,'All settings','Display')
+            tw=(CW-2*GAP)/3;y=122
+            rect(g,X,y,tw,104,TILE,30);battery(X+32,y+52,level,charging,1.5)
+            label(X+112,y+50,cap+' %',29,TEXT,2);label(X+112,y+80,'Charging' if charging else 'Headset battery',20,SOFT)
+            x=X+tw+GAP;w=2*tw+GAP;f=hit(x+100,y,w-250,104,('volume',None));v=self.volume or 0   # the thick bar is the button
+            shape(g,x,y+14,w,76,38);g.save();g.clip();paint(g,TILE);g.paint();paint(g,DIM if self.muted else BLUE);g.rectangle(x,y,100+(w-250)*v,104);g.fill();g.restore()
+            if f:paint(g,'ffffff',.9*f);g.set_line_width(3);shape(g,x,y+14,w,76,38);g.stroke()
+            circle(x+100+(w-250)*v,y+52,27+3*f,'ffffff')
+            f=hit(x+8,y+16,76,72,'mute');circle(x+48,y+52,31,'ffffff',3) if f>.3 else None;glyph('mute' if self.muted else 'sound',x+48,y+52,'ffffff',BLUE)
+            f=hit(x+w-88,y+16,76,72,('volume',.1));c=TILE if v<.96 else BLUE;circle(x+w-48,y+52,31,mix(c,'ffffff',.25*f));stroke('ffffff',4,(x+w-60,y+52),(x+w-36,y+52));stroke('ffffff',4,(x+w-48,y+40),(x+w-48,y+64))
+            y=250;h=210;style=dict(SETTINGS[0][3])[self.style]
+            for i,(name,note,kind,a) in enumerate((('Wi-Fi',self.wifi[0] if self.wifi else 'Not connected','wifi',('steam','open/settings','Steam settings')),
+                                                   ('Menu style',style,'style',('set','uistyle')),('Camera','Screenshots and videos','Camera','Camera'))):
+                x=X+i*(tw+GAP);f=hit(x,y,tw,h,a);tile(x,y,tw,h,f,TILE,34)
+                if kind=='wifi':wave(x+52,y+46,self.wifi[1] if self.wifi else 0,TEXT)
+                else:glyph(kind,x+52,y+52,TEXT,mix(TILE,'ffffff',.10*f),1.15)
+                label(x+30,y+148,name,34,TEXT,1,tw-50);label(x+30,y+180,note,21,SOFT,0,tw-50)
+            y=490;n=6;tw=(CW-(n-1)*16)/n
+            for i,(name,kind,a,on) in enumerate((('Microphone','mic','mic',self.mic),('Screenshot','Camera','photo',False),('Stop' if rec else 'Record','stop' if rec else 'record','record',rec),
+                                              ('Eye test','eyes','eyes',False),('Restart SteamVR','restart',('set','restart'),False),('All settings','Display','Display',False))):
+                x=X+i*(tw+16);c=BLUE if on else TILE;f=hit(x,y,tw,84,a);tile(x,y,tw,84,f,c,42,3);glyph(kind,x+tw/2,y+42,TEXT,mix(c,'ffffff',.10*f),1.1)
+                label(x+tw/2,y+116,name,20,SOFT,0,tw,.5)
         elif self.tab=='Camera':
             title('Camera','One eye, videos have no sound')
             for i,(name,bind,a,kind) in enumerate((('Take screenshot','Right grip + A','photo','Camera'),('Stop recording' if rec else 'Record video','Right grip + B','record','stop' if rec else 'record'))):
@@ -425,48 +500,59 @@ class Panel:
         else:
             title('Settings')
             for i,(key,name,note,choices,default) in enumerate(SETTINGS):
-                y=116+100*i;f=hit(X,y,CW,88,('set',key));tile(X,y,CW,88,f,TILE,24,3)
-                label(X+30,y+39,name,25,TEXT,1);label(X+30,y+68,note,20,SOFT)
-                v=self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
-                rect(g,X+CW-210,y+18,184,52,mix(TILE2,BLUE,f),26);label(X+CW-118,y+52,dict(choices).get(v,v+' %'),23,TEXT,1,160,.5)
-            y=120+100*len(SETTINGS)
+                y=112+88*i;f=hit(X,y,CW,78,('set',key));tile(X,y,CW,78,f,TILE,24,3)
+                label(X+30,y+35,name,25,TEXT,1);label(X+30,y+63,note,20,SOFT)
+                v=self.style if key=='uistyle' else self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
+                rect(g,X+CW-210,y+14,184,50,mix(TILE2,BLUE,f),25);label(X+CW-118,y+47,dict(choices).get(v,v+' %'),23,TEXT,1,160,.5)
+            y=110+88*len(SETTINGS)
             button(X,y+2,270,56,'Restart SteamVR',('set','restart'));button(X+290,y+2,230,56,'Test eye order','eyes')
-            if set(self.asked)-{'ledlevel'}:label(X+548,y+38,'Restart SteamVR to apply picture changes',21,AMBER)
+            if set(self.asked)-{'ledlevel','uistyle'}:label(X+548,y+38,'Restart SteamVR to apply picture changes',21,AMBER)
             pos=stat('/run/q2ipdpos');mode=hz='Unknown'
             for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
                 if 'vr display connected: ' in ln:mode=ln.split('connected: ')[1].split()[0]
                 if 'refresh rate ' in ln:hz=ln.split('refresh rate ')[1].split(' (')[0]
-            y+=84;rect(g,X,y,CW,234,TILE,26);label(X+30,y+48,'About this headset',25,TEXT,2)
+            y+=76;rect(g,X,y,CW,222,TILE,26);label(X+30,y+44,'About this headset',25,TEXT,2)
             for i,(k,v) in enumerate(row for row in (('Picture drawn at',mode.replace('x',' x ')),('Refresh rate',hz),('Lens position',pos+'   '+{'1':'58','2':'63','3':'68'}.get(pos,'?')+' mm'),
                                       ('Free storage','%.1f GB'%(shutil.disk_usage(Path.home()).free/1e9)),('Hand tracking','Not available'),('Battery heat',temperature())) if row[1]!='Unknown'):
-                x=X+30+i%2*(CW/2);yy=y+98+i//2*46
+                x=X+30+i%2*(CW/2);yy=y+92+i//2*44
                 label(x,yy,k,22,DIM);label(x+220,yy,v,22,TEXT,0,CW/2-260)
         # what just happened, for six seconds
         if self.message!=self.said[0]:self.said=(self.message,now)
         if self.message and not self.preview and now-self.said[1]<6:
-            face(23,1);w=min(900,g.text_extents(self.message)[4]);rect(g,W/2-w/2-34,WIN-92,w+68,62,'f3f5f8',31);label(W/2,WIN-53,self.message,23,BG,1,900,.5)
-        # the floating bar: time, battery and Wi-Fi (quick settings), pages, Steam
-        bx,by,bw,bh=BAR;rect(g,bx,by,bw,bh,BARC,44);rect(g,bx+1,by+1,bw-2,bh-2,BARC,43)
-        paint(g,'ffffff',.10);g.set_line_width(2);shape(g,bx+1,by+1,bw-2,bh-2,43);g.stroke()
-        f=hit(bx+10,by+10,286,bh-20,'Quick');q=self.tab=='Quick' and not self.preview
-        tile(bx+10,by+10,286,bh-20,f,TILE2 if q else BARC,34,2);cy=by+bh/2
-        label(bx+34,cy+9,time.strftime('%H:%M'),26,TEXT,2);wave(bx+140,cy-3,self.wifi[1] if self.wifi else 0,TEXT)
-        battery(bx+176,cy,level,charging);label(bx+226,cy+8,cap+'%',21,SOFT)
-        n=len(TABS);sx=W/2+52
-        for i,(t,name) in enumerate(TABS):
-            x=sx+(i-(n-1)/2)*92;f=hit(x-36,cy-36,72,72,t);on=self.tab==t;e=3*f
-            c=BLUE if on else mix(TILE2,'ffffff',.12*f);circle(x,cy,33+e,c);glyph(t,x,cy,'ffffff',c,.95+.08*f)
-            if f:
-                circle(x,cy,33+e,'ffffff',3)
-                if f>.5:face(20,1);w=g.text_extents(name)[4];rect(g,x-w/2-18,WIN-50,w+36,42,'f3f5f8',21);label(x,WIN-22,name,20,BG,1,0,.5)
-        if rec:circle(bx+bw-190,cy,8,RED);label(bx+bw-174,cy+8,'REC',19,TEXT,1)
-        x=bx+bw-114;f=hit(x,by+10,104,bh-20,'steam');tile(x,by+10,104,bh-20,f,TILE2,34,2);glyph('steam',x+52,cy,TEXT,TILE2,1.05)
+            face(23,1);w=min(1000,g.text_extents(self.message)[4]);rect(g,W/2-w/2-34,WIN-68,w+68,62,'f3f5f8',31);label(W/2,WIN-29,self.message,23,'1c1e22',1,1000,.5)
+        cy=(STRIP+H)/2
+        if quest:   # close, put away, and the window's name
+            f=hit(28,STRIP+12,64,64,'shut');circle(60,cy,30,mix(LOW,'ffffff',.22*f));stroke(TEXT,3.4,(50,cy-10),(70,cy+10));stroke(TEXT,3.4,(70,cy-10),(50,cy+10))
+            f=hit(108,STRIP+12,64,64,'mini');circle(140,cy,30,mix(LOW,'ffffff',.22*f));stroke(TEXT,3.4,(128,cy),(152,cy))
+            label(W/2,cy+9,'Gallery' if self.preview else dict(TABS)[self.tab],25,TEXT,1,0,.5)
+            if rec:circle(W-120,cy,8,RED);label(W-104,cy+8,'REC',20,TEXT,1)
+        else:       # Steam has the time, battery and Wi-Fi in its own bar
+            tw=(W-2*X+8)/len(TABS)
+            for i,(t,name) in enumerate(TABS):
+                x=X+i*tw;f=hit(x,STRIP+10,tw-8,H-STRIP-20,t);on=self.tab==t;c=mix(TILE if on else LOW,'ffffff',f);ink=mix(TEXT if on else SOFT,LOW,f)
+                rect(g,x,STRIP+10,tw-8,H-STRIP-20,c,4);face(21,1);w=min(tw-70,g.text_extents(name)[4]);lx=x+(tw-8-w-38)/2;glyph(t,lx+12,cy,ink,c,.75);label(lx+38,cy+8,name,21,ink,1,tw-66)
         self.glow=lit
         if self.focus>=len(self.targets):self.focus=-1
         surf.flush();return surf
     # ---- pointing
+    def move(self,d):
+        """Focus to the next or previous target; the Quest bar follows the window."""
+        n=0 if self.shut else len(self.targets);m=n+(len(self.bar[0]) if self.style=='quest' else 0)
+        if not m:return
+        i=n+self.bar[1] if self.bar[1]>=0 else self.focus if not self.shut else -1
+        i=(i+d)%m if i>=0 else 0
+        self.focus,self.bar[1]=(i,-1) if i<n else (-1,i-n)
+    def chosen(self):
+        t,f=(self.bar[0],self.bar[1]) if self.bar[1]>=0 else (self.targets,self.focus)
+        return t[f][-1] if 0<=f<len(t) else None
+    def point_bar(self,x,y,click):
+        old=self.bar[1];self.focus=-1 if not self.shut else self.focus
+        self.bar[1]=next((i for i,(a,b,w,h,_) in enumerate(self.bar[0]) if a<=x<a+w and b<=y<b+h),-1)
+        if click and self.bar[1]>=0:self.activate(self.bar[0][self.bar[1]][-1])
+        return click or old!=self.bar[1]
     def point(self,x,y,click):
-        old=self.focus
+        if self.shut:return False
+        old=self.focus;self.bar[1]=-1
         self.focus=next((i for i,(a,b,w,h,_) in enumerate(self.targets) if a<=x<a+w and b<=y<b+h),-1)
         if click and self.focus>=0:
             tx,_,tw,_,target=self.targets[self.focus]

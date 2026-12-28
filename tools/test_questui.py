@@ -35,27 +35,46 @@ q.sp.Popen = lambda a, **k: ran.append(tuple(a))
 def click(action):
     ui.draw(); x, y, w, h, _ = next(t for t in ui.targets if t[4] == action); ui.point(x + w / 2, y + h / 2, True); ui.draw()
 
-for tab in ('Apps', 'Quick', 'Camera', 'Gallery', 'Files', 'Display'):
+for style in ('steam', 'quest'):
+  ui.style = style
+  for tab in ('Apps', 'Quick', 'Camera', 'Gallery', 'Files', 'Display'):
     ui.activate(tab); ui.draw()
     for i, (x, y, w, h, a) in enumerate(ui.targets):
         assert 0 <= x and 0 <= y and x + w <= q.W and y + h <= q.H, (tab, a)
         ui.point(x + w / 2, y + h / 2, False); assert ui.focus == i, ('covered by another target', tab, a)
-    assert {'Apps', 'Camera', 'Gallery', 'Files', 'Display', 'Quick', 'steam'} <= {t[4] for t in ui.targets if isinstance(t[4], str)}, tab
+    ui.draw_bar(); where = ui.bar[0] if style == 'quest' else ui.targets
+    assert {'Apps', 'Camera', 'Gallery', 'Files', 'Display', 'Quick'} <= {t[4] for t in where if isinstance(t[4], str)}, (style, tab)
+    for i, (x, y, w, h, a) in enumerate(ui.bar[0]):
+        assert 0 <= x and 0 <= y and x + w <= q.DW and y + h <= q.DH, a
+        ui.point_bar(x + w / 2, y + h / 2, False); assert ui.bar[1] == i and ui.focus == -1, a
+    ui.bar[1] = -1
+
+# the Quest bar: opens pages also after the window was closed; the buttons walk through the window, then the bar, and around
+ui.activate('Files'); ui.draw(); ui.draw_bar(); ui.activate('shut'); assert ui.shut and not ui.point(100, 100, True); ui.want = False
+x, y, w, h, _ = next(t for t in ui.bar[0] if t[4] == 'Camera'); ui.point_bar(x + 5, y + 5, True); assert ui.tab == 'Camera' and not ui.shut and ui.want
+ui.draw(); ui.draw_bar(); ui.focus, ui.bar[1] = 0, -1; seen = []
+for _ in range(len(ui.targets) + len(ui.bar[0])): seen.append(ui.chosen()); ui.move(1)
+assert seen == [t[4] for t in ui.targets + ui.bar[0]] and ui.focus == 0 and ui.bar[1] == -1; ui.move(-1); assert ui.chosen() == ui.bar[0][-1][4]
+ui.bar[1] = -1
+
+# the style changes only when it is asked for twice, with a restart, and the other settings stay
+click('Display') if ui.style == 'steam' else ui.activate('Display'); click(('set', 'uistyle')); assert not (q.runtime / 'q2-set').exists() and 'Press again' in ui.message
+click(('set', 'uistyle')); assert (q.runtime / 'q2-set').read_text() == 'uistyle steam\nrestart now\n'; ui.asked.clear()
 
 names = [a[0] for a in ui.apps()]
 assert names[:3] == ['Beat Saber', 'Half Done', 'My Game'] and 'Lepton 11' not in names and 'Proton 10' not in names, names
 assert q.apk_icon(apk) == png(192)
-click('Apps'); click(('steam', 'rungameid/100', 'Beat Saber')); assert ran[-1] == ('steam', 'steam://rungameid/100')
+ui.activate('Apps'); click(('steam', 'rungameid/100', 'Beat Saber')); assert ran[-1] == ('steam', 'steam://rungameid/100')
 click(('apk', apk)); assert 'Install Lepton' in ui.message and not (q.runtime / 'q2-apk').exists()
 (apps / 'common/Lepton/lepton').write_text(''); click(('apk', apk)); assert (q.runtime / 'q2-apk').read_text() == str(apk)
 
 # the volume bar goes where it is clicked, the buttons step it, A without a pointer leaves it
-click('Quick'); ui.volume = .5; ui.draw(); x, y, w, h, _ = next(t for t in ui.targets if t[4] == ('volume', None))
+ui.activate('Quick'); ui.volume = .5; ui.draw(); x, y, w, h, _ = next(t for t in ui.targets if t[4] == ('volume', None))
 ui.point(x + w * .25, y + 5, True); assert ui.volume == .25
 click(('volume', .1)); assert ui.volume == .35
 for _ in range(9): click(('volume', .1))
 assert ui.volume == 1; ui.activate(('volume', None)); assert ui.volume == 1
-click('mute'); assert ui.muted; click(('volume', -.1)); assert not ui.muted
+click('mute'); assert ui.muted; click(('volume', .1)); assert not ui.muted
 
 # a note shows again when the same thing is done twice, and lighting up settles
 ui.hide = lambda: None; click('photo'); click('photo'); assert shots == ['photo'] * 2 and ui.said[0] == 'Saving screenshot'

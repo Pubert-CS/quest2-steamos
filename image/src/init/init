@@ -1773,8 +1773,9 @@ while [ \$k -lt 30 ]; do
   nice -n \${B_NICE:-10} \$RUN \$VENV \$WRAP env \$LAY \$B_ENV \$SEN "$BIN" -gamepadui -noverifyfiles -nobootstrapupdate -inhibitbootstrap \$CEFA -no-cef-sandbox \$VRA \$FRA \$([ -e /var/lib/q2/pcvr ] && echo -cef-enable-debugging) \$(cat /var/lib/q2/steamargs 2>/dev/null)
   rc=\$?
   kill \$LW 2>/dev/null
-  case "\$WRAP" in *"--backend openvr"*) if [ \$((\$(date +%s) - T0)) -lt 90 ]; then ovf=\$((\${ovf:-0}+1)); [ \$ovf -ge 2 ] && { touch /tmp/q2gsheadless; echo "[\$(date '+%F %T')] q2: Steam died young twice in gamescope's OpenVR mode - headless gamescope until reboot" >> /tmp/q2steam-exits.log; }; fi;; esac
-  case "\$WRAP\$CEFA" in *"--backend openvr"*) ;; *-cef-use-vulkan*) if [ \$((\$(date +%s) - T0)) -lt 90 ]; then vkf=\$((\${vkf:-0}+1)); [ \$vkf -ge 2 ] && { touch /tmp/q2novkui; echo "[\$(date '+%F %T')] q2: Steam died young twice with -cef-use-vulkan - dropped until reboot" >> /tmp/q2steam-exits.log; }; fi;; esac
+  # only while SteamVR runs on: Steam also ends when SteamVR is stopped or restarted, which is not its fault
+  case "\$WRAP" in *"--backend openvr"*) if [ \$((\$(date +%s) - T0)) -lt 90 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = running ]; then ovf=\$((\${ovf:-0}+1)); [ \$ovf -ge 2 ] && { touch /tmp/q2gsheadless; echo "[\$(date '+%F %T')] q2: Steam died young twice in gamescope's OpenVR mode - headless gamescope until reboot" >> /tmp/q2steam-exits.log; }; fi;; esac
+  case "\$WRAP\$CEFA" in *"--backend openvr"*) ;; *-cef-use-vulkan*) if [ \$((\$(date +%s) - T0)) -lt 90 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = running ]; then vkf=\$((\${vkf:-0}+1)); [ \$vkf -ge 2 ] && { touch /tmp/q2novkui; echo "[\$(date '+%F %T')] q2: Steam died young twice with -cef-use-vulkan - dropped until reboot" >> /tmp/q2steam-exits.log; }; fi;; esac
   echo "[\$(date '+%F %T')] q2: Steam client exited with code \$rc" | tee -a /tmp/q2steam-exits.log
   [ -e /tmp/q2steam-stopping ] && break
   if [ -e /tmp/q2-steam-shutdown ] || [ -e /tmp/q2-steam-reboot ]; then
@@ -1784,6 +1785,8 @@ while [ \$k -lt 30 ]; do
     systemctl \$PA >> /tmp/q2steam-exits.log 2>&1 && break
     echo "[\$(date '+%F %T')] q2: systemctl \$PA failed - relaunching Steam" | tee -a /tmp/q2steam-exits.log
   fi
+  # Steam ended with SteamVR: it may only be restarting.  A Steam started flat in between quits at once and ended this loop.
+  [ -n "\$VRA" ] && [ ! -e /tmp/q2steam-stopping ] && { sleep 2; n=0; while [ \$n -lt 10 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = stopped ]; do sleep 1; n=\$((n+1)); done; }
   # desk-438: SteamVR still starting - first see what becomes of it (this ended the loop: SteamVR came up without Steam, no menu)
   n=0; while [ \$n -lt 240 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = starting ] && [ ! -e /tmp/q2steam-stopping ]; do sleep 1; n=\$((n+1)); done
   [ -e /tmp/q2steam-stopping ] && break

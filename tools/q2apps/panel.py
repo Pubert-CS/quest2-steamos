@@ -1,8 +1,8 @@
-import ctypes as c,struct,os,time,sys
+import ctypes as c,math,struct,os,time,sys
 from pathlib import Path
 import cairo,socket,base64
 import camera
-from questui import Panel,W,H,runtime,rect,paint,icon
+from questui import Panel,W,H,DW,DH,runtime,rect,paint,icon
 HERE=Path(__file__).resolve().parent
 ICD='/opt/q2gpu/share/vulkan/icd.d/freedreno_icd.aarch64.json'
 request=runtime/'quest-panel'
@@ -11,6 +11,10 @@ key=b'local.quest.tools'
 u=c.c_uint64
 ptr=c.c_void_p
 integer=c.c_uint32
+class Vec2(c.Structure):_fields_=[('x',c.c_float),('y',c.c_float)]
+BARKEY=b'local.quest.bar'
+BARWIDTH,BARDOWN,BARNEAR=.68,.62,.40  # in widths of the window, which SteamVR scales
+STEAMBAR=(b'valve.steam.gamepadui.bar',b'valve.steam.gamepadui.floatingfooter')   # put away in Quest style
 class Overlay:
     def __init__(self):
         self.lib=lib=c.CDLL('/opt/steamvr/bin/linuxarm64/libopenvr_api.so')
@@ -36,7 +40,8 @@ class Overlay:
         self.hide=lambda _:hide() if self.visible(self.main) else None
         self.poll=fn(48,c.c_bool,u,ptr,integer)
         self.settex=fn(60,integer,u,ptr)
-        self.vk=self.texture()
+        self.vk=self.texture();self.slots={}
+        self.bar=None;self.others={};self.looked=0;self.placed=0;self.wide=.67
         self.raw=fn(62,integer,u,ptr,integer,integer,integer)
         self.submit(self.thumb,icon())
         self.check(fn(22,integer,u,c.c_float)(self.main,1.64))
@@ -52,11 +57,7 @@ class Overlay:
             os.environ.update(VK_ICD_FILENAMES=ICD,Q2VR_LAYER='1',Q2VR_LOGDIR='1',Q2VR_STATUS='0',Q2VR_EXTTRACE='0',Q2VR_EXTLINEAR='0')
             c.CDLL('libvulkan.so.1',mode=c.RTLD_GLOBAL)
             lib=c.CDLL(str(HERE/'libq2tex.so'))
-            data=(c.c_uint64*8)()   # VRVulkanTextureData_t
-            rc=lib.q2tex_init(W,H,data)
-            if rc:raise OSError('q2tex_init %d'%rc)
-            lib.q2tex_update.argtypes=(ptr,integer)
-            self.vkdata=data;self.tex=(c.c_uint64*2)(c.addressof(data),2|0<<32)   # Texture_t: handle, TextureType_Vulkan, auto colours
+            lib.q2tex_init.argtypes=(integer,integer,integer,ptr);lib.q2tex_update.argtypes=(integer,ptr,integer)
             print('Panel picture: Vulkan image',flush=True)
             return lib
         except (OSError,AttributeError) as e:
@@ -65,14 +66,56 @@ class Overlay:
         if rc:raise RuntimeError(('overlay error',rc))
     def submit(self,handle,surf):
         surf.flush()
-        if self.vk and handle is self.main:
-            buf=surf.get_data()
-            rc=self.vk.q2tex_update(c.addressof(c.c_ubyte.from_buffer(buf)),surf.get_stride()) or self.settex(handle,self.tex)
+        if self.vk and (handle is self.main or handle is self.bar):
+            rc=0
+            if handle.value not in self.slots:
+                data=(c.c_uint64*8)();i=len(self.slots)   # VRVulkanTextureData_t
+                rc=self.vk.q2tex_init(i,surf.get_width(),surf.get_height(),data)
+                self.slots[handle.value]=(i,data,(c.c_uint64*2)(c.addressof(data),2))   # Texture_t: handle, TextureType_Vulkan, auto colours
+            i,_,tex=self.slots[handle.value]
+            rc=rc or self.vk.q2tex_update(i,c.addressof(c.c_ubyte.from_buffer(surf.get_data())),surf.get_stride()) or self.settex(handle,tex)
             if not rc:return
             print('Panel picture: back to SetOverlayRaw,',rc,flush=True);self.vk=None
         data=bytearray(surf.get_data())
         data[0::4],data[2::4]=data[2::4],data[0::4]
         self.check(self.raw(handle,(c.c_ubyte*len(data)).from_buffer(data),surf.get_width(),surf.get_height(),4))
+    # ---- the Quest bar: an overlay of our own, low in front of the window and tilted to the eyes
+    def make_bar(self):
+        self.bar=u();fn=self.fn
+        self.check(fn(1,integer,c.c_char_p,c.c_char_p,ptr)(BARKEY,b'Quest bar',c.byref(self.bar)))
+        self.check(fn(22,integer,u,c.c_float)(self.bar,.45))
+        self.check(fn(50,integer,u,integer)(self.bar,1));self.check(fn(52,integer,u,ptr)(self.bar,(c.c_float*2)(DW,DH)))
+        for flag in (1<<16,1<<21):self.check(fn(11,integer,u,integer,c.c_bool)(self.bar,flag,True))   # takes the laser; premultiplied
+    def handle(self,name):
+        h=u();return h.value if self.fn(0,integer,c.c_char_p,ptr)(name,c.byref(h))==0 else 0
+    def place_bar(self):
+        """Below the window that is open and nearer, leaning back 35 degrees."""
+        fn=self.fn
+        for h in (self.main.value,self.handle(self.steam)):
+            if h and fn(45,c.c_bool,u)(h):break
+        else:h=self.main.value   # closed: where it would be
+        scale=Vec2();m=(c.c_float*12)()
+        if fn(51,integer,u,ptr)(h,c.byref(scale)) or fn(46,integer,u,integer,Vec2,ptr)(h,1,Vec2(scale.x/2,scale.y/2),m):return False
+        a=[list(m[4*i:4*i+4]) for i in range(3)]
+        if h==self.main.value:
+            size=math.sqrt(sum(a[i][0]**2 for i in range(3)))
+            if not .05<size<.9:return False   # not opened yet: no real place (1.0), the bar would land far below
+            self.wide=1.64*size
+        k=self.wide;fn(22,integer,u,c.c_float)(self.bar,BARWIDTH*k)
+        for j in range(3):   # rows into directions of length one
+            n=math.sqrt(sum(a[i][j]**2 for i in range(3))) or 1
+            for i in range(3):a[i][j]/=n
+        t=math.radians(35);co,si=math.cos(t),math.sin(t);out=[]
+        for i in range(3):
+            x,y,z,p=a[i];out+=[x,y*co-z*si,y*si+z*co,p+k*(BARNEAR*z-BARDOWN*y)]
+        return not fn(33,integer,u,integer,ptr)(self.bar,1,(c.c_float*12)(*out))
+    def tidy(self):
+        """Steam's own bar goes while the Quest one is there: it comes back by itself with the next SteamVR start."""
+        if time.monotonic()-self.looked>2:self.looked=time.monotonic();self.others={k:self.handle(k) for k in STEAMBAR}
+        for h in self.others.values():
+            if h:
+                self.fn(16,integer,u,c.c_float)(h,0.0)
+                if self.fn(45,c.c_bool,u)(h):self.fn(44,integer,u)(h)
     def end_eye_test(self):
         if self.test_handle is not None:
             self.fn(44,integer,u)(self.test_handle)
@@ -112,14 +155,14 @@ class Overlay:
         x,y=integer(),integer()
         time.sleep(.8);print("texture query",self.scale(self.main,c.byref(x),c.byref(y)),self.main.value,flush=True)
         print('Quest 2 texture',x.value,y.value,flush=True)
-    def events(self):
+    def events(self,handle=None,height=H):
         buf=c.create_string_buffer(128)
-        while self.poll(self.main,buf,64):
+        while self.poll(handle or self.main,buf,64):
             typ=struct.unpack_from('<I',buf)[0]
             if typ==700:sys.exit()
             if typ in (300,301):
                 x,y=struct.unpack_from('<ff',buf,12)
-                yield x,H-y,typ==301
+                yield x,height-y,typ==301
 
 def hide():
     # desk-438: ShowDashboard(NULL) closed the menu in older SteamVR; 2.17 only ever opens with it.  Its own dashboard page
@@ -134,13 +177,19 @@ def hide():
             c.sendall(bytes([0x81, 0x80 | len(m)]) + k + bytes(x ^ k[i % 4] for i, x in enumerate(m))); time.sleep(0.1)
     except OSError as e: print('Dashboard close failed',e,flush=True)
 
+def show_steam(api,ui):
+    ui.away=True;ui.bar[1]=-1;api.show(api.steam)   # the buttons are Steam's now, not the bar's
+
 def main():
     api=Overlay();ui=Panel();ui.hide=lambda:api.hide(api.main)
-    ui.eye_test=api.eye_test;ui.show_steam=lambda:api.show(api.steam)
-    ui.focus=0
+    ui.eye_test=api.eye_test;ui.show_steam=lambda:show_steam(api,ui)
+    ui.focus=0;quest=ui.style=='quest';shown=False;hidden=False
+    if quest:api.make_bar();api.submit(api.bar,ui.draw_bar())
+    print('Menu style:',ui.style,flush=True)
     api.submit(api.main,ui.draw());api.confirm()   # a real page from the start: an empty one showed as a gap at the first opening
-    oldvis=None;oldrec=None;minute=None;was_open=False;manual_until=0
+    oldvis=None;oldrec=None;minute=barminute=None;was_open=False;manual_until=0
     again=0;retry=0   # SteamVR ignores a request to open that comes while the menu is still closing
+    first=quest;settled=0;began=time.monotonic()   # Steam puts its own page up when it joins, seconds after SteamVR started
     clicked=selected=0   # one press of A can arrive both as a laser click and as the shortcut
     while Path('/tmp/q2vr/pid').exists():
         opened=api.dashboard()
@@ -148,27 +197,50 @@ def main():
         if api.test_handle is not None and (not visible or time.monotonic()>=api.test_until):
             api.end_eye_test();ui.message=''
             oldvis=None
-        if opened and not was_open and visible and time.monotonic()>manual_until:
-            h=u()
-            if api.find(api.steam,c.byref(h))==0 and h.value:
+        if opened and not was_open and time.monotonic()>manual_until:   # the first page: ours in Quest style, else Steam's
+            if quest and not visible:api.show(key);again=3;retry=time.monotonic()+.7
+            elif not quest and visible and api.handle(api.steam):
                 api.show(api.steam)
                 visible=False
+        if quest:
+            if opened:
+                api.tidy()
+                if not shown or time.monotonic()-api.placed>.25:
+                    api.placed=time.monotonic()
+                    if api.place_bar() and not shown:api.fn(43,integer,u)(api.bar);shown=True
+            elif shown:
+                api.fn(44,integer,u)(api.bar);shown=False;ui.shut=False;ui.bar[1]=-1
+            if ui.shut!=hidden:hidden=ui.shut;api.fn(16,integer,u,c.c_float)(api.main,0.0 if hidden else 1.0)
         was_open=opened
         if opened:manual_until=0
-        if visible:again=0
+        if first:
+            now=time.monotonic()
+            if ui.away or now-began>90:first=False
+            elif visible and api.handle(api.steam):settled=settled or now;first=now-settled<4
+            elif not visible:
+                settled=0
+                if opened and not again and now>retry:again=1
+        if visible or ui.away:again=0
         elif again and time.monotonic()>retry:
             again-=1;retry=time.monotonic()+.7;manual_until=time.monotonic()+3;api.show(key)
-        dirty=visible!=oldvis
+        if visible or not opened:ui.away=False
+        ours=visible or (quest and opened and ui.shut and not ui.away)
+        dirty=ours!=oldvis;bardirty=False
         if dirty:
             flag=runtime/'quest-visible'
-            if visible:flag.touch()
+            if ours:flag.touch()
             else:flag.unlink(missing_ok=True)
-            oldvis=visible
-            print("Dashboard active",visible,flush=True)
+            oldvis=ours
+            print("Dashboard active",ours,flush=True)
         for x,y,click in api.events():
             if click and time.monotonic()-selected<.35:continue
             if visible and api.test_handle is None:
                 dirty|=ui.point(x,y,click)
+                if click:clicked=time.monotonic()
+        for x,y,click in (api.events(api.bar,DH) if quest else ()):
+            if click and time.monotonic()-selected<.35:continue
+            if opened and api.test_handle is None:
+                had=ui.focus;bardirty|=ui.point_bar(x,y,click);dirty|=click or had!=ui.focus
                 if click:clicked=time.monotonic()
         try:action=request.read_text().strip();request.unlink()
         except OSError:action=''
@@ -176,26 +248,33 @@ def main():
             if action=='close':
                 api.end_eye_test();ui.message='';dirty=True
             action=''
+        here=visible or (quest and opened and ui.shut and not ui.away)   # SteamVR no longer counts a closed window as ours, the bar is
         if action=='Hands':action='Display'   # its page went; the Headset page shows the hand tracking state
         if action:
             if action in ('Apps','Quick','Camera','Gallery','Files','Display'):
                 manual_until=time.monotonic()+3;ui.activate(action);ui.focus=0;api.show(key);again=3;retry=time.monotonic()+.7
                 print('Shown',action,api.visible(api.main),flush=True)
             elif action=='close':again=0;api.hide(api.main)
-            elif action=='prev' and visible and ui.targets:ui.focus=(ui.focus-1)%len(ui.targets)
+            elif action=='prev' and here:ui.move(-1)
             elif action=='next':
-                if not visible:api.show(key)
-                elif ui.targets:ui.focus=(ui.focus+1)%len(ui.targets)
-            elif action=='select' and visible and 0<=ui.focus<len(ui.targets) and time.monotonic()-clicked>=.35:
+                if not here:api.show(key)
+                else:ui.move(1)
+            elif action=='select' and here and ui.chosen() is not None and time.monotonic()-clicked>=.35:
                 selected=time.monotonic()
-                a=ui.targets[ui.focus][-1]
+                a=ui.chosen()
                 if a in ('photo','record'):api.hide(api.main);time.sleep(.25)
                 ui.activate(a)
-                if ui.focus<0:ui.focus=0
+                if ui.focus<0 and ui.bar[1]<0:ui.focus=0
             dirty=True
         if visible and handpath.exists():
             if ui.hands(visible,handpath) and not visible:api.show(key)
             dirty|=visible and ui.hand is not None
+        if ui.want:   # a page was chosen in the bar while Steam's was open
+            ui.want=False
+            if opened and not visible:manual_until=time.monotonic()+3;api.show(key)
+        if quest and opened:
+            ui.awake.set()
+            if dirty or bardirty or ui.bar[3] or ui.changed.is_set() or int(time.time()//60)!=barminute:barminute=int(time.time()//60);api.submit(api.bar,ui.draw_bar())
         if visible:
             ui.awake.set()
             rec=camera.active()
@@ -205,8 +284,9 @@ def main():
                 if ui.said[1] and time.monotonic()-ui.said[1]>6:ui.said=(ui.message,0)   # the note has had its time
                 api.submit(api.main,ui.draw())
             oldrec=rec
+        elif quest and opened:ui.changed.clear()
         else:ui.awake.clear()
-        time.sleep(.004 if visible and ui.moving else .03 if visible else .12)   # quick while something fades or grows
+        time.sleep(.004 if (visible and ui.moving) or (opened and ui.bar[3]) else .03 if visible or (quest and opened) else .12)   # quick while something fades or grows
     api.end_eye_test()
 if __name__=='__main__':
     try:main()
