@@ -42,6 +42,8 @@ for a, b, back in ((U, D, 'vol-'), (D, U, 'vol+')):
     assert 'dash' not in names(run([(0, a, 1), (1, b, 1), (1.2, a, 0), (1.3, b, 0)], 3)), 'second key late'
     assert 'dash' not in names(run([(0, a, 1), (.1, b, 1), (1.5, a, 0), (1.6, b, 0)], 3)), 'held'
     assert names(run([(0, a, 1), (.1, b, 1), (.2, a, 0), (.3, a, 1), (.4, a, 0), (.5, b, 0)], 3)).count('dash') == 1, 'one per gesture'
+d = q['dim']
+assert d((0, 255, 0), '') == (0, 13, 0) and d((255, 70, 0), 'x') == (13, 4, 0) and d((255, 70, 0), '100') == (255, 70, 0) and d((255, 70, 0), '0') == (0, 0, 0)
 c = q['led_color']
 assert c(50, 'Charging') == (255, 70, 0) and c(95, 'Charging') == c(100, 'Full') == (0, 255, 0)
 assert c(10, 'Discharging') == c(5, 'Charging') == (255, 0, 0) and c(50, 'Discharging') == c(95, 'Discharging') == (0, 0, 0)

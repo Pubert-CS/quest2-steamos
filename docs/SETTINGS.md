@@ -26,6 +26,7 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `use_valve_powerbuttond`         | Valve's own power-button daemon instead of the port's (no power menu, no forced power-off) |
 | `forceoff_s` (`3` to `8.5`)      | Seconds of holding the power button until the forced power-off (default 8; the headset's own hard reset, which restarts it, comes at about 10) |
 | `noled`                          | Leave the power LED alone                                         |
+| `ledlevel`                       | Brightness of the power LED in % (default 5)                      |
 | `sleepstandby`                   | Sleep allowed: power button tap and Steam's Sleep button. Made once by default; delete it and restart = sleep off ([SLEEP.md](SLEEP.md)) |
 | `tapmenu`                        | A tap on the power button opens the SteamVR menu instead of sleeping |
 | `sleeptimeout` (seconds)         | Wake by itself after this time (default: never; deep test: RTC alarm, default 120, 20 to 1800) |

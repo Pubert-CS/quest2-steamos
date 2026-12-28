@@ -16,7 +16,8 @@
 #     not running (desk-437).
 #   While q2sleep has the headset asleep (desk-432, docs/SLEEP.md) a press only wakes it; the 8 s forced power-off stays.
 #   LED (desk-430): Meta's own colours and levels (config_notificationsBattery*ARGB in Quest OS 2.10's framework-res):
-#     charging FF4600, 90 % and up while charging 00FF00, 10 % and below FF0000, otherwise off.  /var/lib/q2/noled = hands off.
+#     charging FF4600, 90 % and up while charging 00FF00, 10 % and below FF0000, otherwise off.
+#     At 5 % of full brightness, which is glaring; /var/lib/q2/ledlevel = other percentage.  /var/lib/q2/noled = hands off.
 # Talks to q2vrdash through /run/q2req: menu ("<seq> open|click|close|dash", from here), ui (words "menu" "gaze", fresh within
 # 3 s, from q2vrdash), power ("poweroff" | "reboot", the choice made in the menu), steam (q2vrdash found no Steam: start it).
 # Log: /var/log/q2/buttons.txt.  Off: /var/lib/q2/nobuttons
@@ -69,6 +70,12 @@ def led_color(cap, status):
     if cap <= 10: return (255, 0, 0)
     if status == 'Full' or (status == 'Charging' and cap >= 90): return (0, 255, 0)
     return (255, 0x46, 0) if status == 'Charging' else (0, 0, 0)
+
+def dim(rgb, level):
+    """rgb at level per cent; a colour's weaker parts never vanish."""
+    try: k = min(100.0, max(0.0, float(level))) / 100
+    except ValueError: k = 0.05
+    return tuple(max(1, round(v * k)) if v and k else 0 for v in rgb)
 
 LOG = '/var/log/q2/buttons.txt'; REQ = '/run/q2req'; NOSLEEP = '/etc/systemd/sleep.conf.d/q2-nosuspend.conf'
 EV = struct.Struct('llHHi')   # struct input_event on 64-bit
@@ -157,7 +164,7 @@ def led(rgb):
 def led_battery():
     B = '/sys/class/power_supply/battery/'
     cap = rd('/sys/class/power_supply/bq27z561-0/capacity') or rd(B + 'capacity')   # the fuel gauge is the accurate one (desk-373)
-    try: led(led_color(int(cap), rd(B + 'status')))
+    try: led(dim(led_color(int(cap), rd(B + 'status')), rd('/var/lib/q2/ledlevel')))
     except ValueError: pass   # no battery node
 
 # ---- power menu and pointer (q2vrdash)
