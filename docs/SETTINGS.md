@@ -59,6 +59,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `kmstrim`       | `0`     | Drop one frame after this many in a row had to wait behind an unfinished page flip (shortens a stuck flip queue). `0` = never |
 | `panelscale`    | `80` on Quest 2 at 72 Hz, otherwise `65` | Compositor output as a percentage of panel dimensions. The 80% default (1536×2928) requires both Hollywood hardware and model identifiers and working display scaling. Ctrl+Alt+Q cycles sizes. Set `65` for more GPU headroom or `100` for native output. Without scaling support the compositor uses native output. |
 | `vrscale`       | `1.0`   | Render resolution scale of the eye images |
+| `gamescale` | `70` | VR games render this % of the pixels, `40` to `100` (`100` = off, sharper and slower). Set per game when SteamVR starts, so a newly installed game gets it at the next start; a resolution you pick for a game in SteamVR's own settings wins. Menus, the theater screen and PC VR are not affected. With `vrscale` other than `1.0` the default is `100` |
 | `fov`           | `110`   | Size of the rendered view in % of Meta's own, `100` to `130`. More hides the black edges, but the picture gets a little coarser. Restart VR after changing it |
 | `eyeshift`      | `0`     | Moves the two eyes' pictures together (+, toward the nose) or apart (-) by this many panel pixels (forces the copy path) |
 | `compositor_tu` | `nobin,hiprio,flushall` | `TU_DEBUG` for the compositor. `flushall` prevents the right-eye black blocks (`flushpass` flushes once per render pass instead of before every draw: made for Facet, cheaper there); `nobin` (no tiled rendering) is faster for the compositor here (`-` means none) |
@@ -110,6 +111,8 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | File                | What it does                                                  |
 | ------------------- | ------------------------------------------------------------- |
 | `nolaunchwrap`    | Start games without `q2launchwrap` (no game logs, no fixes) |
+| `gamelog`         | Proton writes a log for every game (slower; off by default since desk-446). See [PROTON.md](PROTON.md) |
+| `gamefdm` (`0` or `1`) | **Untested.** Valve's foveation layer for games (edges drawn coarser): `1` on, `0` off, no file: as Steam decides. Restart Steam to apply |
 | `norubyfix`       | Don't patch Proton's `ucrtbase.dll` for Ruby games          |
 | `noucrtfix`       | Skip the prefix repair for Ruby games                         |
 | `nonullsink`      | Don't try to add a silent sound output                        |

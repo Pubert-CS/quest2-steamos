@@ -17,15 +17,69 @@ with tempfile.TemporaryDirectory() as t:
     proc(20, S + b'steam\0-gamepadui\0'); proc(30, S + b'steamwebhelper.q2real\0--type=renderer\0')
     proc(40, S + b'steamwebhelper.q2real --type=gpu-process --x=1\0', t41='VizCompositorTh', t42='ThreadPoolForeg')      # as Chromium rewrites it
     proc(50, b'python3\0/usr/bin/q2vrdash\0'); proc(60, b'/bin/sh\0-c\0' + S + b'steam\0'); proc(70, b'')
-    put = {}; calls = []; x = m['Places'](t.replace(os.sep, '/'), lambda tid, c: (put.__setitem__(tid, list(c)), calls.append(tid)))
+    put = {}; calls = []; first = {}
+    new = lambda: m['Places'](t.replace(os.sep, '/'), lambda tid, c: (put.__setitem__(tid, list(c)), calls.append(tid)), nice=lambda tid, n: first.__setitem__(tid, n))
+    x = new()
     x.step()
     six, big = list(range(6)), [4, 5, 6]
     assert put == {10: [6, 7], 11: [6, 7], 20: six, 30: [2, 3, 4, 5, 6], 40: [2, 3, 4, 5, 6], 41: big, 42: [2, 3, 4, 5, 6], 50: [0, 1, 2, 3]}, put
+    assert first == {10: -10, 11: -10}, 'only the compositor goes first'
     calls.clear(); x.step(); assert calls == [], 'nothing new: nothing done'
     proc(10, b'/opt/steamvr/bin/linuxarm64/vrcompositor\0', t12='new'); x.step(); assert calls == [12], 'a new thread'
-    calls.clear(); proc(60, S + b'steamwebhelper\0'); y = m['Places'](x.proc, x.put); y.step(); proc(70, b'/x/vrcompositor\0'); calls.clear(); y.step(); assert calls == [70], 'a script that became a program'
+    calls.clear(); proc(60, S + b'steamwebhelper\0'); y = new(); y.step(); proc(70, b'/x/vrcompositor\0'); calls.clear(); y.step(); assert calls == [70], 'a script that became a program'
     calls.clear(); [x.step() for _ in range(10)]; assert sorted(set(calls)) == sorted(set(put)), 'once a minute everything again'
 print('ok: CPUs')
+
+# desk-446: a game's busiest threads
+assert not m['is_game'](b'A=1\0SteamGameId=250820\0') and not m['is_game'](b'SteamGameId=0\0') and not m['is_game'](b'XSteamGameId=5\0') and m['is_game'](b'A=1\0SteamGameId=620980\0')
+assert m['busiest']({1: .9, 2: .8, 3: .5, 4: .4, 5: .1}, set()) == {1, 2, 3}
+assert m['busiest']({1: .9, 2: .8, 3: .5, 4: .4}, {4}) == {1, 2, 4}, 'no change back and forth'
+assert m['busiest']({1: .9, 2: .8, 3: .7, 4: .4}, {4}) == {1, 2, 3}
+with tempfile.TemporaryDirectory() as t:
+    now = [0.0]; mask = {}; load = {}
+    def proc(pid, cmd, env, tids):
+        for i in tids:
+            d = os.path.join(t, str(pid), 'task', str(i)); os.makedirs(d, exist_ok=True); open(os.path.join(d, 'comm'), 'w').write('x\n'); mask[i] = set(range(2, 8)); load[i] = 0.0
+        open(os.path.join(t, str(pid), 'cmdline'), 'wb').write(cmd); open(os.path.join(t, str(pid), 'environ'), 'wb').write(env)
+    ticks = {}
+    def go(**busy):
+        for k, v in busy.items(): load[int(k[1:])] = v
+        now[0] += 5
+        for i in load:
+            ticks[i] = ticks.get(i, 0) + load[i] * 500
+            d = [e for e in os.listdir(t) if os.path.isdir(os.path.join(t, e, 'task', str(i)))][0]
+            open(os.path.join(t, d, 'task', str(i), 'stat'), 'w').write('%d (a b) c) S 1 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 0\n' % (i, ticks[i] * .75, ticks[i] * .25))
+        x.step(); return sorted(i for i in mask if mask[i] == set(range(4, 8)))
+    proc(100, b'S:\\Beat Saber.exe\0', b'SteamGameId=620980\0', range(100, 106)); proc(200, b'/usr/bin/other\0', b'A=1\0', [200])
+    proc(300, b'/x/fossilize_replay\0', b'SteamGameId=620980\0', [300]); proc(400, b'wineserver\0', b'SteamGameId=620980\0', [400])
+    x = m['Places'](t.replace(os.sep, '/'), lambda i, c: mask.__setitem__(i, set(c)), get=lambda i: mask[i], nice=None, clock=lambda: now[0], hz=100)
+    busy = dict(t100=.9, t101=.7, t102=.3, t103=.05, t200=1.0, t300=1.0, t400=.2)
+    got = [go(**busy) for _ in range(5)]
+    assert got[1] == [] and got[-1] == [100, 101, 102], got
+    assert go(t103=.4) == [100, 101, 102] and go(t103=.6) == [100, 101, 103] and mask[102] == set(range(2, 8)), 'the busier one instead'
+    assert go(t100=0, t101=0, t103=0, t102=0) == [400], 'quiet ones let go; the game\'s wineserver counts too'
+    mask[104] = {3}; go(t104=.9); assert mask[104] == {3}, 'a game that chose its cores itself'
+    [go() for _ in range(15)]; assert mask[200] == mask[300] == set(range(2, 8)), 'not a game'
+print('ok: games on the fast cores')
+
+# desk-446: resolution per game
+gs = rd('image/src/prof/q2gamescale'); assert init.split("<<'Q2GAMESCALE'\n", 1)[1].split('Q2GAMESCALE\n', 1)[0] == gs, 'src/init/init and src/prof/q2gamescale differ'
+import json, subprocess
+with tempfile.TemporaryDirectory() as t:
+    lib = os.path.join(t, 'card'); steam = os.path.join(t, 'steam'); prog = os.path.join(t, 'gs.py'); open(prog, 'w', encoding='utf-8').write(gs)
+    for d, i, n in ((steam, 250820, 'SteamVR'), (steam, 620980, 'Beat Saber'), (steam, 7, 'Proton 10.0 (ARM64)'), (lib, 42, 'Other'), (lib, 43, 'Mine')):
+        os.makedirs(d + '/steamapps', exist_ok=True); open(d + '/steamapps/appmanifest_%d.acf' % i, 'w').write('"AppState"\n{\n\t"appid"\t\t"%d"\n\t"name"\t\t"%s"\n}\n' % (i, n))
+    open(steam + '/steamapps/libraryfolders.vdf', 'w').write('"libraryfolders"\n{\n"0"\n{\n"path"\t\t"%s"\n}\n"1"\n{\n"path"\t\t"%s"\n}\n}\n' % (steam.replace(os.sep, '/'), lib.replace(os.sep, '/')))
+    conf = os.path.join(t, 'c'); st = os.path.join(t, 's'); json.dump({'steamvr': {'supersampleScale': 1.0}, 'steam.app.43': {'resolutionScale': 120}, 'steam.app.42': {'worldScale': .9}}, open(conf, 'w'))
+    def go(p):
+        r = subprocess.run([sys.executable, prog, conf, steam, str(p), st], capture_output=True, text=True); assert r.returncode == 0, r.stderr
+        c = json.load(open(conf)); assert c.pop('steamvr') == {'supersampleScale': 1.0}; return c
+    assert go(70) == {'steam.app.42': {'worldScale': .9, 'resolutionScale': 70}, 'steam.app.43': {'resolutionScale': 120}, 'steam.app.620980': {'resolutionScale': 70}}
+    assert go(80)['steam.app.620980'] == {'resolutionScale': 80}, 'ours: changed'
+    c = json.load(open(conf)); c['steam.app.620980']['resolutionScale'] = 100; json.dump(c, open(conf, 'w'))
+    assert go(70)['steam.app.620980'] == {'resolutionScale': 100}, 'the user\'s: kept'
+    assert go(100) == {'steam.app.42': {'worldScale': .9}, 'steam.app.43': {'resolutionScale': 120}, 'steam.app.620980': {'resolutionScale': 100}}, 'off'
+print('ok: resolution per game')
 
 # shared memory: the real program, with a clock and files of its own
 clean = init.split("<<'Q2SHM_EOF'\n", 1)[1].split('\nQ2SHM_EOF\n', 1)[0]
@@ -58,4 +112,5 @@ print('ok: shared memory')
 for unit in ('q2shmclean', 'q2klog', 'q2leptonlog', 'q2vraffinity', 'q2pcvr run'):
     assert re.search(r'ExecStart=.*/usr/bin/%s.*\nCPUAffinity=0-3\n' % unit, init), unit + ': not on the small cores'
 assert 'taskset -c 0-7 /usr/bin/q2vrrelay' in init, 'the relay of Android games may use every core'
+assert 'STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xfc ' in init and 'AFFINITY_LIST=0x7c' not in init, 'games may use the fastest core'
 print('ok: small cores')

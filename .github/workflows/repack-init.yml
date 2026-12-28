@@ -40,6 +40,7 @@ on:
       - tools/test_q2pcvr.py
       - tools/test_background.py
       - image/src/prof/q2vraffinity
+      - image/src/prof/q2gamescale
       - tools/test_driver_load.py
       - image/src/pcvr/**
       - image/prebuilt/libq2vdec.so

@@ -42,7 +42,7 @@ Files bigger than 2 MB are left off the drive and listed in `skipped-files.txt`.
 
 **Steam doesn't come up in VR.** Wait two minutes; the first start after boot is slow. Then get the logs and look at `q2steam-exits.log.txt`. If gamescope keeps crashing, the launcher falls back to headless mode for that boot.
 
-**A game closes right away.** Look at `proton-log.txt`. If the game is RPG Maker or another Ruby-based game, check `proton-fix.txt` to see whether the Ruby fix was applied. If the game says it can't open sound ("OpenAL", "DirectSound", "XAudio"), that's the missing sound support. Try again a few minutes after boot.
+**A game closes right away.** Turn on the log (`sudo touch /var/lib/q2/gamelog`), start the game again and look at `proton-log.txt`. If the game is RPG Maker or another Ruby-based game, check `proton-fix.txt` to see whether the Ruby fix was applied. If the game says it can't open sound ("OpenAL", "DirectSound", "XAudio"), that's the missing sound support. Try again a few minutes after boot.
 
 **Steam's interface stutters.** Known; it is worst while Steam loads a lot at once. The VR picture itself should keep 90 frames per second; `vr-*.txt` shows the compositor's frame timing.
 

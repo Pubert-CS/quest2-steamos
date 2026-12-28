@@ -8,7 +8,7 @@ Tested: **OneShot** (AppID 420530) runs.
 
 - **Sound right after boot.** A game started before the audio system is ready can fail to open its sound device. OneShot showed "Error creating OpenAL context" then; it worked once the system had been up for a few minutes.
 - **The first start of a game is slow.** Proton sets up a new prefix, and FEX translates the game's code for the first time.
-- **Proton logging is on** for every game (see below). It costs a little speed. Set `PROTON_LOG=0 %command%` in a game's launch options to turn it off.
+- **Proton logging is off** (since desk-446), it costs a little speed. To find out why a game fails, turn it on first: `sudo touch /var/lib/q2/gamelog`, then start the game again.
 
 ## The Ruby fix
 
@@ -44,7 +44,7 @@ If you ran one of the test builds from 312 or 313, the launcher repairs the pref
 
 ## Game logs
 
-`q2launchwrap` runs Proton with `PROTON_LOG` on and saves a shortened log after the game exits. It's `proton-log.txt` in the logs ([TROUBLESHOOTING.md](TROUBLESHOOTING.md)). It contains the start of the log, every error and process line, and the end of the log. For every process that ended with an error code, it also has that process's last 700 lines.
+With `/var/lib/q2/gamelog`, `q2launchwrap` runs Proton with `PROTON_LOG` on and saves a shortened log after the game exits. It's `proton-log.txt` in the logs ([TROUBLESHOOTING.md](TROUBLESHOOTING.md)). It contains the start of the log, every error and process line, and the end of the log. For every process that ended with an error code, it also has that process's last 700 lines.
 
 To log more, set the game's launch options, for example `PROTON_LOG=+process,+wgl,+opengl %command%` for OpenGL problems.
 

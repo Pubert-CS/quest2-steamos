@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# desk-446: VR games render fewer pixels.  Beat Saber's menu needed 14.7 ms of GPU time per frame (10.3 its own, 4.4 SteamVR's)
+# where 72 Hz leaves 13.9: a new picture only every 22.7 ms.  SteamVR has a resolution per game ("steam.app.<id>" /
+# resolutionScale, % of the pixels): every installed game gets ours, unless the user picked one.  Menus, the theater screen and
+# PC VR keep the full resolution.   q2gamescale <steamvr.vrsettings> <Steam folder> <percent, 100 = off> <file: what we set>
+import glob, json, os, re, sys
+TOOLS = re.compile(r'^(Proton|Steam Linux Runtime|SteamVR|Steamworks|Lepton)', re.I)
+def games(steam):
+    libs = {steam}
+    try: libs |= set(re.findall(r'"path"\s+"([^"]+)"', open(steam + '/steamapps/libraryfolders.vdf', encoding='utf-8', errors='replace').read()))
+    except OSError: pass
+    for f in sorted(g for l in libs for g in glob.glob(glob.escape(l) + '/steamapps/appmanifest_*.acf')):
+        try: t = open(f, encoding='utf-8', errors='replace').read()
+        except OSError: continue
+        n = re.search(r'"name"\s+"([^"]*)"', t); i = re.search(r'appmanifest_(\d+)\.acf$', f)
+        if i and not (n and TOOLS.match(n[1])): yield i[1]
+def apply(conf, ids, percent, ours):
+    """conf: SteamVR's settings, changed in place; ours: {app id: what we set last time} -> the new one"""
+    new = {}
+    for i in sorted(set(ids) | set(ours)):
+        k = 'steam.app.' + i; app = conf.get(k); app = app if isinstance(app, dict) else {}
+        have = app.get('resolutionScale')
+        if have is not None and have != ours.get(i): continue      # the user's
+        if percent == 100:
+            if app.pop('resolutionScale', None) is not None and not app: conf.pop(k, None)
+        else: app['resolutionScale'] = percent; conf[k] = app; new[i] = percent
+    return new
+def write(p, x):
+    with open(p + '.q2new', 'w') as f: json.dump(x, f, indent=3, sort_keys=True)
+    os.replace(p + '.q2new', p)
+if __name__ == '__main__':
+    conf_p, steam, percent, state = sys.argv[1:5]; percent = min(100, max(40, int(percent)))
+    try: ours = json.load(open(state))
+    except (OSError, ValueError): ours = {}
+    conf = json.load(open(conf_p)); new = apply(conf, games(steam), percent, ours); write(state, new); write(conf_p, conf)
+    print('%d games at %d %%' % (len(new), percent))

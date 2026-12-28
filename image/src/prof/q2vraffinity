@@ -7,8 +7,11 @@
 # 4-6 only (the little cores 0-3 are about 3x slower).
 # desk-445: was a shell script that looked through all ~650 processes six times every 5 s and set every thread of Steam again each
 # time.  Now one look at the list of processes, and only new programs and threads are touched; everything again once a minute.
+# desk-446: a game's three busiest threads (it waits for those) on the fast cores 4-7; the scheduler also puts them on the slow
+# ones.  The rest of the game stays on 2-7 (q2steam: STEAM_LAUNCH_WRAPPER_AFFINITY_LIST).  The compositor goes first on 6-7.
 import os, sys, time
 STEAM, COMP, WEB, UI, SMALL = range(0, 6), range(6, 8), range(2, 7), range(4, 7), range(0, 4)
+GAME, FAST = range(2, 8), range(4, 8); MOST = 3; BUSY = 0.15       # BUSY = part of a core
 def kind(cmd):
     """what a program is, by its command line (bytes) -> CPUs of its threads, or None: not ours"""
     a = cmd.replace(b' ', b'\0').split(b'\0'); p = a[0]; n = p.rsplit(b'/', 1)[-1]      # Chromium writes its own over it, with spaces
@@ -17,11 +20,22 @@ def kind(cmd):
     if p.endswith(b'steamrtarm64/steam'): return 'steam'
     if n.startswith(b'python') and b'/usr/bin/q2vrdash' in a[1:3]: return 'small'
     return None
+def is_game(env):
+    """Steam sets SteamGameId for what belongs to a game; 250820 = SteamVR itself"""
+    return any(v.startswith(b'SteamGameId=') and v[12:] not in (b'', b'0', b'250820') for v in env.split(b'\0'))
+def busiest(used, fast):
+    """used: {thread: part of a core}, fast: those on the fast cores now (they stay unless another one is clearly busier)"""
+    v = {t: u * (1.5 if t in fast else 1) for t, u in used.items()}
+    return set(sorted((t for t in v if v[t] >= BUSY), key=lambda t: (-v[t], t))[:MOST])
 def cpus(k, thread):
     if k == 'gpu' and (thread in ('VizCompositorTh', 'CrGpuMain') or thread.startswith('steamwebhelper')): return UI
     return {'comp': COMP, 'web': WEB, 'gpu': WEB, 'steam': STEAM, 'small': SMALL}[k]
 class Places:
-    def __init__(s, proc='/proc', put=os.sched_setaffinity): s.proc = proc; s.put = put; s.seen = {}; s.n = 0     # pid: [kind, looks, threads done]
+    def __init__(s, proc='/proc', put=getattr(os, 'sched_setaffinity', None), get=getattr(os, 'sched_getaffinity', None),
+                 nice=lambda t, n: os.setpriority(os.PRIO_PROCESS, t, n), clock=time.monotonic, hz=100):
+        s.proc = proc; s.put = put; s.get = get; s.nice = nice; s.clock = clock; s.hz = hz
+        s.seen = {}; s.n = 0                                    # pid: [kind, looks, threads done]
+        s.games = {}; s.ticks = {}; s.fast = set(); s.at = None # pid: is it a game's; thread: CPU time; threads we moved
     def rd(s, *p):
         with open('/'.join((s.proc,) + p), 'rb') as f: return f.read()
     def step(s):
@@ -29,17 +43,37 @@ class Places:
         if s.n % 12 == 1: s.seen = {}
         pids = [p for p in os.listdir(s.proc) if p.isdigit()]
         for p in set(s.seen) - set(pids): del s.seen[p]
+        for p in set(s.games) - set(pids): del s.games[p]
         for p in pids:
             e = s.seen.setdefault(p, [None, 0, set()])
             try:
                 if e[1] < 3:                      # a new one is looked at three times: scripts turn into programs
                     e[1] += 1; k = kind(s.rd(p, 'cmdline'))
                     if k != e[0]: e[0] = k; e[2] = set()
+                    if e[1] == 3 and p not in s.games: s.games[p] = not k and b'fossilize' not in s.rd(p, 'cmdline') and is_game(s.rd(p, 'environ'))
                 if not e[0]: continue
                 ts = set(os.listdir('%s/%s/task' % (s.proc, p)))
-                for t in ts - e[2]: s.put(int(t), cpus(e[0], s.rd(p, 'task', t, 'comm').decode('latin1').strip()))
+                for t in ts - e[2]:
+                    s.put(int(t), cpus(e[0], s.rd(p, 'task', t, 'comm').decode('latin1').strip()))
+                    if e[0] == 'comp': s.nice(int(t), -10)
                 e[2] = ts
             except (OSError, ValueError): e[2] = set()      # gone, or a thread ended meanwhile: again next time
+        s.game()
+    def game(s):
+        now = s.clock(); dt = now - s.at if s.at is not None else 0; s.at = now; ticks = {}
+        for p in (p for p, g in s.games.items() if g):
+            try: ts = os.listdir('%s/%s/task' % (s.proc, p))
+            except OSError: continue
+            for t in ts:
+                try: f = s.rd(p, 'task', t, 'stat').rsplit(b')', 1)[1].split(); ticks[int(t)] = int(f[11]) + int(f[12])
+                except (OSError, IndexError, ValueError): pass
+        used = {t: (n - s.ticks[t]) / s.hz / dt for t, n in ticks.items() if t in s.ticks} if dt > 0 else {}
+        s.ticks = ticks; s.fast &= set(ticks); want = busiest(used, s.fast)
+        for t in (want ^ s.fast) if used else ():
+            try:
+                if t in s.fast: s.fast.discard(t); s.put(t, GAME)
+                elif set(s.get(t)) >= set(range(2, 7)): s.put(t, FAST); s.fast.add(t)      # else: the game chose its cores itself
+            except OSError: pass
 if __name__ == '__main__':
-    x = Places()
+    x = Places(hz=os.sysconf('SC_CLK_TCK'))
     while not os.path.exists('/var/lib/q2/noaffinity'): x.step(); time.sleep(5)
