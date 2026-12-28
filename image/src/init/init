@@ -533,6 +533,10 @@ PKRULE
     printf '[zram0]\nzram-size = %s\ncompression-algorithm = zstd\nswap-priority = 100\nfs-type = swap\n' "$ZS" > $NR/etc/systemd/zram-generator.conf
     mkdir -p $NR/etc/sysctl.d
     printf 'vm.swappiness = 100\nvm.page-cluster = 0\nvm.watermark_scale_factor = 100\n' > $NR/etc/sysctl.d/90-q2-memory.conf
+    # This kernel has an empty STATIC_USERMODEHELPER_PATH: core dumps never reach a helper.  With a limit above 0, a process
+    # killed while it crashes makes the kernel wait on that missing helper (null pointer in wait_for_dump_helpers), and the
+    # whole process then hangs in do_exit until a reboot.
+    printf 'kernel.core_pipe_limit = 0\n' > $NR/etc/sysctl.d/90-q2-coredump.conf
   fi
   # (c) no GPU/compositor yet: boot to multi-user instead of the graphical (gamescope/steam) session
   if [ "$(getarg q2_target)" != "graphical" ]; then
@@ -8370,7 +8374,8 @@ if [ -f "$LL/mounting.sh" ]; then
       # host connection ("offline"), so the install hung forever (desk-279: why the first run used to need pasta).  The APK
       # is copied into the container and installed by Android's own package manager instead - works on any network.
       # Non-Steam launches keep Lepton's adb path.  Off: LEPTON_Q2_ADB_INSTALL=1.
-      if grep -q '^function install_app()$' "$LL/liblepton.sh" && ! grep -q 'q2_install_apk' "$LL/liblepton.sh"; then
+      # Lepton 3.3.11 installs with "pm" itself and links the APK instead of copying it: leave that one alone.
+      if grep -q 'adb.* install' "$LL/liblepton.sh" && grep -q '^function install_app()$' "$LL/liblepton.sh" && ! grep -q 'q2_install_apk' "$LL/liblepton.sh"; then
         awk '
           /^function install_app\(\)$/ && !d {
             print "function q2_install_apk()   # q2: desk-401 - pm install inside the container instead of adb"
@@ -8404,6 +8409,13 @@ if [ -f "$LL/mounting.sh" ]; then
     if grep -q 'LEPTON_APP_LAUNCH_TIMEOUT:-60}' "$LL/properties.sh"; then
       sed -i 's/LEPTON_APP_LAUNCH_TIMEOUT:-60}/LEPTON_APP_LAUNCH_TIMEOUT:-300}/' "$LL/properties.sh" && LP="$LP launch-300s"
     fi
+    # Local Quest APKs (q2apps/apk.py): report the real headset to them (Unity's Oculus plug-in quits on "Valve Lepton") and
+    # give them SteamVR's OpenXR loader in place of the APK's Oculus one, by build ID as Lepton's soreplacements.txt does.
+    # Both only when the launcher asks through its environment; Steam's own Android games keep Lepton's values.
+    if grep -q 'props_echo "ro.product.model=Lepton"$' "$LL/properties.sh" && grep -q 'props_echo "ro.product.manufacturer=Valve"$' "$LL/properties.sh"; then
+      sed -i -e 's|props_echo "ro.product.model=Lepton"$|props_echo "ro.product.model=${LEPTON_Q2_MODEL:-Lepton}"  # q2: local Quest APKs|' \
+        -e 's|^\( *\)props_echo "ro.product.manufacturer=Valve"$|\1props_echo "ro.product.manufacturer=${LEPTON_Q2_MANUFACTURER:-Valve}"  # q2: local Quest APKs\n\1if [[ -n "${LEPTON_Q2_XRLOADER:-}" ]]; then props_echo "ro.lepton.soreplace.${LEPTON_Q2_XRLOADER}=/data/steamvr/runtime/bin/androidarm64/libopenxr_loader.so"; fi  # q2: local Quest APKs|' "$LL/properties.sh" && LP="$LP quest-apk"
+    fi
     # desk-274: ION + ashmem (also as /dev/ashmem<boot id>, the name Android 11 opens) right after the KGSL mount, whatever
     # form that line has (a hand-edited mounting.sh broke desk-273's anchor)
     if ! grep -q 'q2: ashmem' "$LL/mounting.sh" && grep -q 'podman_mount_entry "/dev/kgsl-3d0" "/dev/kgsl-3d0" rw' "$LL/mounting.sh"; then
@@ -8412,6 +8424,12 @@ if [ -f "$LL/mounting.sh" ]; then
         print "        podman_cmdline --security-opt unmask=/proc/sys  # q2: Android sets its own network sysctls (desk-277: read-only /proc/sys -> Ethernet setup restarted ~1500x/min, load 19, headset froze)"
         print "        if [[ -e /dev/ashmem ]]; then podman_mount_entry \"/dev/ashmem\" \"/dev/ashmem\" rw; podman_mount_entry \"/dev/ashmem\" \"/dev/ashmem$(cat /proc/sys/kernel/random/boot_id)\" rw; fi  # q2: ashmem"}' \
         "$LL/mounting.sh" > "$LL/mounting.sh.q2tmp" && mv "$LL/mounting.sh.q2tmp" "$LL/mounting.sh" && chmod 755 "$LL/mounting.sh" && LP="$LP ion+ashmem"
+    fi
+    # the OpenXR layer Quest APKs need (image/src/questapk), only in containers of such a launch
+    if ! grep -q 'q2: quest layer' "$LL/mounting.sh" && grep -q 'podman_mount_entry "/dev/kgsl-3d0" "/dev/kgsl-3d0" rw' "$LL/mounting.sh"; then
+      awk '{print} /podman_mount_entry "\/dev\/kgsl-3d0" "\/dev\/kgsl-3d0" rw/ && !d {d=1
+        print "        if [[ -n \"${LEPTON_Q2_XRLOADER:-}\" && -e /usr/share/q2quest/XrApiLayer_Q2_quest.json ]]; then podman_mount_entry /usr/share/q2quest/XrApiLayer_Q2_quest.json /vendor/etc/openxr/1/api_layers/implicit.d/XrApiLayer_Q2_quest.json ro; podman_mount_entry /usr/share/q2quest/libXrApiLayer_Q2_quest.so /data/q2quest/libXrApiLayer_Q2_quest.so ro; fi  # q2: quest layer"}' \
+        "$LL/mounting.sh" > "$LL/mounting.sh.q2tmp" && mv "$LL/mounting.sh.q2tmp" "$LL/mounting.sh" && chmod 755 "$LL/mounting.sh" && LP="$LP quest-layer"
     fi
     if [ -f "$NR/usr/share/guestos/android/vendor/.q2gpu" ] && grep -q 'props_echo "ro.hardware.gralloc=minigbm_msm"' "$LL/properties.sh"; then
       sed -i 's|props_echo "ro.hardware.gralloc=minigbm_msm"|props_echo "ro.hardware.gralloc=minigbm_gbm_mesa"  # q2: GBM (zink/Turnip-KGSL) graphics memory|' "$LL/properties.sh" && LP="$LP gralloc-gbm_mesa"

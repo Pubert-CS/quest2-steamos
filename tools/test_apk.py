@@ -1,59 +1,80 @@
 #!/usr/bin/env python3
-"""Exercise the APK launcher without a headset or Android container."""
+"""Exercise the APK launcher and the driver fix without a headset or Android container."""
+import importlib.util
 from pathlib import Path
+import struct
+import sys
+import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
 
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'tools'))
 from q2apps import apk
+import fix_android_gbm
+import make_lepton_patch
+
+
+def elf(ident):
+    note = struct.pack('<III', 4, len(ident), 3) + b'GNU\0' + ident
+    head = b'\x7fELF\x02\x01'.ljust(32, b'\0') + struct.pack('<QQIHHH', 64, 0, 0, 64, 56, 1)
+    return head.ljust(64, b'\0') + struct.pack('<IIQQQQQQ', 4, 4, 120, 0, 0, len(note), len(note), 4) + note
 
 
 class Launcher(unittest.TestCase):
-    def test_abi(self):
+    def make(self, tmp, **files):
+        path = Path(tmp) / 'game with spaces.apk'
+        with zipfile.ZipFile(path, 'w') as z:
+            for name, data in files.items():
+                z.writestr({'manifest': 'AndroidManifest.xml'}.get(name, f'lib/arm64-v8a/lib{name}.so'), data)
+        return path
+
+    def test_inspect(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'test.apk'
+            ident = bytes(range(20))
+            self.assertEqual(apk.inspect_apk(self.make(tmp, manifest=b'', OVRPlugin=b'', openxr_loader=elf(ident))), (True, ident.hex()))
+            self.assertEqual(apk.inspect_apk(self.make(tmp, manifest=b'', main=b'')), (False, ''))
+            self.assertEqual(apk.inspect_apk(self.make(tmp, manifest=b'', openxr_loader=b'junk')), (False, ''))
+            with self.assertRaises(ValueError):
+                apk.inspect_apk(self.make(tmp, main=b''))
+            path = Path(tmp) / 'x86.apk'
             with zipfile.ZipFile(path, 'w') as z:
                 z.writestr('AndroidManifest.xml', b'')
                 z.writestr('lib/x86/libmain.so', b'')
             with self.assertRaises(ValueError):
                 apk.inspect_apk(path)
-            with zipfile.ZipFile(path, 'a') as z:
-                z.writestr('lib/arm64-v8a/libmain.so', b'')
-            apk.inspect_apk(path)
 
-    def run_game(self, name='lepton-dev'):
-        apk.launch(name, Path('game with spaces.apk'), 'com.SoloDev.Ok/com.unity3d.player.UnityPlayerActivity')
+    def test_truncated_elf(self):
+        whole = elf(bytes(20))
+        self.assertEqual(apk.build_id(whole[:130]), '')
 
-    @patch.object(apk, 'podman')
-    def test_no_container_or_wrong_session(self, call):
-        call.return_value = 'other\nlepton-game'
+    def test_command(self):
+        steam = apk.limits('Max open files            1024                 524288               files     \n'
+                           'Max locked memory         8388608              unlimited            bytes     \n'
+                           'Max nice priority         40                   40                   \n')
+        self.assertEqual(steam, ['-p', 'LimitNICE=40', '-p', 'LimitNOFILE=524288', '-p', 'LimitMEMLOCK=infinity'])
+        env = {'DISPLAY': ':2', 'LD_PRELOAD': 'x'}
+        quest = apk.command(Path('/a/game.apk'), Path('/a'), 5, True, 'ab12', env, steam)
+        self.assertIn('LEPTON_Q2_XRLOADER=ab12', quest)
+        self.assertIn('LEPTON_Q2_MODEL=Quest 2', quest)
+        self.assertFalse([x for x in quest if 'LD_PRELOAD' in x])
+        plain = apk.command(Path('/a/game.apk'), Path('/a'), 5, False, '', env, steam)
+        self.assertFalse([x for x in plain if 'LEPTON_Q2' in x])
+
+    def test_app_id(self):
+        self.assertGreaterEqual(apk.app_id('/x/TestApk.apk'), 1 << 31)
+        self.assertEqual(apk.app_id('/x/TestApk.apk'), apk.app_id('/y/TestApk.apk'))
+
+    def test_lepton_patch_matches_init(self):
+        self.assertEqual((ROOT / 'tools/q2apps/lepton-patch.sh').read_text(encoding='utf-8'), make_lepton_patch.script())
+
+    def test_prebuilt_driver_is_fixed(self):
+        with tarfile.open(ROOT / 'image/prebuilt/q2gpu-android.tar.gz') as tar:
+            data = tar.extractfile(fix_android_gbm.MEMBER).read()
+        self.assertEqual(fix_android_gbm.fix(data), data)
         with self.assertRaises(ValueError):
-            self.run_game()
-        call.assert_called_once_with('ps', '--format', '{{.Names}}')
-
-    @patch.object(apk, 'podman')
-    def test_booting(self, call):
-        call.side_effect = ['lepton-dev', '0']
-        with self.assertRaises(RuntimeError):
-            self.run_game()
-        self.assertEqual(call.call_count, 2)
-
-    @patch.object(apk, 'podman')
-    def test_failed_install_cleans_up_without_launching(self, call):
-        call.side_effect = ['lepton-dev', '1', '', '', 'Failure', '']
-        with self.assertRaises(RuntimeError):
-            self.run_game()
-        self.assertEqual(call.call_args.args[2], '/system/bin/rm')
-
-    @patch.object(apk, 'podman')
-    def test_launch(self, call):
-        call.side_effect = ['lepton-dev', '1', '', '', 'Success', '', 'Status: ok']
-        self.run_game()
-        calls = [c.args for c in call.call_args_list]
-        self.assertEqual(calls[2][-1], 'lepton-dev:' + calls[4][-1])
-        self.assertEqual(calls[4][-1], calls[5][-1])
-        self.assertEqual(calls[-1][2:6], ('/system/bin/am', 'start', '-W', '-n'))
+            fix_android_gbm.fix(b'\x7fELF'.ljust(200, b'\0'))
 
 
 if __name__ == '__main__':

@@ -58,6 +58,11 @@ jobs:
           s = s.replace(old, new)
           if '#include <unistd.h>' not in s: s = '#include <unistd.h>\n' + s
           open(p, 'w').write(s); print('patched', p)
+          # GBM starts zink through kopper, which Mesa compiles as a stub (returns NULL) on Android: gbm_create_device failed
+          # and no Android window got a buffer.  DRI3 is the working path (same as tools/fix_android_gbm.py).
+          p = 'mesa/src/gbm/backends/dri/gbm_dri.c'; s = open(p).read()
+          assert s.count('type = DRI_SCREEN_KOPPER;') == 1, 'gbm kopper line not found'
+          open(p, 'w').write(s.replace('type = DRI_SCREEN_KOPPER;', 'type = DRI_SCREEN_DRI3;   /* q2 */')); print('patched', p)
           PY
           cd mesa && git diff --stat && git diff > "$GITHUB_WORKSPACE/q2gpu-android-mesa.diff"
 

@@ -196,6 +196,12 @@ class Panel:
                     import io
                     self.preview=cairo.ImageSurface.create_from_png(io.BytesIO(p.stdout))
                     self.message=action.name[:60]
+                elif action.suffix.lower()=='.apk':
+                    if not Path('/home/steamos/.local/share/Steam/steamapps/common/Lepton/lepton').exists():
+                        self.message='Install Lepton Development in Steam first'
+                    else:
+                        tmp=runtime/'q2-apk.tmp';tmp.write_text(str(action));tmp.replace(runtime/'q2-apk')
+                        self.message='Starting %s, about a minute'%action.stem[:28]
                 else:self.message=action.name[:44]+'   '+size(action.stat().st_size)
             elif action in ('Camera','Gallery','Files','Display'):
                 self.tab=action;self.page=0;self.message='';self.preview=None

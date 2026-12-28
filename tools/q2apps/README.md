@@ -22,14 +22,16 @@ The frame timing lines in vrdash.txt repeat the last awake sample during standby
 
 For the older Quest 2 image, copy the contents of the Q2VRDASH_EOF heredoc from image/src/init/init (LF, without delimiters) to /opt/q2apps/runtime/q2vrdash. The runtime hook checks both hashes before replacing the dashboard helper independently of the display and pose pair. The stock-runtime switch also disables this update.
 
-## Local APK testing on Quest 2
+## Quest APKs
 
-Experimental. Requires Valve's Lepton Development session running in Steam and the port's Lepton fixes. Run as steamos. Copy apk.py to /opt/q2apps/ and run the following to check the APK's native architecture and list running Lepton sessions.
+Install **Lepton Development** from the Steam library once. Then open Files in the Quest panel and choose an `.apk`; it starts in VR in about a minute (longer the first time). From a root shell: `python3 /opt/q2apps/apk.py /home/steamos/Downloads/Game.apk`, and `systemctl stop q2-apk-game` ends it.
 
-    python3 /opt/q2apps/apk.py ~/Downloads/TestApk.apk
+`apk.py` runs Valve's Lepton the way Steam does, with a private app ID per file name, so the install and the save data are kept. For these launches only:
 
-Identify the development container. Leave game containers alone. Get the package and launch activity from Android SDK aapt dump badging. To install or update the APK and start its activity, substitute the actual values below.
+- the app sees the real headset name (Unity's Oculus plug-in quits on anything else)
+- the APK's Oculus OpenXR loader is replaced by SteamVR's, by build ID, with Lepton's own replacement list
+- an OpenXR layer (`image/src/questapk`) covers what Meta's OVRPlugin expects of the runtime: its name, foveated and `RGBA8` eye images, and tracking spaces SteamVR does not have
 
-    python3 /opt/q2apps/apk.py ~/Downloads/TestApk.apk --container lepton-EXAMPLE --component com.example.game/com.unity3d.player.UnityPlayerActivity
+`lepton-patch.sh` is made from the image's `init` by `tools/make_lepton_patch.py` and redoes the port's Lepton edits, which are otherwise missing until a reboot after Steam installs or updates Lepton.
 
-This uses rootless Podman and Android pm install -r. It does not grant permissions automatically. An activity launch only confirms Android accepted the request. Verify stereo rendering and Touch input separately. Container recreation may remove installed apps and saves.
+Limits: apps that need the Meta account, store or platform services do not work, nor do passthrough, hand and body tracking through Meta extensions. Memory is tight: large games swap.
