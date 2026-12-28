@@ -59,5 +59,7 @@ assert _g['f']({'d': {'blocked_by_safe_mode': True, 'x': 1, 'y': 2}}, {'d': {'y'
 print('safe mode: ok')
 # the real speaker instead of the silent output: in the older image's script; the current init has the same lines
 _f.write_text('a\n' + rt.SINK + '\nb\n'); assert rt.speaker(_f) and _f.read_text() == 'a\n' + rt.SPEAKER + rt.SINK + '\nb\n' and not rt.speaker(_f)
-assert (rt.SPEAKER + rt.SINK).replace('$', '\\$') in (root / 'image/src/init/init').read_text(encoding='utf-8', errors='replace')
+_init = (root / 'image/src/init/init').read_text(encoding='utf-8', errors='replace'); assert rt.SPEAKER + rt.SINK in _init and rt.EARLY in _init and rt.WAIT not in _init
+_f.write_text('a\n' + rt.OLDSPEAKER + rt.SINK + '\nb\n'); assert rt.speaker(_f) and _f.read_text() == 'a\n' + rt.SPEAKER + rt.SINK + '\nb\n'
+_f.write_text('x ' + rt.WAIT + ' y'); assert rt.late(_f) and _f.read_text() == 'x ' + rt.EARLY + ' y' and not rt.late(_f)
 print('speaker: ok')

@@ -99,17 +99,31 @@ SPEAKER=('  # the speaker can come up after Steam (after the desktop restarts): 
         '    pactl set-default-sink "$S"; M=$(pactl list short modules 2>/dev/null | awk \'/module-null-sink/ && /q2_silent/{print $1}\'); [ -n "$M" ] && pactl unload-module "$M"\n'
         '    echo "$(date +%T) audio: $S instead of the silent output"\n'
         '  fi\n')
+OLDSPEAKER=SPEAKER;SPEAKER=SPEAKER.replace('$','\\$')   # it stands in a here-document of q2steam
 def speaker(path=Path('/usr/bin/q2steam')):
     # No sound anywhere: the older image's silent output, made when the speaker is late, stayed the default.
     try:
         s=path.read_text()
+        s=s.replace(OLDSPEAKER,'')   # without the backslashes, for a few hours
         if SPEAKER in s or s.count(SINK)!=1:return False
         tmp=path.with_name(path.name+'.new')
         tmp.write_text(s.replace(SINK,SPEAKER+SINK));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
         return True
     except OSError as e:print('Speaker:',e,flush=True);return False
+WAIT='BI=$(P list short sinks 2>/dev/null | awk \'$2 ~ /cm710x|q6core|msm-audio/ {print $2; exit}\'); [ -n "$BI" ] && break; sleep 1;'
+EARLY='BI=$(P list short sinks 2>/dev/null | awk \'$2 ~ /cm710x|q6core|msm-audio/ {print $2; exit}\'); [ -n "$BI" ] && break;\n        # no output profile on the card: it will not come (20 s of silence after every start)\n        [ $n -ge 2 ] && [ -n "$CARD" ] && ! P list cards 2>/dev/null | grep -qE \'^[[:space:]]+(output|pro-audio)\' && break; sleep 1;'
+def late(path=Path('/usr/bin/q2audio')):
+    """The speaker came half a minute late: the older image waits for an output that this sound card never gets."""
+    try:
+        s=path.read_text()
+        if s.count(WAIT)!=1:return False
+        tmp=path.with_name(path.name+'.new');tmp.write_text(s.replace(WAIT,EARLY));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
+        return True
+    except OSError as e:print('Speaker:',e,flush=True);return False
 def main():
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
+    if late():print('Speaker: no longer 30 s late',flush=True)
+    if len(sys.argv)>1 and sys.argv[1]=='early':return   # before the desktop, which starts the sound
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)
     if standby():print('Standby: after 60 s without movement',flush=True)

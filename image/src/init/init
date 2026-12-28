@@ -7255,7 +7255,9 @@ if grep -q '\[' /proc/asound/cards 2>/dev/null; then
     # when it appears; our tuned q2_speaker sink is the fallback.  /var/lib/q2/q2speaker forces ours.
     BI=""
     if [ ! -e /var/lib/q2/q2speaker ]; then
-      n=0; while [ $n -lt 20 ]; do BI=$(P list short sinks 2>/dev/null | awk '$2 ~ /cm710x|q6core|msm-audio/ {print $2; exit}'); [ -n "$BI" ] && break; sleep 1; n=$((n+1)); done
+      n=0; while [ $n -lt 20 ]; do BI=$(P list short sinks 2>/dev/null | awk '$2 ~ /cm710x|q6core|msm-audio/ {print $2; exit}'); [ -n "$BI" ] && break;
+        # no output profile on the card: it will not come (20 s of silence after every start)
+        [ $n -ge 2 ] && [ -n "$CARD" ] && ! P list cards 2>/dev/null | grep -qE '^[[:space:]]+(output|pro-audio)' && break; sleep 1; n=$((n+1)); done
       L "PipeWire card ${CARD:-none}: profiles $(P list cards 2>/dev/null | grep -iE 'active profile|^[[:space:]]+(output|pro-audio|off)' | tr -s ' \t' ' ' | tr '\n' ';' | cut -c1-300)"
     fi
     if [ -n "$BI" ]; then
