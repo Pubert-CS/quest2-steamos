@@ -28,7 +28,9 @@ def linux():
         s.freeze_apps(); time.sleep(.5); a = os.path.getsize(out)
         state = lambda pid: s.proc_info(pid)[1]
         assert len(s.undo['pids']) >= 3 and s.undo['wrappers'][0][0] == p.pid, s.undo
-        assert all(state(pid) == 'T' for pid, _ in s.undo['pids'])
+        # the loop's "sleep 0.05" may have ended by itself between being listed and being stopped: gone, or a zombie
+        st = [(s.proc_info(pid) or (0, 'gone'))[1] for pid, _ in s.undo['pids']]
+        assert st.count('T') >= 3 and set(st) <= {'T', 'Z', 'gone'}, st
         assert state(p.pid) == 'T', 'runuser is expected to stop with its child'
         time.sleep(.5); assert os.path.getsize(out) == a, 'still running'
         s2 = q.SleepSession(); s2.run_dir = run; s2.undo_path = s.undo_path; s2.log_path = s.log_path; s2.state_path = run + '/state'
