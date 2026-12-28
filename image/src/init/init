@@ -1893,6 +1893,7 @@ export DISABLE_GAMESCOPE_WSI=1; unset ENABLE_GAMESCOPE_WSI
 n=$(awk -v t=$(date +%s) "t-\$1<30" $C 2>/dev/null | wc -l); date +%s >> $C 2>/dev/null
 if [ -e /tmp/q2kwinsw ] || [ "$n" -ge 3 ]; then touch /tmp/q2kwinsw 2>/dev/null
   export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe KWIN_COMPOSE=Q; echo "  software drawing" >> $L 2>/dev/null; fi
+[ -n "$WAYLAND_DISPLAY" ] || unset WAYLAND_DISPLAY   # desk-443: Steam sets it empty; kwin takes that for a display and quits
 export KWIN_FORCE_OWN_QPA=1   # desk-308: kwin only starts its own Qt platform when its file is named kwin_wayland
 exec /run/q2frameid/kwinreal/kwin_wayland "$@" 2>> $L
 KW
@@ -9507,6 +9508,19 @@ def start():
     except Exception as e: return WAIT + 'Steam does not answer: %s' % e
 def stop(): sh('pkill', '-TERM', '-f', r'^\./vrlink ')
 
+def fast(done):
+    """Valve's client on the four fast cores and before ordinary programs.  It asks for that itself, is refused, and shares the slow cores
+    with Steam: its threads waited half as long as they ran, and packets were lost.  done: threads already seen to."""
+    for p in sh('pgrep', '-f', r'^\./vrlink ').stdout.split():
+        try: ts = set(os.listdir('/proc/%s/task' % p))
+        except OSError: continue
+        for t in ts - done:
+            try:
+                os.sched_setaffinity(int(t), range(4, 8))
+                if os.sched_getscheduler(int(t)) & ~os.SCHED_RESET_ON_FORK == os.SCHED_OTHER and rd('/proc/%s/task/%s/comm' % (p, t)).startswith(('RXT', 'EventsThread', 'vrlinkrun')):
+                    os.sched_setscheduler(int(t), os.SCHED_RR, os.sched_param(15))
+            except OSError: continue
+        done &= ts; done |= ts
 def microphone():
     """Horizon OS's plain microphone path (mixer_paths: audio-record + default-mic), as a source in PipeWire"""
     r = user('pactl', 'list', 'short', 'sources')
@@ -9522,6 +9536,7 @@ def decoder():
     except OSError: return
     if not ok: log('video decoder:', 'ready' if sh('setfacl', '-m', 'u:steamos:rw', DEC).returncode == 0 else 'NO ACCESS')
 def prepare():
+    sh('sysctl', '-q', '-w', 'net.core.rmem_max=16777216')     # for libq2vdec.so (RCVBUF)
     t = rd(RVL); n = hooked(t)
     if n:
         with open(RVL + '.q2new', 'w') as f: f.write(n)
@@ -9536,12 +9551,13 @@ def tell(st):
 
 def run():
     k = Stuck(); a = Auto(rd(SET).strip() == 'manual'); log('start, %s' % ('manual' if a.manual else 'automatic')); prepare()
-    mic = 0; was = told = None
+    mic = 0; was = told = None; done = set()
     while os.path.exists(SET):
         now = time.monotonic(); sl = asleep(); pc = pc_there(); st = streaming()
         decoder(); tell(st)
         if now >= mic and not sl: mic = now + 30; microphone()
         lk = pc and not sl and (st and (poke() or True) or link())
+        if st: fast(done)
         if k.step(now, pc and not sl and rd('/sys/class/net/usb0/carrier').strip() == '1', rd('/sys/class/net/usb0/statistics/tx_packets') or None):
             log('the USB network does not send any more: connecting it again'); log(sh('q2usbnet', 'again', timeout=90).stdout.strip()[-200:])
             if st: stop(); a.arm(now + 5)                      # it went on over Wi-Fi at best
@@ -9636,6 +9652,8 @@ if ip neigh show 10.86.200.234 dev usb0 2>/dev/null | grep -q lladdr; then
   A=(-c 10.86.200.234); P=""
   for a in "$@"; do [ "$a" = "-c" ] || [ "$P" = "-c" ] || A+=("$a"); P="$a"; done
   set -- "${A[@]}"; echo "q2: streaming over the USB cable"
+  # vrlink also used Wi-Fi, and a part of every picture came that way, late.  It only sees the cable, and the PC only there.
+  export Q2NET=usb0 Q2PC=10.86.200.234
 else echo "q2: no PC on the USB cable, streaming over the network"; fi
 Q2VRLENV_EOF
 cat > "$NR/usr/share/q2pcvr/bin/vrdevice_path" <<'Q2VRDEV_EOF'

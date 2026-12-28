@@ -46,16 +46,16 @@ Opening one closes the other. Without a PC both open the headset's menu, as alwa
 | Part | What it does |
 | ---- | ------------ |
 | `q2usbnet` | Adds a network adapter (NCM) to the USB gadget, next to the serial shell. Headset 10.86.200.233, PC 10.86.200.234 by DHCP, without a gateway, so the PC's internet stays where it is |
-| `q2pcvr` | The service: follows the cable, asks Steam to stream (the same steps as its "Stream VR" button), ends the stream when the cable is out for 5 s, gives the user access to the decoder, sets up the microphone. When the USB network stops sending (seen after the plug was moved), it connects it again and restarts the stream |
-| `vrlink-env.sh` | Hooked into Valve's `run_vrlink.sh`: GPU driver, decoder library, and the USB address first |
-| `libq2vdec.so` | Lets Valve's client, written for the mainline Linux video decoder interface, use the Quest's decoder (`msm_vidc`). Also starts a new decoder session underneath when the size changes or the decoder's firmware crashes; Valve's client doesn't notice |
+| `q2pcvr` | The service: follows the cable, asks Steam to stream (the same steps as its "Stream VR" button), ends the stream when the cable is out for 5 s, gives the user access to the decoder, sets up the microphone. When the USB network stops sending (seen after the plug was moved), it connects it again and restarts the stream. Gives the client's threads the four fast cores and real-time priority |
+| `vrlink-env.sh` | Hooked into Valve's `run_vrlink.sh`: GPU driver, decoder library, and with the PC on the cable only the cable: Valve's client also sent a part of the pictures over Wi-Fi, and they waited for it |
+| `libq2vdec.so` | Lets Valve's client, written for the mainline Linux video decoder interface, use the Quest's decoder (`msm_vidc`). Also starts a new decoder session underneath when the size changes or the decoder's firmware crashes; Valve's client doesn't notice. Also hides Wi-Fi from the client while the cable is used, and gives it a 32 MB receive buffer (2 MB overflowed) |
 | `q2vrtest` | With the setting: SteamVR's `enableSimplifiedShaders` and `enableAchromaticDistortion`, and two lens shaders of our own. The PC's video reaches SteamVR as raw YCbCr with the sharp middle beside the coarse whole; only the lens shader turns that into a picture |
 | `q2pcvr.frag` | Those two shaders. SteamVR's own ones make the picture too bright (gamma applied twice), and purple behind an open menu. Replaced only when SteamVR's files are the versions we know, and put back when the setting is off |
 | `driver_q2hmd.so` | With the setting: frame rate and play area as the PC wants them. During a stream (`/dev/shm/q2pcvr.on`) SteamVR doesn't get the two menu buttons |
 | `q2vrdash` | During a stream: the two menu buttons. The PC's menu is opened by a message to Valve's client (`remote_dashboard_toggle`). That client also opens the PC's menu whenever the headset's opens; `q2vrdash` closes it again |
 | `libq2vrdisplay.so` | Lets go of shared textures nobody uses any more. SteamVR's compositor keeps every one for good; with the decoder's pictures, the headset ran out of memory after a few streams. `/var/lib/q2/nofdclean` switches this off |
 
-Decoder test: `image/src/pcvr/test_q2vdec.c` (run on the headset, with random restarts, lost and damaged pictures). Everything that needs no headset: `tools/test_q2pcvr.py`. Shaders: `tools/build_pcvr_shaders.sh`.
+Decoder test: `image/src/pcvr/test_q2vdec.c` (run on the headset, with random restarts, lost and damaged pictures, size changes, and streams that begin in the middle). Everything that needs no headset: `tools/test_q2pcvr.py`. Shaders: `tools/build_pcvr_shaders.sh`.
 
 ## What was tested
 
@@ -71,6 +71,8 @@ On one Quest 2 with a Windows 11 PC, a USB 2 connection (480 Mbit/s), 72 Hz, **w
 - The two menu buttons (presses written into the controllers' shared memory): each opens and closes its own menu, never both; without a stream both open the headset's.
 - USB network that stops sending (blocked on purpose): connected again after 8 s, streaming again 6 s later.
 
-**Known:** the decoder sometimes restarts about every 2 s for up to half a minute after the stream changes its size (seen once, `the decoder core stopped` in `/tmp/q2vrlink.log`); the picture stutters until it settles.
+- Smoothness (desk-443), over USB 3 with the head pose moved by a program: 1,081 pictures in 15 s, none lost or late, 4 with a head pose that was off (counted by SteamVR on the PC). Three starts with SteamVR closed on the PC: no decoder stop and no lost packet, where there were one or two stops of 2 s and about 4,200 lost packets each time.
 
-**Not tested:** anything seen through the lenses since desk-442, a game, buttons, sticks and vibration on the PC, sound and microphone by ear, sleep during a stream, 90 Hz, USB 3, Windows 10, and the delay from movement to picture.
+**A loose or worn cable** shows as stutter with short drop-outs: `dmesg | grep USB_STATE` then lists many `DISCONNECTED` lines. Seen here with a connection that only ran at USB 2 speed. Plug it in again, or use another cable or port.
+
+**Not tested:** anything seen through the lenses since desk-442, a game, buttons, sticks and vibration on the PC, sound and microphone by ear, sleep during a stream, 90 Hz, Windows 10, and the delay from movement to picture.
