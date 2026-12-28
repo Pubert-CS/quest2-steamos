@@ -1,26 +1,20 @@
-import ctypes as c,struct,os,time,subprocess as sp,sys,json,math,shutil
+import ctypes as c,math,struct,os,time,sys
 from pathlib import Path
-import cairo, socket, base64
-import camera, threading, queue
-W,H=1440,900
-SIDE,FOOT=290,68          # side bar, footer
-X,CW=SIDE+40,W-SIDE-80    # the page's left edge and width
-CARD=(CW-40)/3
-runtime=Path('/run/user/1000')
-# Colours from Steam's style sheets
-PAGE,DARK,DARK2,FOOTER,ROW2,ROW,FOCUS='0e141b','0e141b','171d25','0b0f14','1a2028','23262e','3d4450'
-TEXT,SOFT,DIM='dcdedf','b8bcbf','8b929a'
-FONT='Noto Sans'   # Steam's own, Motiva Sans, is only there in a scrambled form
-# file in /var/lib/q2, name, note, choices, value when there is no file.  settings.py (root) writes them.
-SETTINGS=(('vrscale','Game resolution','Lower runs smoother, higher looks sharper',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'1.0'),
-          ('panelscale','Panel sharpness','Size of the finished picture. 100 % costs the most speed',(('100','100 %'),('80','80 %'),('65','65 %')),'80' if Path('/run/q2-panel80').exists() else '65'),
-          ('ledlevel','Charging light','Brightness of the light on the headset',(('5','Dim'),('25','Medium'),('100','Bright'),('0','Off')),'5'))
+import cairo,socket,base64
+import camera
+from questui import Panel,W,H,DW,DH,runtime,rect,paint,icon
+HERE=Path(__file__).resolve().parent
+ICD='/opt/q2gpu/share/vulkan/icd.d/freedreno_icd.aarch64.json'
 request=runtime/'quest-panel'
 handpath=runtime/'q2-hands.json'
 key=b'local.quest.tools'
 u=c.c_uint64
 ptr=c.c_void_p
 integer=c.c_uint32
+class Vec2(c.Structure):_fields_=[('x',c.c_float),('y',c.c_float)]
+BARKEY=b'local.quest.bar'
+BARWIDTH,BARDOWN,BARNEAR=.68,.62,.40  # in widths of the window, which SteamVR scales
+STEAMBAR=(b'valve.steam.gamepadui.bar',b'valve.steam.gamepadui.floatingfooter')   # put away in Quest style
 class Overlay:
     def __init__(self):
         self.lib=lib=c.CDLL('/opt/steamvr/bin/linuxarm64/libopenvr_api.so')
@@ -45,19 +39,87 @@ class Overlay:
         self.steam=b'valve.steam.gamepadui.main'
         self.hide=lambda _:hide() if self.visible(self.main) else None
         self.poll=fn(48,c.c_bool,u,ptr,integer)
+        self.settex=fn(60,integer,u,ptr)
+        self.vk=self.texture();self.slots={}
+        self.bar=None;self.others={};self.looked=0;self.placed=0;self.wide=.67
         self.raw=fn(62,integer,u,ptr,integer,integer,integer)
         self.submit(self.thumb,icon())
         self.check(fn(22,integer,u,c.c_float)(self.main,1.64))
         self.check(fn(50,integer,u,integer)(self.main,1))
         self.check(fn(52,integer,u,ptr)(self.main,(c.c_float*2)(W,H)))
+        self.check(fn(11,integer,u,integer,c.c_bool)(self.main,1<<21,True))   # cairo's colours are multiplied by alpha
         self.scale=fn(66,integer,u,ptr,ptr)
+        addr=lib.VR_GetGenericInterface(b'FnTable:IVRApplications_007',c.byref(err))
+        table=c.cast(addr,c.POINTER(ptr)) if addr and not err.value else None
+        self.scene=c.CFUNCTYPE(integer)(table[29]) if table else lambda:0
+        self.scene_state=c.CFUNCTYPE(c.c_int)(table[25]) if table else lambda:0
+    def texture(self):
+        # One permanent GPU image for the panel.  SetOverlayRaw drops the old picture before the new one is there, so the
+        # panel vanished for a frame at every change.  Without Vulkan it still works, with that flicker.
+        try:
+            # The port's Vulkan layer: this GPU driver cannot share SteamVR's semaphores by itself and would crash.
+            os.environ.update(VK_ICD_FILENAMES=ICD,Q2VR_LAYER='1',Q2VR_LOGDIR='1',Q2VR_STATUS='0',Q2VR_EXTTRACE='0',Q2VR_EXTLINEAR='0')
+            c.CDLL('libvulkan.so.1',mode=c.RTLD_GLOBAL)
+            lib=c.CDLL(str(HERE/'libq2tex.so'))
+            lib.q2tex_init.argtypes=(integer,integer,integer,ptr);lib.q2tex_update.argtypes=(integer,ptr,integer)
+            print('Panel picture: Vulkan image',flush=True)
+            return lib
+        except (OSError,AttributeError) as e:
+            print('Panel picture: SetOverlayRaw,',e,flush=True);return None
     def check(self,rc):
         if rc:raise RuntimeError(('overlay error',rc))
     def submit(self,handle,surf):
         surf.flush()
+        if self.vk and (handle is self.main or handle is self.bar):
+            rc=0
+            if handle.value not in self.slots:
+                data=(c.c_uint64*8)();i=len(self.slots)   # VRVulkanTextureData_t
+                rc=self.vk.q2tex_init(i,surf.get_width(),surf.get_height(),data)
+                self.slots[handle.value]=(i,data,(c.c_uint64*2)(c.addressof(data),2))   # Texture_t: handle, TextureType_Vulkan, auto colours
+            i,_,tex=self.slots[handle.value]
+            rc=rc or self.vk.q2tex_update(i,c.addressof(c.c_ubyte.from_buffer(surf.get_data())),surf.get_stride()) or self.settex(handle,tex)
+            if not rc:return
+            print('Panel picture: back to SetOverlayRaw,',rc,flush=True);self.vk=None
         data=bytearray(surf.get_data())
         data[0::4],data[2::4]=data[2::4],data[0::4]
         self.check(self.raw(handle,(c.c_ubyte*len(data)).from_buffer(data),surf.get_width(),surf.get_height(),4))
+    # ---- the Quest bar: an overlay of our own, low in front of the window and tilted to the eyes
+    def make_bar(self):
+        self.bar=u();fn=self.fn
+        self.check(fn(1,integer,c.c_char_p,c.c_char_p,ptr)(BARKEY,b'Quest bar',c.byref(self.bar)))
+        self.check(fn(22,integer,u,c.c_float)(self.bar,.45))
+        self.check(fn(50,integer,u,integer)(self.bar,1));self.check(fn(52,integer,u,ptr)(self.bar,(c.c_float*2)(DW,DH)))
+        for flag in (1<<16,1<<21):self.check(fn(11,integer,u,integer,c.c_bool)(self.bar,flag,True))   # takes the laser; premultiplied
+    def handle(self,name):
+        h=u();return h.value if self.fn(0,integer,c.c_char_p,ptr)(name,c.byref(h))==0 else 0
+    def place_bar(self):
+        """Below the window that is open and nearer, leaning back 35 degrees."""
+        fn=self.fn
+        for h in (self.main.value,self.handle(self.steam)):
+            if h and fn(45,c.c_bool,u)(h):break
+        else:h=self.main.value   # closed: where it would be
+        scale=Vec2();m=(c.c_float*12)()
+        if fn(51,integer,u,ptr)(h,c.byref(scale)) or fn(46,integer,u,integer,Vec2,ptr)(h,1,Vec2(scale.x/2,scale.y/2),m):return False
+        a=[list(m[4*i:4*i+4]) for i in range(3)]
+        if h==self.main.value:
+            size=math.sqrt(sum(a[i][0]**2 for i in range(3)))
+            if not .05<size<.9:return False   # not opened yet: no real place (1.0), the bar would land far below
+            self.wide=1.64*size
+        k=self.wide;fn(22,integer,u,c.c_float)(self.bar,BARWIDTH*k)
+        for j in range(3):   # rows into directions of length one
+            n=math.sqrt(sum(a[i][j]**2 for i in range(3))) or 1
+            for i in range(3):a[i][j]/=n
+        t=math.radians(35);co,si=math.cos(t),math.sin(t);out=[]
+        for i in range(3):
+            x,y,z,p=a[i];out+=[x,y*co-z*si,y*si+z*co,p+k*(BARNEAR*z-BARDOWN*y)]
+        return not fn(33,integer,u,integer,ptr)(self.bar,1,(c.c_float*12)(*out))
+    def tidy(self):
+        """Steam's own bar goes while the Quest one is there: it comes back by itself with the next SteamVR start."""
+        if time.monotonic()-self.looked>2:self.looked=time.monotonic();self.others={k:self.handle(k) for k in STEAMBAR}
+        for h in self.others.values():
+            if h:
+                self.fn(16,integer,u,c.c_float)(h,0.0)
+                if self.fn(45,c.c_bool,u)(h):self.fn(44,integer,u)(h)
     def end_eye_test(self):
         if self.test_handle is not None:
             self.fn(44,integer,u)(self.test_handle)
@@ -97,14 +159,45 @@ class Overlay:
         x,y=integer(),integer()
         time.sleep(.8);print("texture query",self.scale(self.main,c.byref(x),c.byref(y)),self.main.value,flush=True)
         print('Quest 2 texture',x.value,y.value,flush=True)
-    def events(self):
+    def events(self,handle=None,height=H):
         buf=c.create_string_buffer(128)
-        while self.poll(self.main,buf,64):
+        while self.poll(handle or self.main,buf,64):
             typ=struct.unpack_from('<I',buf)[0]
             if typ==700:sys.exit()
             if typ in (300,301):
                 x,y=struct.unpack_from('<ff',buf,12)
-                yield x,H-y,typ==301
+                yield x,height-y,typ==301
+
+class Launch:
+    """An APK on its way: says how far it is, and puts the menu away: when the game reaches SteamVR (with the
+    menu open it loads 10 s longer) and once more when its picture is there."""
+    def __init__(self,unit=Path('/sys/fs/cgroup/system.slice/q2-apk-game.service'),error=Path('/run/q2-apk-error')):
+        self.unit,self.error=unit,error;self.began=self.told=0;self.name='';self.up=self.met=False;self.ident=self.inode();self.old=0;self.since=0
+    def start(self,name,now,scene):
+        self.began=self.told=now;self.name=name[:28];self.up=self.met=False;self.old=scene;self.ident=self.inode();self.since=time.time()-.1
+    def inode(self):
+        try:return self.unit.stat().st_ino
+        except OSError:return None
+    def step(self,now,scene,running):
+        """(close the menu, text or None).  scene: process of the game SteamVR shows, running: it has drawn something"""
+        if now-self.told<.5:return False,None
+        self.told=now
+        if not self.began:   # started some other way than from this panel
+            ident=self.inode();new=ident not in (None,self.ident);self.ident=ident
+            if new:self.start('the app',now,scene);self.up=True
+            return False,None
+        took=int(now-self.began)
+        try:text=self.error.read_text().strip()[-80:] if self.error.stat().st_mtime>=self.since else ''
+        except OSError:text=''
+        if text:self.began=0;return False,text
+        ident=self.inode()
+        if ident is not None and ident!=self.ident:self.up=True;self.ident=ident   # not the game that was open before
+        if self.up and ident is None:self.began=0;return False,self.name+' closed before it was ready'
+        if self.up and scene and scene!=self.old:
+            if running:self.began=0;return True,''
+            if not self.met:self.met=True;return True,None
+        if took>240 or not self.up and took>45:self.began=0;return False,self.name+' did not start'
+        return False,'Starting %s, %d s'%(self.name,took//5*5)
 
 def hide():
     # desk-438: ShowDashboard(NULL) closed the menu in older SteamVR; 2.17 only ever opens with it.  Its own dashboard page
@@ -119,320 +212,21 @@ def hide():
             c.sendall(bytes([0x81, 0x80 | len(m)]) + k + bytes(x ^ k[i % 4] for i, x in enumerate(m))); time.sleep(0.1)
     except OSError as e: print('Dashboard close failed',e,flush=True)
 
-def stat(file,default='?'):
-    try:return Path(file).read_text().strip()
-    except OSError:return default
-def size(n):
-    for unit in ('B','KB','MB'):
-        if n<1000:return '%.0f %s'%(n,unit)
-        n/=1000
-    return '%.1f GB'%n
-def temperature():
-    t=stat('/sys/class/power_supply/battery/temp','')
-    return '%.0f °C'%(int(t)/10) if t.lstrip('-').isdigit() else 'Unknown'
-def pager(ui,button,label,count,per):
-    if ui.page:button(X,748,170,56,'Previous','prev')
-    if count>per*(ui.page+1):button(X+CW-170,748,170,56,'Next','next')
-    if count>per:label(X+CW/2-60,784,'Page %d of %d'%(ui.page+1,(count+per-1)//per),23,SOFT)
-def paint(ctx,color):
-    ctx.set_source_rgb(*(int(color[i:i+2],16)/255 for i in (0,2,4)))
-def rect(ctx,x,y,w,h,color,r=17):
-    paint(ctx,color)
-    ctx.new_sub_path()
-    for i,(cx,cy) in enumerate([(x+w-r,y+r),(x+w-r,y+h-r),(x+r,y+h-r),(x+r,y+r)]):
-        ctx.arc(cx,cy,r,(i-1)*math.pi/2,i*math.pi/2)
-    ctx.close_path();ctx.fill()
-def icon():
-    surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,160,160)
-    ctx=cairo.Context(surf);rect(ctx,0,0,160,160,ROW,8)
-    rect(ctx,24,46,112,68,'ffffff',28)
-    for x in (56,104):rect(ctx,x-15,65,30,30,ROW,15)
-    return surf
-
-class Panel:
-    def __init__(self):
-        self.folder=Path.home()
-        self.page=0
-        self.tab='Camera'
-        self.message=''
-        self.targets=[]
-        self.focus=-1
-        self.preview=None
-        self.hand=None
-        self.lastpinch=False
-        self.cache={}
-        self.asked={}
-        self.jobs=queue.Queue(maxsize=12)
-        self.changed=threading.Event()
-        threading.Thread(target=self.worker,daemon=True).start()
-    def navigate(self,path):
-        self.tab='Files';self.page=0;self.folder=path;self.preview=None;self.message=''
-    def setting(self,key):
-        if key=='restart':self.message='Restarting SteamVR...'
-        else:
-            name,choices,default=next((n,[v for v,_ in c],d) for k,n,_,c,d in SETTINGS if k==key)
-            now=self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
-            self.asked[key]=choices[(choices.index(now)+1)%len(choices) if now in choices else 0]
-            self.message=''
-        tmp=runtime/'q2-set.tmp'
-        tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key=='restart' else ''))
-        tmp.replace(runtime/'q2-set')
-    def activate(self,action):
-        if action=='eyes':
-            try:self.eye_test();self.message='Check each eye separately. B ends the test.'
-            except Exception as e:self.message='Eye test unavailable: '+str(e)[:38]
-            return
-        if isinstance(action,tuple) and action[0]=='set':
-            try:self.setting(action[1])
-            except OSError as e:self.message=str(e)[:58]
-            return
-        self.focus=-1
-        try:
-            if isinstance(action,tuple):action=action[1]
-            if isinstance(action,Path):
-                if action.is_dir():self.navigate(action)
-                elif action.suffix.lower() in ('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov'):
-                    p=sp.run(['ffmpeg','-v','error','-nostdin','-i',str(action),'-frames:v','1','-vf','scale=1070:600:force_original_aspect_ratio=decrease','-f','image2pipe','-vcodec','png','-'],stdout=sp.PIPE,timeout=6,check=True)
-                    import io
-                    self.preview=cairo.ImageSurface.create_from_png(io.BytesIO(p.stdout))
-                    self.message=action.name[:60]
-                else:self.message=action.name[:44]+'   '+size(action.stat().st_size)
-            elif action in ('Camera','Gallery','Files','Display'):
-                self.tab=action;self.page=0;self.message='';self.preview=None
-            elif action in ('photo','record'):
-                camera.launch(action)
-                self.message='Saving screenshot' if action=='photo' else 'Updating recording'
-            elif action=='back':
-                if self.preview:self.preview=None;self.message=''
-                else:self.navigate(self.folder.parent)
-            elif action=='next':self.page+=1
-            elif action=='prev':self.page=max(0,self.page-1)
-            elif action=='desktop':
-                sp.Popen(['dolphin',str(self.folder)])
-                self.message='Opened in Dolphin on desktop'
-        except Exception as e:self.message=str(e)[:58]
-    def media(self):
-        items=[]
-        for d in (camera.PHOTO,camera.VIDEO):
-            try:
-                for p in d.iterdir():
-                    if p.suffix.lower() in ('.png','.mp4','.mkv','.jpg') and not p.is_symlink() and p.is_file():
-                        st=p.stat()
-                        if st.st_size:items.append((st.st_mtime,p))
-            except OSError:pass
-        return sorted(items,reverse=True)
-    def thumbnail(self,p,stamp):
-        k=(p,stamp)
-        if k not in self.cache:
-            if len(self.cache)>=24:self.cache.pop(next(iter(self.cache)))
-            self.cache[k]=None
-            if self.jobs.full():self.cache.pop(k);return None
-            self.jobs.put_nowait(k)
-        return self.cache[k]
-    def worker(self):
-        import io
-        while True:
-            k=self.jobs.get()
-            try:
-                if k not in self.cache:continue
-                data=sp.check_output(['ffmpeg','-nostdin','-loglevel','error','-threads','1','-i',str(k[0]),'-frames:v','1','-vf','scale=480:270:force_original_aspect_ratio=increase,crop=480:270','-vcodec','png','-threads','1','-f','image2pipe','-'],timeout=4)
-                img=cairo.ImageSurface.create_from_png(io.BytesIO(data))
-                if k in self.cache:self.cache[k]=img;self.changed.set()
-            except Exception:pass
-    def draw(self):
-        # Steam's own look (its style sheets): dark page, grey rows, whatever has the focus turns white with dark text.
-        self.targets=[]
-        surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H)
-        g=cairo.Context(surf)
-        def label(x,y,s,size=26,col=TEXT,bold=False,limit=0,right=False):
-            s=str(s).encode('utf8','replace').decode()
-            g.select_font_face(FONT,0,int(bold));g.set_font_size(size)
-            if limit and g.text_extents(s)[4]>limit:
-                while s and g.text_extents(s+'…')[4]>limit:s=s[:-1]
-                s+='…'
-            w=g.text_extents(s)[4]
-            paint(g,col);g.move_to(x-w if right else x,y);g.show_text(s)
-            return w
-        def hit(x,y,w,h,a):
-            on=len(self.targets)==self.focus
-            self.targets.append((x,y,w,h,a))
-            return on
-        def button(x,y,w,h,name,a,color=ROW):
-            on=hit(x,y,w,h,a)
-            rect(g,x,y,w,h,'ffffff' if on else color,4)
-            g.select_font_face(FONT,0,1);g.set_font_size(24)
-            tw=min(g.text_extents(name)[4],w-24)
-            label(x+(w-tw)/2,y+h/2+9,name,24,DARK if on else TEXT,True,w-24)
-        def stroke(col,width,*pts):
-            paint(g,col);g.set_line_width(width);g.set_line_cap(1);g.set_line_join(1)
-            g.move_to(*pts[0])
-            for p in pts[1:]:g.line_to(*p)
-            g.stroke()
-        def circle(x,y,r,col,width=0):
-            paint(g,col);g.new_sub_path();g.arc(x,y,r,0,math.tau)
-            if width:g.set_line_width(width);g.stroke()
-            else:g.fill()
-        def glyph(kind,x,y,col,back):   # 32 x 32, centred on x, y
-            if kind=='Camera':
-                rect(g,x-16,y-9,32,22,col,4);rect(g,x-7,y-14,14,8,col,2);circle(x,y+2,6.5,back);circle(x,y+2,3.5,col)
-            elif kind=='Gallery':
-                rect(g,x-16,y-13,32,26,col,4);rect(g,x-13,y-10,26,20,back,2)
-                stroke(col,3,(x-11,y+7),(x-3,y-2),(x+2,y+3),(x+6,y-1),(x+11,y+7));circle(x+6,y-5,2.5,col)
-            elif kind=='Files':
-                rect(g,x-16,y-12,15,9,col,3);rect(g,x-16,y-8,32,21,col,3)
-            elif kind=='Display':
-                rect(g,x-16,y-9,32,19,col,8);circle(x-7,y,4,back);circle(x+7,y,4,back)
-            elif kind=='file':
-                rect(g,x-11,y-14,22,28,col,3)
-                for i in range(3):stroke(back,2,(x-6,y-6+6*i),(x+6,y-6+6*i))
-        def hint(x,name,word):   # right to left, as in Steam's footer
-            x-=label(x,874,word,21,TEXT,True,right=True)+12
-            for n in reversed(name):
-                circle(x-15,866,15,TEXT)
-                g.select_font_face(FONT,0,1);g.set_font_size(20);tw=g.text_extents(n)[4]
-                label(x-15-tw/2,873,n,20,DARK,True);x-=38
-            return x-14
-        def card(x,y,w,item):
-            h=w*9/16
-            stamp,p=item
-            on=hit(x,y,w,h+46,('preview',p))
-            if on:rect(g,x-5,y-5,w+10,h+10,'ffffff',6)
-            rect(g,x,y,w,h,ROW,3)
-            im=self.thumbnail(p,stamp)
-            if im:
-                g.save();g.rectangle(x,y,w,h);g.clip();g.translate(x,y);g.scale(w/im.get_width(),h/im.get_height())
-                g.set_source_surface(im,0,0);g.paint();g.restore()
-            else:glyph('Gallery',x+w/2,y+h/2,DIM,ROW)
-            if p.suffix.lower() in ('.mp4','.mkv'):
-                circle(x+w/2,y+h/2,27,DARK);paint(g,'ffffff')
-                g.move_to(x+w/2-8,y+h/2-13);g.line_to(x+w/2+14,y+h/2);g.line_to(x+w/2-8,y+h/2+13);g.close_path();g.fill()
-            label(x,y+h+33,time.strftime('%b %d, %Y   %H:%M',time.localtime(stamp)),21,TEXT if on else SOFT,False,w)
-        def title(s,note=''):
-            w=label(X,86,s,36,'ffffff',True)
-            if note:label(X+w+20,86,note,23,DIM)
-        rect(g,0,0,W,H,PAGE,0)
-        rect(g,0,0,SIDE,H-FOOT,DARK2,0)
-        label(36,84,'Quest 2',32,'ffffff',True)
-        for i,(t,name) in enumerate((('Camera','Capture'),('Gallery','Media'),('Files','Files'),('Display','Settings'))):
-            y=128+72*i
-            on=hit(16,y,SIDE-32,62,t)
-            back='ffffff' if on else ROW if self.tab==t else DARK2
-            rect(g,16,y,SIDE-32,62,back,4)
-            col=DARK if on else 'ffffff' if self.tab==t else SOFT
-            glyph(t,54,y+31,col,back);label(88,y+40,name,26,col,self.tab==t or on)
-        rec=camera.active()
-        # battery and time, bottom of the side bar
-        cap=stat('/sys/class/power_supply/battery/capacity','0')
-        level=min(100,int(cap)) if cap.isdigit() else 0
-        paint(g,SOFT);g.set_line_width(2.5);g.rectangle(38,768,40,20);g.stroke();rect(g,79,773,4,10,SOFT,1)
-        rect(g,41,771,max(2,34*level/100),14,'ff5c5c' if level<=15 else SOFT,1)
-        label(96,787,cap+'%',23,SOFT);label(SIDE-34,787,time.strftime('%H:%M'),23,SOFT,right=True)
-        if rec:circle(48,730,9,'ff5c5c');label(70,738,'Recording',23,TEXT,True)
-        if self.preview:
-            title('Media');im=self.preview;k=min(CW/im.get_width(),600/im.get_height())
-            w,h=im.get_width()*k,im.get_height()*k
-            g.save();g.translate(X+(CW-w)/2,122+(600-h)/2);g.scale(k,k);g.set_source_surface(im,0,0);g.paint();g.restore()
-            button(X,748,170,56,'Back','back');label(X+196,784,self.message,23,SOFT,False,CW-200)
-        elif self.tab=='Camera':
-            title('Capture','One eye, videos have no sound')
-            for i,(name,bind,a) in enumerate((('Take screenshot','Right grip + A','photo'),('Stop recording' if rec else 'Record video','Right grip + B','record'))):
-                w=(CW-20)/2;x=X+i*(w+20);on=hit(x,124,w,170,a)
-                rect(g,x,124,w,170,'ffffff' if on else ROW,4)
-                ink=DARK if on else 'ffffff';circle(x+78,209,38,ink,4)
-                if i:rect(g,x+62,193,32,32,'ff5c5c',4) if rec else circle(x+78,209,22,'ff5c5c')
-                else:glyph('Camera',x+78,208,ink,'ffffff' if on else ROW)
-                label(x+146,204,name,29,ink,True,w-160);label(x+146,240,bind,23,DARK if on else SOFT)
-            label(X,362,'Recent',28,'ffffff',True)
-            items=self.media()[:3]
-            for i,item in enumerate(items):card(X+i*(CARD+20),394,CARD,item)
-            if items:button(X,664,220,56,'View all media','Gallery')
-            else:label(X,424,'Your screenshots and recordings will appear here.',25,SOFT)
-        elif self.tab=='Gallery':
-            items=self.media();self.page=min(self.page,max(0,(len(items)-1)//6))
-            title('Media','%d item%s'%(len(items),'' if len(items)==1 else 's'))
-            for i,item in enumerate(items[6*self.page:6*self.page+6]):card(X+i%3*(CARD+20),124+i//3*262,CARD,item)
-            if not items:label(X,160,'No screenshots or recordings yet.',25,SOFT)
-            pager(self,button,label,len(items),6)
-        elif self.tab=='Files':
-            title('Files')
-            for i,(name,a) in enumerate((('Up','back'),('Home',Path.home()),('Downloads',Path.home()/'Downloads'),('Pictures',camera.PHOTO),('Videos',camera.VIDEO),('Desktop','desktop'))):
-                button(X+i*(CW+12)/6,122,(CW+12)/6-12,56,name,a)
-            label(X,220,self.folder,22,DIM,False,CW)
-            try:entries=sorted((p for p in self.folder.iterdir() if not p.name.startswith('.') and not p.is_symlink() and (p.is_file() or p.is_dir())),key=lambda p:(not p.is_dir(),p.name.casefold()))
-            except OSError:entries=[];self.message='Folder unavailable'
-            self.page=min(self.page,max(0,(len(entries)-1)//6))
-            for i,p in enumerate(entries[self.page*6:self.page*6+6]):
-                y=242+80*i;on=hit(X,y,CW,72,p);back='ffffff' if on else ROW;ink=DARK if on else TEXT
-                rect(g,X,y,CW,72,back,4)
-                glyph('Files' if p.is_dir() else 'file',X+42,y+36,ink if on else SOFT,back)
-                label(X+86,y+45,p.name,25,ink,False,CW-300)
-                if p.is_dir():stroke(ink,3,(X+CW-36,y+26),(X+CW-26,y+36),(X+CW-36,y+46))
-                else:
-                    try:label(X+CW-28,y+45,size(p.stat().st_size),22,DARK if on else DIM,right=True)
-                    except OSError:pass
-            if not entries:label(X,280,'This folder is empty.',25,SOFT)
-            pager(self,button,label,len(entries),6)
-        else:
-            title('Settings')
-            for i,(key,name,note,choices,default) in enumerate(SETTINGS):
-                y=120+94*i;on=hit(X,y,CW,84,('set',key))
-                rect(g,X,y,CW,84,FOCUS if on else ROW2,4)
-                label(X+24,y+37,name,26,'ffffff' if on else TEXT,on);label(X+24,y+66,note,20,SOFT)
-                v=self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
-                word=dict(choices).get(v,v+' %')
-                rect(g,X+CW-274,y+15,250,54,'ffffff' if on else ROW,4);label(X+CW-250,y+50,word,24,DARK if on else TEXT,True,190)
-                c=DARK if on else SOFT;stroke(c,3,(X+CW-56,y+38),(X+CW-48,y+46),(X+CW-40,y+38))
-            y=120+94*len(SETTINGS)
-            button(X,y+2,300,58,'Restart SteamVR',('set','restart'))
-            button(X+324,y+2,250,58,'Test eye order','eyes')
-            if set(self.asked)-{'ledlevel'}:label(X+594,y+39,'Restart to apply picture changes',22,'ffc82c')
-            pos=stat('/run/q2ipdpos');mode=hz='Unknown'
-            for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
-                if 'vr display connected: ' in ln:mode=ln.split('connected: ')[1].split()[0]
-                if 'refresh rate ' in ln:hz=ln.split('refresh rate ')[1].split(' (')[0]
-            y+=106;label(X,y,'About this headset',28,'ffffff',True)
-            for i,(k,v) in enumerate(row for row in (('Picture drawn at',mode.replace('x',' x ')),('Refresh rate',hz),('Lens position',pos+'   '+{'1':'58','2':'63','3':'68'}.get(pos,'?')+' mm'),
-                                      ('Free storage','%.1f GB'%(shutil.disk_usage(Path.home()).free/1e9)),('Hand tracking','Not available'),('Battery heat',temperature())) if row[1]!='Unknown'):
-                x=X+i%2*(CW/2+10);yy=y+46+i//2*46
-                label(x,yy,k,23,DIM);label(x+220,yy,v,23,TEXT,False,CW/2-230)
-        rect(g,0,H-FOOT,W,FOOT,FOOTER,0)
-        label(36,874,self.message if self.message and not self.preview else '',22,TEXT,False,760)
-        x=hint(W-36,'B','CLOSE');x=hint(x,'A','SELECT');hint(x,'XY','MOVE')
-        if self.focus>=len(self.targets):self.focus=-1
-        return surf
-    def point(self,x,y,click):
-        old=self.focus
-        self.focus=next((i for i,(a,b,w,h,_) in enumerate(self.targets) if a<=x<a+w and b<=y<b+h),-1)
-        if click and self.focus>=0:
-            target=self.targets[self.focus][-1]
-            if target in ('photo','record') and hasattr(self,'hide'):
-                self.hide();time.sleep(.25)
-            self.activate(target)
-        if click and self.focus<0:self.focus=0
-        return click or old!=self.focus
-    def hands(self,visible):
-        try:
-            data=json.loads(handpath.read_text())
-            if time.monotonic()-data['monotonic']>.5 or not data['hands']:raise ValueError()
-            p=data['hands'][0]
-        except (OSError,ValueError,KeyError):
-            self.hand=None;self.lastpinch=False
-            return False
-        pos=tuple(min(1,max(0,(v-.15)/.7))*s for v,s in zip(p[8],(W,H)))
-        self.hand=pos if self.hand is None else tuple(.55*a+.45*b for a,b in zip(self.hand,pos))
-        d=math.dist(p[4][:2],p[8][:2])/max(.01,math.dist(p[5][:2],p[17][:2]))
-        click=d<.28 and not self.lastpinch
-        if d<.28:self.lastpinch=True
-        if d>.5:self.lastpinch=False
-        if visible:self.point(*self.hand,click)
-        return click
+def show_steam(api,ui):
+    ui.away=True;ui.bar[1]=-1;api.show(api.steam)   # the buttons are Steam's now, not the bar's
 
 def main():
     api=Overlay();ui=Panel();ui.hide=lambda:api.hide(api.main)
-    ui.eye_test=api.eye_test
-    ui.focus=4
-    api.submit(api.main,cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H));api.confirm()
-    oldvis=None;oldrec=None;minute=None;was_open=False;manual_until=0
+    ui.eye_test=api.eye_test;ui.show_steam=lambda:show_steam(api,ui)
+    game=Launch();ui.launched=lambda name:game.start(name,time.monotonic(),api.scene())
+    ui.focus=0;quest=ui.style=='quest';shown=False;hidden=False
+    if quest:api.make_bar();api.submit(api.bar,ui.draw_bar())
+    print('Menu style:',ui.style,flush=True)
+    api.submit(api.main,ui.draw());api.confirm()   # a real page from the start: an empty one showed as a gap at the first opening
+    oldvis=None;oldrec=None;minute=barminute=None;was_open=False;manual_until=0
+    again=0;retry=0   # SteamVR ignores a request to open that comes while the menu is still closing
+    first=quest;settled=0;began=time.monotonic()   # Steam puts its own page up when it joins, seconds after SteamVR started
+    closing=closed=0
     clicked=selected=0   # one press of A can arrive both as a laser click and as the shortcut
     while Path('/tmp/q2vr/pid').exists():
         opened=api.dashboard()
@@ -440,24 +234,54 @@ def main():
         if api.test_handle is not None and (not visible or time.monotonic()>=api.test_until):
             api.end_eye_test();ui.message=''
             oldvis=None
-        if opened and not was_open and visible and time.monotonic()>manual_until:
-            h=u()
-            if api.find(api.steam,c.byref(h))==0 and h.value:
+        if opened and not was_open and time.monotonic()>manual_until:   # the first page: ours in Quest style, else Steam's
+            if quest and not visible:api.show(key);again=3;retry=time.monotonic()+.7
+            elif not quest and visible and api.handle(api.steam):
                 api.show(api.steam)
                 visible=False
+        if quest:
+            if opened:
+                api.tidy()
+                if not shown or time.monotonic()-api.placed>.25:
+                    api.placed=time.monotonic()
+                    if api.place_bar() and not shown:api.fn(43,integer,u)(api.bar);shown=True
+            elif shown:
+                api.fn(44,integer,u)(api.bar);shown=False;ui.shut=False;ui.bar[1]=-1
+            if ui.shut!=hidden:hidden=ui.shut;api.fn(16,integer,u,c.c_float)(api.main,0.0 if hidden else 1.0)
         was_open=opened
+        close,text=game.step(time.monotonic(),api.scene(),api.scene_state()==3)
+        if text is not None and text!=ui.message:ui.message=text;ui.changed.set()
+        if close:print('Game loads, menu closes' if game.began else 'Game ready',flush=True);again=0;first=False;closing=time.monotonic()+5
+        if opened and closed<time.monotonic()<closing:closed=time.monotonic()+1.5;hide()   # Steam's page may be the open one
         if opened:manual_until=0
-        dirty=visible!=oldvis
+        if first:
+            now=time.monotonic()
+            if ui.away or now-began>90:first=False
+            elif visible and api.handle(api.steam):settled=settled or now;first=now-settled<4
+            elif not visible:
+                settled=0
+                if opened and not again and now>retry:again=1
+        if visible or ui.away:again=0
+        elif again and time.monotonic()>retry:
+            again-=1;retry=time.monotonic()+.7;manual_until=time.monotonic()+3;api.show(key)
+        if visible or not opened:ui.away=False
+        ours=visible or (quest and opened and ui.shut and not ui.away)
+        dirty=ours!=oldvis;bardirty=False
         if dirty:
             flag=runtime/'quest-visible'
-            if visible:flag.touch()
+            if ours:flag.touch()
             else:flag.unlink(missing_ok=True)
-            oldvis=visible
-            print("Dashboard active",visible,flush=True)
+            oldvis=ours
+            print("Dashboard active",ours,flush=True)
         for x,y,click in api.events():
             if click and time.monotonic()-selected<.35:continue
             if visible and api.test_handle is None:
                 dirty|=ui.point(x,y,click)
+                if click:clicked=time.monotonic()
+        for x,y,click in (api.events(api.bar,DH) if quest else ()):
+            if click and time.monotonic()-selected<.35:continue
+            if opened and api.test_handle is None:
+                had=ui.focus;bardirty|=ui.point_bar(x,y,click);dirty|=click or had!=ui.focus
                 if click:clicked=time.monotonic()
         try:action=request.read_text().strip();request.unlink()
         except OSError:action=''
@@ -465,34 +289,45 @@ def main():
             if action=='close':
                 api.end_eye_test();ui.message='';dirty=True
             action=''
+        here=visible or (quest and opened and ui.shut and not ui.away)   # SteamVR no longer counts a closed window as ours, the bar is
         if action=='Hands':action='Display'   # its page went; the Headset page shows the hand tracking state
         if action:
-            if action in ('Camera','Gallery','Files','Display'):
-                manual_until=time.monotonic()+3;ui.activate(action);ui.focus=4;api.show(key)
+            if action in ('Apps','Quick','Camera','Gallery','Files','Display'):
+                manual_until=time.monotonic()+3;ui.activate(action);ui.focus=0;api.show(key);again=3;retry=time.monotonic()+.7
                 print('Shown',action,api.visible(api.main),flush=True)
-            elif action=='close':api.hide(api.main)
-            elif action=='prev' and visible and ui.targets:ui.focus=(ui.focus-1)%len(ui.targets)
+            elif action=='close':again=0;api.hide(api.main)
+            elif action=='prev' and here:ui.move(-1)
             elif action=='next':
-                if not visible:api.show(key)
-                elif ui.targets:ui.focus=(ui.focus+1)%len(ui.targets)
-            elif action=='select' and visible and 0<=ui.focus<len(ui.targets) and time.monotonic()-clicked>=.35:
+                if not here:api.show(key)
+                else:ui.move(1)
+            elif action=='select' and here and ui.chosen() is not None and time.monotonic()-clicked>=.35:
                 selected=time.monotonic()
-                a=ui.targets[ui.focus][-1]
+                a=ui.chosen()
                 if a in ('photo','record'):api.hide(api.main);time.sleep(.25)
                 ui.activate(a)
-                if ui.focus<0:ui.focus=0
+                if ui.focus<0 and ui.bar[1]<0:ui.focus=0
             dirty=True
         if visible and handpath.exists():
-            if ui.hands(visible) and not visible:api.show(key)
+            if ui.hands(visible,handpath) and not visible:api.show(key)
             dirty|=visible and ui.hand is not None
+        if ui.want:   # a page was chosen in the bar while Steam's was open
+            ui.want=False
+            if opened and not visible:manual_until=time.monotonic()+3;api.show(key)
+        if quest and opened:
+            ui.awake.set()
+            if dirty or bardirty or ui.bar[3] or ui.changed.is_set() or int(time.time()//60)!=barminute:barminute=int(time.time()//60);api.submit(api.bar,ui.draw_bar())
         if visible:
+            ui.awake.set()
             rec=camera.active()
             now=int(time.time()//60)
-            if dirty or rec!=oldrec or (ui.changed.is_set() and not ui.preview and ui.tab in ("Gallery","Camera")) or now!=minute:
+            if dirty or rec!=oldrec or ui.changed.is_set() or ui.moving or (ui.said[1] and time.monotonic()-ui.said[1]>6) or now!=minute:
                 ui.changed.clear();minute=now
+                if ui.said[1] and time.monotonic()-ui.said[1]>6:ui.said=(ui.message,0)   # the note has had its time
                 api.submit(api.main,ui.draw())
             oldrec=rec
-        time.sleep(.06 if visible else .12)
+        elif quest and opened:ui.changed.clear()
+        else:ui.awake.clear()
+        time.sleep(.004 if (visible and ui.moving) or (opened and ui.bar[3]) else .03 if visible or (quest and opened) else .12)   # quick while something fades or grows
     api.end_eye_test()
 if __name__=='__main__':
     try:main()

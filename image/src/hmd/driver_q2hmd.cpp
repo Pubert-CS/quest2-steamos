@@ -933,6 +933,10 @@ static int ipd_file()
 	int v = 0; for (long i = 0; i < n && b[i] >= '0' && b[i] <= '9'; i++) v = v * 10 + (b[i] - '0');
 	return v >= 50 && v <= 80 ? v : 0;
 }
+// PollWorn: more than 0.12 degrees, or 2 mm, within a second is a head (half angle squared; metres squared).  Measured on a
+// table with a game loading: 6.8e-8 and 1.2e-6
+#define WORN_TURN2 1.1e-6
+#define WORN_MOVE2 4.0e-6
 class Q2Hmd : public ITrackedDeviceServerDriver {
 public:
 	uint32_t id = k_unTrackedDeviceIndexInvalid;
@@ -996,6 +1000,34 @@ public:
 			"[[2.0,0.0,2.0],[2.0,2.43,2.0],[2.0,2.43,-2.0],[2.0,0.0,-2.0]],[[2.0,0.0,-2.0],[2.0,2.43,-2.0],[-2.0,2.43,-2.0],[-2.0,0.0,-2.0]]]}]}");
 		Log("q2hmd: PC VR setting on: play area for streaming set\n");
 	}
+	// Is the headset worn?  Without an answer SteamVR takes a head held still for a few seconds as "nobody there": games lost
+	// their focus, and with it the controllers.  A worn head always sways a little: worn = moved in the last 60 s.
+	// Q2VR_WORN=0: not reported, as before.
+	VRInputComponentHandle_t prox = 0; double wq[4] = {}, wp[3] = {}, wmax = 0, wmaxp = 0; long wmoved = 0; int wsaid = -1, wn = 0;
+	void WornInit(PropertyContainerHandle_t c)
+	{
+		if (!envi("Q2VR_WORN", 1)) return;
+		setVal<bool>(c, Prop_ContainsProximitySensor_Bool, true, k_unBoolPropertyTag);
+		int e = g_input->CreateBooleanComponent(c, "/proximity", &prox);
+		if (e) { prox = 0; Log("q2hmd: worn: component error %d\n", e); }
+		wmoved = mono_ns();
+	}
+	void PollWorn()   // about once a second
+	{
+		if (!prox) return;
+		DriverPose_t p = GetPose(); long now = mono_ns();
+		double q[4] = { p.qRotation.w, p.qRotation.x, p.qRotation.y, p.qRotation.z }, dq = 0, dp = 0;
+		// squared: |q - r|^2 = (half the angle)^2 for small turns; the sign of a quaternion is free
+		double dot = q[0] * wq[0] + q[1] * wq[1] + q[2] * wq[2] + q[3] * wq[3], sg = dot < 0 ? -1 : 1;
+		for (int i = 0; i < 4; i++) { double d = q[i] - sg * wq[i]; dq += d * d; wq[i] = q[i]; }
+		for (int i = 0; i < 3; i++) { double d = p.vecPosition[i] - wp[i]; dp += d * d; wp[i] = p.vecPosition[i]; }
+		if (dq > WORN_TURN2 || dp > WORN_MOVE2) wmoved = now;
+		if (dq > wmax) wmax = dq; if (dp > wmaxp) wmaxp = dp;
+		int worn = now - wmoved < 60000000000L;
+		g_input->UpdateBooleanComponent(prox, worn, 0);
+		if (worn != wsaid) { wsaid = worn; Log("q2hmd: %s\n", worn ? "worn" : "not worn (still for 60 s)"); }
+		if (++wn % 20 == 0) { Log("q2hmd: worn: largest change in 1 s of the last 20: turn^2 %.3g, move^2 %.3g m\n", wmax, wmaxp); wmax = wmaxp = 0; }
+	}
 	EVRInitError Activate(uint32_t unObjectId) override
 	{
 		id = unObjectId;
@@ -1022,7 +1054,7 @@ public:
 		setVal<bool>(c, Prop_DisplayDebugMode_Bool, envi("Q2VR_DEBUGMODE", 0) != 0, k_unBoolPropertyTag);
 		setVal<int32_t>(c, Prop_EdidVendorID_Int32, 0xD222, k_unInt32PropertyTag);   // "VLV": first entry of SteamVR's direct-mode list
 		setVal<int32_t>(c, Prop_EdidProductID_Int32, 0xAA01, k_unInt32PropertyTag);
-		pcvr_props(c);
+		pcvr_props(c); WornInit(c);
 		static q2thread th; pthread_create(&th, 0, pose_thread, this);
 		Log("q2hmd: activated id %u, display %ux%u, on desktop %d\n", id, DW, DH, (int)disp.IsDisplayOnDesktop());
 		return VRInitError_None;
@@ -1164,6 +1196,7 @@ public:
 		while (g_host->PollNextEvent(&ev, sizeof ev)) {}
 		if (++frames % 900 == 1) Log("q2hmd: RunFrame %d\n", frames);
 		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); pred_poll(); vel_poll(); }
+		if (frames % 90 == 0 && hmd) hmd->PollWorn();
 		// q2vrtest touches /dev/shm/q2ctl-go once vrserver has answered Steam's SetActionManifestPath (fallback: ~90 s)
 		bool go = false;
 		if (!ctl_added && frames % 25 == 0) { int fd = open("/dev/shm/q2ctl-go", 0); if (fd >= 0) { close(fd); go = true; } else if (frames > 1200) go = true; /* desk-217: 90 s -> ~15 s */ }

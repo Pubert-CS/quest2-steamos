@@ -3,7 +3,32 @@
 these files with only these values can be written."""
 import os,subprocess as sp,sys,time
 from pathlib import Path
-ALLOWED={'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
+ALLOWED={'uistyle':('quest','steam'),'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
+CSS=Path('/opt/steamvr/resources/webinterface/dashboard/css/systemui.css')
+MARK=b'\n/* q2: Quest menu style */'
+# SteamVR's buttons and corner under each window; the Quest window has a strip of its own
+RULE=MARK+b'[class*="FrameControlsContainer"],[class*="frameresizehandle_"]{display:none!important}'
+MODEL={'quest':'oculus_quest2_controller_','steam':'frame_controller_'}   # q2vrtest adds left / right
+def menu_css(style,css=CSS):
+    """Also at every start (runtime.py): a SteamVR update brings its own file back."""
+    try:
+        have=css.read_bytes();want=have.split(MARK)[0]+(RULE if style=='quest' else b'')   # the rest stays byte for byte
+        if want==have:return False
+        tmp=css.with_name(css.name+'.q2new');tmp.write_bytes(want);tmp.chmod(0o644);os.replace(tmp,css)
+        return True
+    except OSError as e:print('Menu style:',e,flush=True);return False
+def frame_models(vr=Path('/opt/steamvr')):
+    """SteamVR looks for a model by its bare name in its own folder; the Steam Frame's are with that controller's driver."""
+    for side in ('left','right'):
+        name='frame_controller_'+side;link=vr/'resources/rendermodels'/name
+        try:
+            if (vr/'drivers/frame_controller/resources/rendermodels'/name).is_dir() and not link.exists():
+                if link.is_symlink():link.unlink()
+                link.symlink_to('../../drivers/frame_controller/resources/rendermodels/'+name)
+        except OSError as e:print('Controller model:',e,flush=True)
+def menu_style(style,folder):
+    menu_css(style);frame_models()
+    tmp=Path(folder,'ctlmodel.new');tmp.write_text(MODEL[style]+'\n');tmp.replace(Path(folder,'ctlmodel'))
 def apply(text,folder):
     restart=False
     for line in text.splitlines():
@@ -11,8 +36,16 @@ def apply(text,folder):
         if value in ALLOWED.get(key,()):
             tmp=Path(folder,key+'.new');tmp.write_text(value+'\n');tmp.replace(Path(folder,key))
             print(key,'=',value,flush=True)
+            if key=='uistyle':menu_style(value,folder)
         elif line=='restart now':restart=True
     return restart
+def steam_back(wait=time.sleep):
+    """Steam can quit for good when SteamVR goes away under it (its launcher then starts it flat, which ends at once)."""
+    for _ in range(3):   # its launcher may be about to end
+        if sp.run(['pgrep','-f','q2steam-run.sh'],capture_output=True).returncode:
+            print('Steam was gone: starting it again',flush=True)
+            sp.run(['systemd-run','--no-block','--collect','--unit=q2-steam-req','-p','KillMode=process','/usr/bin/q2steam','start']);return
+        wait(3)
 def restart():
     state=lambda:sp.run(['q2vr','status'],capture_output=True,text=True).stdout.strip()
     sp.run(['q2vr','stop'])
@@ -26,7 +59,7 @@ def restart():
         time.sleep(1)
         if state()=='running':
             print('SteamVR restarted',flush=True)
-            return
+            return steam_back()
     raise RuntimeError('SteamVR did not reach running state')
 def main(request='/run/user/1000/q2-set',folder='/var/lib/q2'):
     fd=os.open(request,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)

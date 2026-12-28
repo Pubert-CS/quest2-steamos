@@ -120,6 +120,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `noucrtfix`       | Skip the prefix repair for Ruby games                         |
 | `nonullsink`      | Don't try to add a silent sound output                        |
 | `nokwinwrap`      | Desktop ("+") without the kwin wrapper                        |
+| `noworn`          | Don't tell SteamVR whether the headset is worn (worn = moved in the last 60 s). Without it, SteamVR can take a head held still for "nobody there", and games lose their focus and controllers. `stayawake` includes it. Restart SteamVR to apply |
 | `android_gpu_off` | Lepton keeps Valve's Android GPU files                        |
 | `lepton_nopatch`  | Don't patch Lepton's start scripts                            |
 | `lepton_hostnet`  | Lepton apps on the headset's own network instead of their own (old setup: no DNS inside Android) |

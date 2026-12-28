@@ -80,6 +80,26 @@ assert abs(m['column'](m['menu_pose'](head(0, 0, .4, (0, 0, 0))), 0)[1]) < 1e-9,
 # SteamVR menu: our own call only when SteamVR has not answered the button itself
 d = {}; code = dash.split("SHM = ", 1)[1].split("IDX_VISIBLE", 1)[0]
 exec('import os, struct\nSHM = ' + code + dash.split('def read_buttons', 1)[1].join(['def read_buttons', '']).split('\napi = None\n', 1)[0], d)
+# Hidden dashboards still track Touch activity without reading pose or pointer files.
+from io import BytesIO
+reads = []
+pose = bytearray(388)
+def gaze_file(path, mode):
+    reads.append(path)
+    return BytesIO({'/dev/shm/q2pose': pose, '/dev/shm/q2ptr': bytes(24)}[path])
+g = dict(struct=struct, open=gaze_file, visible=lambda: False)
+exec('hand_cnt = None' + dash.split('hand_cnt = None', 1)[1].split('def mailbox', 1)[0], g)
+ctl = bytearray(144)
+assert not g['pointing'](10, ctl) and not g['pointing'](13, ctl)
+ctl[136] = 1
+assert not g['pointing'](14, ctl)
+g['visible'] = lambda: True
+assert not g['pointing'](16, ctl) and not reads
+assert g['pointing'](17, ctl) and reads == ['/dev/shm/q2pose', '/dev/shm/q2ptr']
+for slot in (256, 384):
+    pose[:] = bytes(388)
+    struct.pack_into('<I', pose, slot, 0x4c54434d)
+    assert not g['pointing'](18, ctl)
 def menu(presses, native=None, start=False):
     """presses: (down, up) times; native: SteamVR toggles this long after a release.  -> (dashboard shown at the end, our calls)"""
     k = d['Press'](); shown = start; ours = 0; t = 0.0; todo = sorted(u + native for _, u in presses) if native is not None else []
@@ -103,6 +123,13 @@ def stream_presses(ps):
         t += .02
     return out
 assert stream_presses([('left', 1, 1.2), ('right', 2, 2.2), ('left', 3, 4.5)]) == [('left', 1.2), ('right', 2.2)]
+# A second hand tapping Menu must not turn a held recenter into a short press.
+for held, tap in [('left', 'right'), ('right', 'left')]:
+    assert stream_presses([(held, 1, 2.5), (tap, 2, 2.2)]) == [(tap, 2.2)]
+    k = d['Press']()
+    for t in (0, 1, 2, 2.2, 2.5):
+        assert k.step(t, {held: 1 <= t < 2.5, tap: 2 <= t < 2.2}, False) is None
+    assert k.step(4, {held: False, tap: False}, False) == tap
 k = d['Press'](); k.step(0, {'left': True}, False); k.step(.2, {'left': False}, False)
 assert [k.step(t / 10, {'left': False}, False, True) for t in range(3, 20)] == [None] * 17, 'a stream that starts just after a press'
 # our own open is checked, then asked for by name, then given up with a reason
@@ -252,16 +279,33 @@ with tempfile.TemporaryDirectory() as tmp:
         try: r = open(an).read(); os.unlink(an); return r
         except OSError: return None
     for px, want in (((600, 250), '7 yes'), ((980, 250), '7 no'), ((200, 250), None), ((1300, 250), None), ((790, 250), None)):
-        x = menu(); ask('7'); x.step(100.0, False); assert 2 in x.on and 1 not in x.on, 'shown'
-        x.ev = [(300, *px), (301, *px)]; x.step(100.1, False); assert said() == want and (2 in x.on) == (want is None), (px, want)
-        if want: x.step(101.0, False); assert 2 not in x.on, 'answered: not shown again'
-    os.unlink(q); x.step(102.0, False)
+        x = menu(); ask('7'); x.step(100.0, False, ['', '']); assert 2 in x.on and 1 not in x.on, 'shown'
+        x.ev = [(300, *px), (301, *px)]; x.step(100.1, False, ['', '']); assert said() == want and (2 in x.on) == (want is None), (px, want)
+        if want: x.step(101.0, False, ['', '']); assert 2 not in x.on, 'answered: not shown again'
+    os.unlink(q); x.step(102.0, False, ['', ''])
     x = menu(); ask('8'); t = 100.0
-    while t < 400: x.step(t, False); t += 0.3
+    while t < 400: x.step(t, False, ['', '']); t += 0.3
     assert 2 in x.on and said() is None, 'lies on the desk: still there when it is put on'
     k = 0
-    while 2 in x.on and k < 200: k += 1; a_ = k * 0.03; x.view = [math.cos(a_), 0, math.sin(a_), 0, 0, 1., 0, 1.6, -math.sin(a_), 0, math.cos(a_), 0]; x.step(t, False); t += 0.3
+    while 2 in x.on and k < 200: k += 1; a_ = k * 0.03; x.view = [math.cos(a_), 0, math.sin(a_), 0, 0, 1., 0, 1.6, -math.sin(a_), 0, math.cos(a_), 0]; x.step(t, False, ['', '']); t += 0.3
     assert 40 < k < 80 and said() == '8 no', ('worn and not answered: closes', k)
-    x = menu(); ask('9'); x.step(100.0, False); os.unlink(q); x.step(100.5, False); assert 2 not in x.on and said() is None, 'unplugged'
-    ask('10'); x.step(101.0, False); assert 2 in x.on, 'the next question'
+    x = menu(); ask('9'); x.step(100.0, False, ['', '']); os.unlink(q); x.step(100.5, False, ['', '']); assert 2 not in x.on and said() is None, 'unplugged'
+    ask('10'); x.step(101.0, False, ['', '']); assert 2 in x.on, 'the next question'
+    # desk-449: a click left from the last time chooses nothing when a panel opens; a click on the open one does
+    os.unlink(q); x = menu(); x.ev = [(301, 980, 250)]; x.step(100.0, False, ['1', 'open']); assert 1 in x.on and not x.ev and not os.path.exists(os.path.join(tmp, 'power')), 'old click'
+    x.ev = [(300, 1300, 250), (301, 1300, 250)]; x.step(100.1, False, ['1', 'open']); assert 1 not in x.on, 'cancel closes it'
+    ask('11'); x = menu(); x.ev = [(301, 600, 250)]; x.step(100.0, False, ['', '']); assert 2 in x.on and said() is None, 'old click on the question'
+# desk-449: step() of the main loop: the stream's end is seen without any controller, and a broken request leaves the power menu alone
+with tempfile.TemporaryDirectory() as tmp:
+    got = []; st = os.path.join(tmp, 'on')
+    g = dict(os=os, time=time, REQ=tmp, STREAM=st, log=lambda *a: None, request=lambda: ['5', ''], check_opening=lambda now: None, make_menu=None, menu_tries=99, menu_next=0,
+             pointing=lambda now, ctl: got.append(ctl) or False, visible=lambda: False, Press=dict, pc_menu=None, opening=None, hide=None, show=None, timings=None, tuner=None, t_timing=0, t_tune=0)
+    exec('mm = None' + dash.split('\nmm = None', 1)[1].split('\n# desk-445: the buttons 50 times', 1)[0], g)
+    class PM:
+        def step(s, now, pointing, pending): got.append(pending)
+    pm = g['power_menu'] = PM(); open(st, 'w').close(); g['step'](); assert g['streams'] and got == [None, ['5', '']], got
+    os.unlink(st); g['step'](); assert g['streams'] is None and g['power_menu'] is pm, 'the stream is over'
+    def broken(): raise ValueError('x')
+    g['request'] = broken; g['step'](); assert g['power_menu'] is pm and got[-1][0] == '5', 'the power menu stays'
+    g.update(mm=b'x' * 200, oss=False); g['step'](); assert got[-2] == b'x' * 200; g['oss'] = True; g['step'](); assert got[-2] is None
 print('ok')

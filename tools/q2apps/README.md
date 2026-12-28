@@ -14,8 +14,32 @@ The frame timing lines in vrdash.txt repeat the last awake sample during standby
 
 `buttons.py` (drop-in `q2-buttons.conf` for q2-buttons.service, installed as `q2-buttons.service.d/power.conf`) makes the power button work on the older image: tap = sleep / wake, held 2 s = power menu, held 8 s = forced off. It runs `image/src/prof/q2buttons` and `q2sleep`, copied to /opt/q2apps (q2sleep executable). That image's q2kmsd cannot blank the planes and a backlight of 0 still shows a dim picture, so q2sleep switches the planes off itself through q2kmsd's own DRM file (`picture off` / `picture on again` in the log), then switches the panel off (CRTC ACTIVE=0). The backlight setting does nothing on this panel. Measured on USB: about 4.2 W awake, 2.4 to 2.7 W asleep with tracking on. Images with their own /usr/bin/q2sleep use their own.
 
-`panel.py` is drawn like Steam's own settings (colours from its style sheets; Noto Sans, because Motiva Sans only comes scrambled). Its Settings page writes `/run/user/1000/q2-set`; `q2-settings.path` then runs `settings.py` as root, which accepts only the listed files and values (`tools/test_settings.py`), and can restart SteamVR.
+`panel.py` shows the panel in SteamVR and `questui.py` draws its pages in the manner of the Quest's v50 menus: App Library, Quick settings, Camera, Gallery, Files and Settings. The drawing is our own, with no artwork from Meta, in Noto Sans. The picture is one permanent Vulkan image (`libq2tex.so` from image/prebuilt, source in image/src/q2tex, copied to /opt/q2apps): with `SetOverlayRaw` the panel vanished for a frame at every change. It needs the port's Vulkan layer (`Q2VR_LAYER=1`), without which SteamVR's shared semaphores crash this GPU driver. `tools/test_questui.py` checks the pages without a headset. Its Settings page writes `/run/user/1000/q2-set`; `q2-settings.path` then runs `settings.py` as root, which accepts only the listed files and values (`tools/test_settings.py`), and can restart SteamVR.
+
+The menu has two styles, switched in Quick settings or Settings > Menu style (press twice; SteamVR restarts and closes the running game). **Quest**: our window with its title strip, plus our own bar (`local.quest.bar`, the second image of `libq2tex.so`) below it; SteamVR's bar and window buttons are hidden, and the controllers are shown as Quest 2 Touch. **Steam**: SteamVR's own bar and pages, our panel as one more tab in Steam's colours, and Steam Frame controllers. The choice is in `/var/lib/q2/uistyle` and the controller model in `/var/lib/q2/ctlmodel`. `settings.py` adds or removes one marked rule at the end of SteamVR's `systemui.css` and links the Frame models to where SteamVR looks for them; `runtime.py` repeats both at each start, since a SteamVR update undoes them. Only the models change: games see the same controller type either way.
 
 `runtime.py` also sets SteamVR's standby to 60 s without movement (its default of 5 s stopped the picture for a head held still, because it is not told that the headset is worn).
 
 `scanout.py` reads the picture from memory SteamVR draws into again soon after. Black lines in captures of a moving picture went from about 80 % of the frames to between 12 and 57 %; they are only in captures, not on the display.
+
+For the older Quest 2 image, copy the contents of the Q2VRDASH_EOF heredoc from image/src/init/init (LF, without delimiters) to /opt/q2apps/runtime/q2vrdash. The runtime hook checks both hashes before replacing the dashboard helper independently of the display and pose pair. The stock-runtime switch also disables this update.
+
+## Quest APKs
+
+Install **Lepton Development** from the Steam library once. Then open Files in the Quest panel and choose an `.apk`; it starts in VR in 30-35 s, up to a minute right after SteamVR has started or the first time (measured with one game: 34 s, 53 s right after a restart; about 140 s before). The panel shows the progress or the error, and the menu closes by itself when the game reaches SteamVR: the game loads about 10 s faster without it. From a root shell: `python3 /opt/q2apps/apk.py /home/steamos/Downloads/Game.apk`, and `systemctl stop q2-apk-game` ends it.
+
+`apk.py` runs Valve's Lepton the way Steam does, with a private app ID per file name, so the install and the save data are kept. For these launches only:
+
+- the app sees the real headset name (Unity's Oculus plug-in quits on anything else)
+- the APK's Oculus OpenXR loader is replaced by SteamVR's, by build ID, with Lepton's own replacement list
+- an OpenXR layer (`image/src/questapk`) covers what Meta's OVRPlugin expects of the runtime: its name, foveated and `RGBA8` eye images, and tracking spaces SteamVR does not have
+
+`lepton-patch.sh` is made from the image's `init` by `tools/make_lepton_patch.py` and redoes the port's Lepton edits, which are otherwise missing until a reboot after Steam installs or updates Lepton.
+
+Limits: apps that need the Meta account, store or platform services do not work, nor do passthrough, hand and body tracking through Meta extensions. Memory is tight: large games swap.
+
+What makes games start faster and take input:
+
+- `vrmem.py` shrinks a 256 MB upload buffer that every SteamVR program holds (64 MB; 128 MB in the compositor): over 1 GB more free memory. Only the exact SteamVR files it knows are changed; `touch /var/lib/q2/novrmem` and reboot puts the originals back
+- `driver_q2hmd.so` tells SteamVR whether the headset is worn (moved within the last 60 s). Without that a head held still cost the game its focus and with it the controllers. `Q2VR_WORN=0` turns it off. A headset lying on a table counts as not worn, so a game waits there
+- `runtime.py` keeps SteamVR from blocking the headset driver for good after one crash (`blocked_by_safe_mode`)

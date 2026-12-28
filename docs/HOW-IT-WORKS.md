@@ -127,5 +127,6 @@ The changes that get Steam-launched apps running:
 - **Normal boot mode.** Android reads `androidboot.mode` from `/proc/cmdline`. After a power-on with USB plugged in, the bootloader passes `charger`, and Android stopped before starting its app framework. Containers get a copy of the command line with the mode set to `normal` (`/var/lib/q2/lepton-cmdline`).
 - **Game at normal priority.** Android's own services run at low CPU priority so they can't freeze the headset; the game's process and threads stay at normal priority.
 - **Controller grip pose.** SteamVR's generated OpenXR bindings use `/pose/grip`, which the Frame controller profile lacks. The VR start writes a copy of the profile with it added.
+- **Quest APKs** (experimental, `tools/q2apps`, not in the image). `apk.py` starts a local APK through Lepton with the real headset name, SteamVR's OpenXR loader and a small OpenXR layer (`image/src/questapk`) for what Meta's plug-in expects of the runtime. The hooks in Lepton's scripts do nothing for apps that Steam starts.
 
 Controller positions reach Android apps since the driver reports no yaw drift while Meta's tracker drives a hand (SteamVR's OpenXR client withholds the position otherwise). VRChat runs in VR and online; Open Brush runs at 72 fps.

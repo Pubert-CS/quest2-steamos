@@ -39,6 +39,13 @@ on:
       - tools/test_boot_memory.py
       - tools/test_q2pcvr.py
       - tools/test_background.py
+      - tools/q2apps/**
+      - tools/test_runtime.py
+      - tools/test_settings.py
+      - tools/test_apk.py
+      - tools/test_launch.py
+      - tools/test_questui.py
+      - image/prebuilt/q2gpu-android.tar.gz
       - image/src/prof/q2vraffinity
       - image/src/prof/q2gamescale
       - tools/test_driver_load.py
@@ -87,6 +94,12 @@ jobs:
       - name: Background programs next to SteamVR
         run: python3 -B tools/test_background.py
 
+      - name: Quest panel and Quest APKs (tools/q2apps)
+        run: |
+          for t in runtime settings apk launch questui; do echo "== $t"; python3 -B tools/test_$t.py || exit 1; done
+          python3 -B tools/make_lepton_patch.py && git diff --exit-code tools/q2apps/lepton-patch.sh   # made from the init
+          bash -n tools/q2apps/lepton-patch.sh
+
       - name: Standby stops and wakes real processes
         run: |
           python3 -B tools/test_q2sleep.py
@@ -112,6 +125,7 @@ jobs:
                   --put "usr/share/q2vr/driver_q2hmd.so=image/prebuilt/driver_q2hmd.so" \
                   --put "usr/share/q2vr/libq2vrdisplay.so=image/prebuilt/libq2vrdisplay.so" \
                   --put "usr/share/q2gpu.tar.gz=image/prebuilt/q2gpu.tar.gz" \
+                  --put "usr/share/q2gpu-android.tar.gz=image/prebuilt/q2gpu-android.tar.gz" \
                   --put "usr/share/q2vr/island/q2island.sh=image/src/island/q2island.sh" \
                   --put "usr/share/q2vr/island/q2island-inner.sh=image/src/island/q2island-inner.sh" \
                   --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost" \

@@ -14,6 +14,11 @@ FILES={ # installed path: (sha256 of the image's own file, sha256 of the matched
     'island/q2metapose':('7c1f3d5731cb207f8a7c62ce4206c0a77039c6ae0087bf5a829d71e3b3cb1231',
                          'ecf1c0c5e9a398e1fd385743fa1f49dd41e9dae60101ecd13bdead6a14e2f84c'),
 }
+# Independent of the display/pose pair. Never overwrite a newer image's helper.
+DASHBOARD={'q2vrdash':('b92134d575896e2cb9acd3c412127566b838850d51a5b562fd10f44576ac2ad3',
+                       '521796da0f50e72e91de089b0a820d774364d9746426108851b56bae69ebd4a2')}
+DRIVER={'driver_q2hmd.so':('ea9c648ac89cdd43f64298415d3d863d5ae8ba5f48c024f611c6c55ec0dfb019',
+                            '44035811b41e2a3a4dcc9a992a7d9229b8c09776c17b43cd5a131f0226b58e7e')}   # tells SteamVR whether the headset is worn; without it games get no controllers
 def install(src=SRC,dst=DST,files=FILES):
     """All of them or none: a new display layer with an old pose reader (or the other way round) does not match."""
     todo=[]
@@ -67,6 +72,16 @@ def standby(path=Path('/usr/bin/q2vrtest')):
         tmp.write_text(s.replace(STILL,STILL60));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
         return True
     except OSError as e:print('Standby time:',e,flush=True);return False
+KEPT='        if k not in tgt: tgt[k] = v; kept += 1\n'
+def safe_mode(path=Path('/usr/bin/q2vrtest')):
+    # After a crash SteamVR blocks the headset driver.  It is the only one: SteamVR then never found a headset again.
+    try:
+        s=path.read_text()
+        if s.count(KEPT)!=1:return False
+        tmp=path.with_name(path.name+'.new')
+        tmp.write_text(s.replace(KEPT,KEPT.replace('in tgt:',"in tgt and k != 'blocked_by_safe_mode':")));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
+        return True
+    except OSError as e:print('Safe mode:',e,flush=True);return False
 def legacy_input(vr=Path('/opt/steamvr')):
     # SteamVR looks for config/legacy_actions.json from its program folder: without it, games on the older input
     # system get no buttons, triggers or sticks at all.
@@ -81,6 +96,18 @@ def main():
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)
     if standby():print('Standby: after 60 s without movement',flush=True)
+    if safe_mode():print('Safe mode: no longer blocks the headset driver',flush=True)
+    try:
+        import vrmem;vrmem.apply()
+    except Exception as e:print('SteamVR memory:',e,flush=True)
+    try:
+        import settings
+        settings.frame_models()
+        f=Path('/var/lib/q2/uistyle')
+        if settings.menu_css(f.read_text().strip() if f.exists() else 'quest'):print('Menu style: SteamVR window buttons set',flush=True)
+    except Exception as e:print('Menu style:',e,flush=True)
     if Path('/var/lib/q2/stock-runtime').exists():return
+    if install(dst=Path('/usr/bin'),files=DASHBOARD):print('Quest 2 dashboard updated',flush=True)
+    if install(files=DRIVER):print('Headset driver updated',flush=True)
     print('Quest runtime:',', '.join(install()) or 'nothing to replace',flush=True)
 if __name__=='__main__':main()
