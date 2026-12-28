@@ -113,6 +113,7 @@ def world(**kw):
         s.put('/sys/class/devfreq/%s/governor' % name, gov) if os.name != 'nt' or ':' not in name else None
     s.put('/sys/class/devfreq/llcc-bw/governor', 'performance'); s.put('/sys/class/devfreq/llcc-bw/available_governors', 'powersave performance')
     s.put('/sys/class/devfreq/kgsl-busmon/governor', 'performance'); s.put('/sys/class/devfreq/kgsl-busmon/available_governors', 'powersave performance')
+    c = '/sys/devices/system/cpu/cpufreq/policy0/scaling_'; s.put(c + 'governor', 'performance'); s.put(c + 'available_governors', 'powersave performance schedutil')
     s.put('/usr/bin/pactl', ''); s.put('/run/q2island.done', ''); s.put('/sys/class/power_supply/battery/capacity', 80); s.put('/sys/class/power_supply/battery/status', 'Discharging')
     s.proc(1, 'systemd', 0); s.proc(os.getpid(), 'q2sleep', 0); s.proc(100, 'runuser', 0)
     s.proc(101, 'steam', ppid=100); s.proc(102, 'vrserver', ppid=101); s.proc(103, 'a) b (c', ppid=102); s.proc(104, 'game', 110123)
@@ -127,6 +128,7 @@ def check_awake(s, island=True):
     assert {k: s.get('/sys/class/kgsl/kgsl-3d0/' + k) for k in GPU} == GPU
     assert s.get('/sys/class/devfreq/llcc-bw/governor') == s.get('/sys/class/devfreq/kgsl-busmon/governor') == 'performance'
     if s.kms: assert s.kms[-1] == ('ON', 1), 'the panel comes back after Steam and SteamVR do'
+    assert s.get('/sys/devices/system/cpu/cpufreq/policy0/scaling_governor') == 'performance'
     for f in ('restore.json', 'ignore', 'wake'): assert not (s.dir / 'run/q2sleep' / f).exists(), f
     assert s.get('/run/q2sleep/state') == 'idle'
 
@@ -136,7 +138,7 @@ def asleep(s):
     seen['x'] = 1
     assert s.stopped() == [100] + APPS + [205], s.stopped()
     assert s.muted and s.get('/sys/class/backlight/panel0/brightness') == '0' and s.kms == [('PAUSE', 1)]
-    assert s.get('/sys/class/kgsl/kgsl-3d0/force_clk_on') == '0'
+    assert s.get('/sys/class/kgsl/kgsl-3d0/force_clk_on') == '0' and s.get('/sys/devices/system/cpu/cpufreq/policy0/scaling_governor') == 'schedutil'
     assert s.get('/run/q2sleep/ignore') == str(os.getpid()) and s.get('/run/q2sleep/state') == 'standby'
 
 # asleep for hours: no timer wakes it, a press does; one right after going to sleep does not

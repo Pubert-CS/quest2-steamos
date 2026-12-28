@@ -10418,6 +10418,18 @@ class SleepSession:
         for name, v in (('idle_timer', '80'), ('force_clk_on', '0'), ('force_bus_on', '0'), ('force_rail_on', '0')):
             self.set_knob(k + name, v)
 
+    def cpu_idle(self):
+        # VR runs the processor at full speed all the time.  Not "powersave": tracking still needs a little.
+        d = self.p('/sys/devices/system/cpu/cpufreq')
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return
+        for n in names:
+            g = '%s/%s/scaling_' % (d, n)
+            if self.read_text(g + 'governor') == 'performance' and 'schedutil' in (self.read_text(g + 'available_governors') or '').split():
+                self.set_knob(g + 'governor', 'schedutil')
+
     def bus_idle(self):
         d = self.p('/sys/class/devfreq')
         try:
@@ -10643,6 +10655,7 @@ class SleepSession:
                     except (OSError, AttributeError) as e:
                         self.log('picture stays on: %s' % e, to_kmsg=True)
                 self.gpu_idle()
+                self.cpu_idle()
             prox_fd = self.open_prox() if self.flag_on('sleepprox') else None
             self.drain_fds(in_fds)
             self.set_state('standby')
