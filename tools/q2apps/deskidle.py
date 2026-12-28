@@ -24,6 +24,7 @@ def apply(stop,found,kill=os.kill):
 def main():
     if len(sys.argv)>1 and sys.argv[1]=='resume':return apply(False,blitters())
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
+    if b'def desk_blit(' in Path('/usr/bin/q2kms').read_bytes():return   # this image does it itself
     was=False;due=0
     while True:
         now=vr_has_panel()
