@@ -3,7 +3,7 @@
 these files with only these values can be written."""
 import os,subprocess as sp,sys,time
 from pathlib import Path
-ALLOWED={'uistyle':('quest','steam'),'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
+ALLOWED={'uistyle':('quest','steam'),'ctlstyle':('match','quest','steam'),'xrmode':('match','oculus','steamvr'),'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
 CSS=Path('/opt/steamvr/resources/webinterface/dashboard/css/systemui.css')
 MARK=b'\n/* q2: Quest menu style */'
 # SteamVR's buttons and corner under each window; the Quest window has a strip of its own
@@ -26,8 +26,15 @@ def frame_models(vr=Path('/opt/steamvr')):
                 if link.is_symlink():link.unlink()
                 link.symlink_to('../../drivers/frame_controller/resources/rendermodels/'+name)
         except OSError as e:print('Controller model:',e,flush=True)
-def menu_style(style,folder):
-    menu_css(style);frame_models()
+def read(folder,key,default):
+    try:v=Path(folder,key).read_text().strip()
+    except OSError:v=''
+    return v if v in ALLOWED[key] else default
+def controllers(folder):
+    """The look of the controllers: chosen by itself, or like the menus."""
+    style=read(folder,'ctlstyle','match')
+    if style=='match':style=read(folder,'uistyle','quest')
+    frame_models()
     tmp=Path(folder,'ctlmodel.new');tmp.write_text(MODEL[style]+'\n');tmp.replace(Path(folder,'ctlmodel'))
 def apply(text,folder):
     restart=False
@@ -36,7 +43,8 @@ def apply(text,folder):
         if value in ALLOWED.get(key,()):
             tmp=Path(folder,key+'.new');tmp.write_text(value+'\n');tmp.replace(Path(folder,key))
             print(key,'=',value,flush=True)
-            if key=='uistyle':menu_style(value,folder)
+            if key=='uistyle':menu_css(value)
+            if key in ('uistyle','ctlstyle'):controllers(folder)
         elif line=='restart now':restart=True
     return restart
 def steam_back(wait=time.sleep):

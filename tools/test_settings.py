@@ -16,6 +16,10 @@ s.CSS = d / 'systemui.css'; s.CSS.write_bytes(b'.a{color:red}\r\n\xe2\x80\xa6');
 ask('uistyle quest\n'); assert (v / 'ctlmodel').read_text() == 'oculus_quest2_controller_\n' and s.CSS.read_bytes().count(s.RULE) == 1
 assert not s.menu_css('quest') and s.CSS.read_bytes().count(s.MARK) == 1
 ask('uistyle steam\n'); assert (v / 'ctlmodel').read_text() == 'frame_controller_\n' and s.CSS.read_bytes() == b'.a{color:red}\r\n\xe2\x80\xa6'
+# controllers on their own, or like the menus
+ask('ctlstyle quest\n'); assert (v / 'ctlmodel').read_text() == 'oculus_quest2_controller_\n'
+ask('uistyle steam\n'); assert (v / 'ctlmodel').read_text() == 'oculus_quest2_controller_\n'
+ask('ctlstyle match\nxrmode oculus\n'); assert (v / 'ctlmodel').read_text() == 'frame_controller_\n' and (v / 'xrmode').read_text() == 'oculus\n'
 # the page offers exactly what may be written
 rows = re.findall(r"\('(\w+)','[^']*','[^']*',\((\(.*?\))\),", (A / 'questui.py').read_text(encoding='utf-8'))
 assert {k: set(re.findall(r"\('([^']*)',", c)) for k, c in rows} == {k: set(x) for k, x in s.ALLOWED.items()}, rows

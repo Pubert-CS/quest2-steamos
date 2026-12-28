@@ -25,7 +25,9 @@ FONT='Noto Sans'
 TABS=(('Apps','App Library'),('Quick','Quick settings'),('Camera','Camera'),('Gallery','Gallery'),('Files','Files'),('Display','Settings'))
 PICTURES=('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov')
 # file in /var/lib/q2, name, note, choices, value when there is no file.  settings.py (root) writes them.
-SETTINGS=(('uistyle','Menu style','Quest or Steam: the menus and the controllers in your hands. Restarts SteamVR',(('quest','Quest'),('steam','Steam')),'quest'),
+SETTINGS=(('uistyle','Menu style','The menus and bar around you. Restarts SteamVR',(('quest','Quest'),('steam','Steam')),'quest'),
+          ('ctlstyle','Controllers','How they look in your hands. Match follows the menu style',(('match','Match'),('quest','Quest'),('steam','Steam')),'match'),
+          ('xrmode','Quest app mode','OpenXR for APKs from their next start. Match follows the menu style',(('match','Match'),('oculus','Oculus'),('steamvr','SteamVR')),'match'),
           ('vrscale','Game resolution','Lower runs smoother, higher looks sharper',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'1.0'),
           ('panelscale','Display sharpness','Size of the finished picture. 100 % costs the most speed',(('100','100 %'),('80','80 %'),('65','65 %')),'80' if Path('/run/q2-panel80').exists() else '65'),
           ('ledlevel','Charging light','Brightness of the light on the headset',(('5','Dim'),('25','Medium'),('100','Bright'),('0','Off')),'5'))
@@ -500,23 +502,26 @@ class Panel:
             pager(len(entries),per)
         else:
             title('Settings')
-            for i,(key,name,note,choices,default) in enumerate(SETTINGS):
-                y=112+88*i;f=hit(X,y,CW,78,('set',key));tile(X,y,CW,78,f,TILE,24,3)
-                label(X+30,y+35,name,25,TEXT,1);label(X+30,y+63,note,20,SOFT)
-                v=self.style if key=='uistyle' else self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
-                rect(g,X+CW-210,y+14,184,50,mix(TILE2,BLUE,f),25);label(X+CW-118,y+47,dict(choices).get(v,v+' %'),23,TEXT,1,160,.5)
-            y=110+88*len(SETTINGS)
-            button(X,y+2,270,56,'Restart SteamVR',('set','restart'));button(X+290,y+2,230,56,'Test eye order','eyes')
-            if set(self.asked)-{'ledlevel','uistyle'}:label(X+548,y+38,'Restart SteamVR to apply picture changes',21,AMBER)
-            pos=stat('/run/q2ipdpos');mode=hz='Unknown'
-            for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
-                if 'vr display connected: ' in ln:mode=ln.split('connected: ')[1].split()[0]
-                if 'refresh rate ' in ln:hz=ln.split('refresh rate ')[1].split(' (')[0]
-            y+=76;rect(g,X,y,CW,222,TILE,26);label(X+30,y+44,'About this headset',25,TEXT,2)
-            for i,(k,v) in enumerate(row for row in (('Picture drawn at',mode.replace('x',' x ')),('Refresh rate',hz),('Lens position',pos+'   '+{'1':'58','2':'63','3':'68'}.get(pos,'?')+' mm'),
-                                      ('Free storage','%.1f GB'%(shutil.disk_usage(Path.home()).free/1e9)),('Hand tracking','Not available'),('Battery heat',temperature())) if row[1]!='Unknown'):
-                x=X+30+i%2*(CW/2);yy=y+92+i//2*44
-                label(x,yy,k,22,DIM);label(x+220,yy,v,22,TEXT,0,CW/2-260)
+            self.page=min(self.page,1);pager(2,1)
+            if not self.page:
+                for i,(key,name,note,choices,default) in enumerate(SETTINGS):
+                    y=112+88*i;f=hit(X,y,CW,78,('set',key));tile(X,y,CW,78,f,TILE,24,3)
+                    label(X+30,y+35,name,25,TEXT,1);label(X+30,y+63,note,20,SOFT)
+                    v=self.style if key=='uistyle' else self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
+                    rect(g,X+CW-210,y+14,184,50,mix(TILE2,BLUE,f),25);label(X+CW-118,y+47,dict(choices).get(v,v+' %'),23,TEXT,1,160,.5)
+                y=642
+                button(X,y,270,52,'Restart SteamVR',('set','restart'));button(X+290,y,230,52,'Test eye order','eyes')
+                if set(self.asked)-{'ledlevel','uistyle','xrmode'}:label(X+548,y+34,'Restart SteamVR to apply',21,AMBER)
+            else:
+                pos=stat('/run/q2ipdpos');mode=hz='Unknown'
+                for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
+                    if 'vr display connected: ' in ln:mode=ln.split('connected: ')[1].split()[0]
+                    if 'refresh rate ' in ln:hz=ln.split('refresh rate ')[1].split(' (')[0]
+                y=112;rect(g,X,y,CW,222,TILE,26);label(X+30,y+44,'About this headset',25,TEXT,2)
+                for i,(k,v) in enumerate(row for row in (('Picture drawn at',mode.replace('x',' x ')),('Refresh rate',hz),('Lens position',pos+'   '+{'1':'58','2':'63','3':'68'}.get(pos,'?')+' mm'),
+                                          ('Free storage','%.1f GB'%(shutil.disk_usage(Path.home()).free/1e9)),('Hand tracking','Not available'),('Battery heat',temperature())) if row[1]!='Unknown'):
+                    x=X+30+i%2*(CW/2);yy=y+92+i//2*44
+                    label(x,yy,k,22,DIM);label(x+220,yy,v,22,TEXT,0,CW/2-260)
         # what just happened, for six seconds
         if self.message!=self.said[0]:self.said=(self.message,now)
         if self.message and not self.preview and now-self.said[1]<6:

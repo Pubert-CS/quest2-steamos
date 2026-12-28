@@ -5,6 +5,7 @@ apk.py GAME.apk).  Needs Lepton, which Steam installs with "Lepton Development".
 Lepton gets the same environment as from Steam, with a private app ID, so the install is kept for the next start.  The APK
 runs with the real headset name, SteamVR's OpenXR loader and the layer in image/src/questapk."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -62,6 +63,34 @@ def inspect_apk(path):
         return quest, build_id(apk.read(loader)) if loader in names else ''
 
 
+def xr_mode(folder=Path('/var/lib/q2')):
+    """True: Oculus mode, False: plain SteamVR.  Chosen in Settings; by default it follows the menu style."""
+    def value(name):
+        try:
+            return (folder / name).read_text().strip()
+        except OSError:
+            return ''
+    mode = value('xrmode')
+    return mode == 'oculus' or mode != 'steamvr' and value('uistyle') != 'steam'
+
+
+def install_layer(oculus, needed, source=HERE, target=LAYER):
+    """Oculus mode: the layer offers Meta's extensions.  SteamVR mode: apps with Meta's plugin get it without them, as they
+    do not start at all otherwise; every other app talks to SteamVR alone."""
+    target.mkdir(exist_ok=True)
+    manifest = target / 'XrApiLayer_Q2_quest.json'
+    if not (oculus or needed):
+        manifest.unlink(missing_ok=True)   # Lepton then leaves the layer out
+        return
+    shutil.copyfile(source / 'libXrApiLayer_Q2_quest.so', target / 'libXrApiLayer_Q2_quest.so')
+    data = json.loads((source / manifest.name).read_text())
+    if not oculus:
+        data['api_layer'].pop('instance_extensions', None)
+    manifest.write_text(json.dumps(data, indent=4) + '\n')
+    for name in ('libXrApiLayer_Q2_quest.so', manifest.name):
+        (target / name).chmod(0o644)
+
+
 def app_id(path):
     return zlib.crc32(Path(path).stem.encode()) | 0x80000000   # the range Steam uses for non-Steam games
 
@@ -109,10 +138,9 @@ def launch(path):
     steam = sp.run(['pgrep', '-ox', 'steam'], text=True, capture_output=True).stdout.strip()
     if not steam:
         raise RuntimeError('Steam is not running')
-    LAYER.mkdir(exist_ok=True)
-    for name in ('libXrApiLayer_Q2_quest.so', 'XrApiLayer_Q2_quest.json'):
-        shutil.copyfile(HERE / name, LAYER / name)
-        (LAYER / name).chmod(0o644)
+    oculus = xr_mode()
+    install_layer(oculus, found[1] == '1')
+    print('OpenXR:', 'Oculus mode' if oculus else 'SteamVR mode', flush=True)
     number = app_id(path)
     folder = HOME / 'Applications' / f'q2-{number}'
     sp.run(['systemctl', 'stop', UNIT], stderr=sp.DEVNULL)
@@ -124,7 +152,7 @@ def launch(path):
     if sp.run([*AS_USER, 'cmp', '-s', str(path), str(folder / 'game.apk')]).returncode:
         sp.run([*AS_USER, 'cp', '--reflink=auto', str(path), str(folder / 'game.apk')], check=True)
     env = dict(x.split('=', 1) for x in Path(f'/proc/{steam}/environ').read_bytes().decode(errors='replace').split('\0') if '=' in x)
-    sp.run(command(folder / 'game.apk', folder, number, found[1] == '1', found[2], env,
+    sp.run(command(folder / 'game.apk', folder, number, oculus or found[1] == '1', found[2], env,
                    limits(Path(f'/proc/{steam}/limits').read_text())), check=True)
 
 

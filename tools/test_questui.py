@@ -83,3 +83,9 @@ for _ in range(12): time.sleep(.03); ui.draw()
 assert not ui.moving
 click(('set', 'restart')); assert (q.runtime / 'q2-set').read_text().endswith('restart now\n')
 print('questui: ok')
+# every setting on the first page, about on the second; the mode of the apps needs no restart
+ui.asked.clear(); ui.activate('Display'); ui.draw(); have = [t[4][1] for t in ui.targets if isinstance(t[4], tuple) and t[4][0] == 'set']
+assert set(have) == {s[0] for s in q.SETTINGS} | {'restart'}, have
+(q.runtime / 'q2-set').unlink(); click(('set', 'xrmode')); assert (q.runtime / 'q2-set').read_text() == 'xrmode oculus\n'
+click('next'); assert ui.page == 1 and not any(isinstance(t[4], tuple) for t in ui.targets); click('prev'); assert ui.page == 0
+print('settings page: ok')

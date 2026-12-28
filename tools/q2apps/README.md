@@ -38,6 +38,13 @@ Install **Lepton Development** from the Steam library once. Then open Files in t
 
 Limits: apps that need the Meta account, store or platform services do not work, nor do passthrough, hand and body tracking through Meta extensions. Memory is tight: large games swap.
 
+Settings has three switches of their own: **Menu style**, **Controllers** (how they look) and **Quest app mode**. The last two follow the menu style unless they are set. Quest app mode decides the OpenXR an APK gets from its next start, without restarting SteamVR (`/var/lib/q2/xrmode`: match, oculus, steamvr):
+
+- **Oculus**: SteamVR's OpenXR with a Quest 2's names, plus what Quest games expect and SteamVR lacks, done in the layer: Meta's raw and local-floor spaces, vibration envelopes and samples, aim and pinch from hand joints, colour space, timespec conversion. CPU/GPU levels and thread types are accepted, but the port sets clocks itself. This is not Meta's own runtime: passthrough, room, face and body tracking are not there
+- **SteamVR**: SteamVR's OpenXR alone. Apps with Meta's OVRPlugin still get the "Oculus" name and the image fixes, since they refuse to start without, but none of the extra extensions
+
+`tools/test_questlayer.c` tests the layer against a pretend SteamVR (build line in the file; it runs on the headset).
+
 What makes games start faster and take input:
 
 - `vrmem.py` shrinks a 256 MB upload buffer that every SteamVR program holds (64 MB; 128 MB in the compositor): over 1 GB more free memory. Only the exact SteamVR files it knows are changed; `touch /var/lib/q2/novrmem` and reboot puts the originals back

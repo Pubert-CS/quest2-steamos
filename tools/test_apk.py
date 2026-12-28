@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the APK launcher and the driver fix without a headset or Android container."""
-import importlib.util
+import json
 from pathlib import Path
+import re
 import struct
 import sys
 import tarfile
@@ -61,6 +62,29 @@ class Launcher(unittest.TestCase):
         self.assertFalse([x for x in quest if 'LD_PRELOAD' in x])
         plain = apk.command(Path('/a/game.apk'), Path('/a'), 5, False, '', env, steam)
         self.assertFalse([x for x in plain if 'LEPTON_Q2' in x])
+
+    def test_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for style, mode, want in (('', '', True), ('quest', 'match', True), ('steam', 'match', False), ('steam', '', False),
+                                      ('steam', 'oculus', True), ('quest', 'steamvr', False), ('quest', 'junk', True)):
+                (tmp / 'uistyle').write_text(style + '\n')
+                (tmp / 'xrmode').write_text(mode + '\n')
+                self.assertEqual(apk.xr_mode(tmp), want, (style, mode))
+            source, target = tmp / 's', tmp / 't'
+            source.mkdir()
+            shipped = ROOT / 'image/src/questapk'
+            (source / 'XrApiLayer_Q2_quest.json').write_bytes((shipped / 'XrApiLayer_Q2_quest.json').read_bytes())
+            (source / 'libXrApiLayer_Q2_quest.so').write_bytes(b'x')
+            manifest = target / 'XrApiLayer_Q2_quest.json'
+            apk.install_layer(True, False, source, target)
+            names = [x['name'] for x in json.loads(manifest.read_text())['api_layer']['instance_extensions']]
+            code = (shipped / 'q2quest.c').read_text(encoding='utf-8')
+            self.assertEqual(names, re.findall(r'"(XR_\w+)"', code.split('extras[EXTRAS] = {')[1].split('};')[0]))
+            apk.install_layer(False, True, source, target)
+            self.assertNotIn('instance_extensions', manifest.read_text())
+            apk.install_layer(False, False, source, target)
+            self.assertFalse(manifest.exists())
 
     def test_app_id(self):
         self.assertGreaterEqual(apk.app_id('/x/TestApk.apk'), 1 << 31)
