@@ -3079,6 +3079,20 @@ EOF
 # desk-170: SteamVR's timing showed no GPU gain from these (10-11 ms either way) - full quality again unless asked
 ACHRO=false; [ "$LVL" -lt 2 ] && [ "$VQ" = fast ] && ACHRO=true
 SIMPL=false; [ "$LVL" -lt 1 ] && [ "$VQ" = fast ] && SIMPL=true
+# desk-442: wired PC VR needs both: SteamVR turns the PC's video (raw YCbCr) into colours, and puts its sharp centre into the
+# background, only in the lens shader these two pick - else the picture is purple.  Read once, when the compositor starts.
+PCSH=""; [ "$LVL" -lt 2 ] && [ -e /var/lib/q2/pcvr ] && ACHRO=true && SIMPL=true && PCSH=1
+# Two of those shaders are replaced by ours (image/src/pcvr/q2pcvr.frag: right gamma, and colours also behind an open menu), but only the
+# versions we know.  SteamVR's own are kept next to them (.q2orig) and come back when the setting is off.
+pcshader() {   # name, start of the checksum of SteamVR's own
+  local f=/opt/steamvr/resources/shaders/vulkan/distort_ps_achromatic_$1.spv o=/usr/share/q2pcvr/q2pcvr_$1.spv
+  [ -f "$f" ] || return
+  if [ -f "$f.q2orig" ]; then if grep -qa q2rgb "$f"; then mv -f "$f.q2orig" "$f"; else rm -f "$f.q2orig"; fi; fi   # not ours any more: SteamVR was updated
+  [ -n "$PCSH" ] && [ -f "$o" ] || return
+  case "$(sha256sum "$f")" in $2*) cp -p "$f" "$f.q2orig" && cp "$o" "$f.q2new" && chmod 755 "$f.q2new" && mv -f "$f.q2new" "$f";;
+    *) L "PC VR: SteamVR has another version of its shader $1 - not replaced, the PC's picture may be too bright, or purple behind a menu";; esac
+}
+pcshader se2 f28dd5d22a570cbe; pcshader layered f5030209402fe9db
 # desk-172: "async" makes the compositor run its late-warp on a separate compute queue.  Turnip on KGSL has ONE queue, so
 # our layer aliases the compute queue to the graphics one (the log shows both at the same address): the async design
 # then serialises against itself.  Off by default now; echo 1 > /var/lib/q2/vrasync turns it back on.
@@ -4284,6 +4298,8 @@ Q2VRWEB_EOF
 # name, and then the log says what is missing (Steam not running: it is started).
 # desk-430: also draws the power menu (SteamVR menu / Shut down / Restart / Cancel) that q2buttons asks for when the power button is held,
 # and the centre dot for pointing with the head when no controller is on.  Files in /run/q2req: see q2buttons.
+# desk-442: while a PC streams (q2pcvr: /dev/shm/q2pcvr.on) there are two menus, one button each: right Oculus = the headset's own,
+# left Menu = the PC's SteamVR menu.  The driver keeps both buttons from SteamVR then; opening one menu closes the other.
 # Q2VR_DASH_HANDS=none leaves the controllers' dashboard buttons alone.
 import base64, ctypes, mmap, os, socket, struct, sys, time
 
@@ -4348,9 +4364,14 @@ def read_buttons(mm, oss):
 class Press:
     """When the dashboard needs our help, no I/O (tools/test_q2buttons.py runs it on a PC)."""
     def __init__(s): s.down = {}; s.at = 0.0; s.want = s.seen = False; s.due = None
-    def step(s, now, btn, visible):
-        # -> the hand whose short press SteamVR has not answered, or None
+    def step(s, now, btn, visible, stream=False):
+        # -> the hand whose short press SteamVR has not answered, or None.  stream: every short press, at once (SteamVR gets none)
         for h, d in btn.items():
+            if stream:
+                was, s.down[h] = s.down.get(h), d; s.due = None; s.seen = visible
+                if d and not was: s.at = now
+                if was and not d and now - s.at < 1.0: return h
+                continue
             if d and not s.down.get(h):
                 s.at = now
                 if not s.due: s.want = s.seen
@@ -4516,24 +4537,37 @@ def pointing(now):
     except (OSError, struct.error): pass
     try: return struct.unpack_from('<2d', open('/dev/shm/q2ptr', 'rb').read(24), 8) == (0.0, 0.0)
     except (OSError, struct.error): return False
+def mailbox(box, body):
+    # a message to a part of SteamVR, sent the way its web pages do: the web socket of vrserver on this machine
+    with socket.create_connection(('127.0.0.1', 27062), 1) as c:
+        c.sendall(b'GET / HTTP/1.1\r\nHost: 127.0.0.1:27062\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+                  b'Sec-WebSocket-Key: ' + base64.b64encode(os.urandom(16)) + b'\r\nOrigin: http://127.0.0.1:27062\r\n\r\n')
+        a = c.recv(600)
+        if b' 101 ' not in a: raise OSError('answer %r' % a[:40])
+        m = b'mailbox_send ' + box + b' ' + body; k = os.urandom(4)
+        c.sendall(bytes([0x81, 0x80 | len(m)]) + k + bytes(x ^ k[i % 4] for i, x in enumerate(m))); time.sleep(0.1)
 def hide():
     # desk-438: ShowDashboard(NULL) closed the menu in older SteamVR; 2.17 only ever opens with it.  Its own dashboard page
-    # closes on this message, sent the way that page's scripts do: the web socket of vrserver on this machine
-    try:
-        with socket.create_connection(('127.0.0.1', 27062), 1) as c:
-            c.sendall(b'GET / HTTP/1.1\r\nHost: 127.0.0.1:27062\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
-                      b'Sec-WebSocket-Key: ' + base64.b64encode(os.urandom(16)) + b'\r\nOrigin: http://127.0.0.1:27062\r\n\r\n')
-            a = c.recv(600)
-            if b' 101 ' not in a: raise OSError('answer %r' % a[:40])
-            m = b'mailbox_send vrwebui_dashboard {"type":"hide_dashboard_requested","reason":"q2vrdash"}'; k = os.urandom(4)
-            c.sendall(bytes([0x81, 0x80 | len(m)]) + k + bytes(x ^ k[i % 4] for i, x in enumerate(m))); time.sleep(0.1)
+    # closes on this message
+    try: mailbox(b'vrwebui_dashboard', b'{"type":"hide_dashboard_requested","reason":"q2vrdash"}')
     except OSError as e: log('close through SteamVR\'s web socket failed (%s) - the old way' % e); show(None)
+STREAM = '/dev/shm/q2pcvr.on'
+def pc_menu(what):
+    # the menu of the PC's SteamVR: Valve's streaming client passes this on (what: toggle, open, close)
+    try: mailbox(b'svl/client', b'{"type":"remote_dashboard_' + what.encode() + b'"}'); log('PC\'s SteamVR menu: %s' % what)
+    except OSError as e: log('PC\'s SteamVR menu: %s failed: %s' % (what, e))
 def toggle(who):
     try:
-        on = visible(); hide() if on else show(b''); log('%s: %s dashboard' % (who, 'close' if on else 'open'))
+        on = visible()
+        hide() if on else show(b''); log('%s: %s dashboard' % (who, 'close' if on else 'open'))
         if on: opening.due = None
         else: opening.start(time.time(), [k for k in STEAM_KEYS if exists(k)])
     except Exception as e: log('dashboard call failed: %s' % e)
+def menu_button(hand, stream):
+    if not stream: toggle('%s button, no answer from SteamVR' % hand)
+    elif hand == 'right': toggle('right Oculus button')
+    elif visible(): opening.due = None; hide(); pc_menu('open')
+    else: pc_menu('toggle')
 # Steam's own overlays in VR mode; asked for by name only if they exist
 STEAM_KEYS = (b'valve.steam.gamepadui.main', b'valve.steam.bigpicture', b'valve.steam.desktop', b'valve.steam.gamepadui.fallback')
 opening = Opening(); find = ovl(0, i32, ctypes.c_char_p, ctypes.POINTER(u64))
@@ -4616,7 +4650,7 @@ def timing_report():
         pass
 t_timing = time.time()
 
-mm = None; press = Press(); count = None; fresh = 0.0; asked = request()[0]; beat = 0.0
+mm = None; press = Press(); count = None; fresh = 0.0; asked = request()[0]; beat = 0.0; streams = None; shown = False; pc_close = 0
 while True:
     try:
         r = request(); now = time.time()
@@ -4642,9 +4676,25 @@ while True:
             pass
     b = read_buttons(mm, oss) if mm else None
     if b:
-        now = time.time(); hand = press.step(now, b[1], visible())
-        if hand: toggle('%s button, no answer from SteamVR' % hand)
+        now = time.time(); stream = os.path.exists(STREAM); hand = press.step(now, b[1], visible(), stream)
+        if hand:
+            menu_button(hand, stream)
+            if stream: streams = 0                                # their choice stands
         if b[0] != count: count = b[0]; fresh = now
+    # desk-442: Steam's "Remote Play" page stays open over the PC's picture when a stream starts: closed once
+    # Valve's client also opens the PC's menu 0.2 s after the headset's, at the same place: closed again, whatever opened ours
+    if not os.path.exists(STREAM): streams = None; shown = False; pc_close = 0
+    else:
+        now = time.time(); v = visible()
+        if streams is None: streams = now + 4
+        if v and not shown: pc_close = now + 0.5
+        shown = v
+        if pc_close and now > pc_close:
+            pc_close = 0
+            if v: pc_menu('close')
+    if streams and time.time() > streams:
+        streams = 0
+        if visible(): log('the PC\'s picture is there: closing the headset\'s menu'); opening.due = None; hide()
     if mm and time.time() - fresh > 2: mm = None                  # nothing new: the tracker may have made a new file
     # desk-291: open/close requests from q2vrbench (file "/tmp/q2dashreq": "<seq> open|close")
     try:
@@ -9328,6 +9378,7 @@ cat > "$NR/usr/bin/q2pcvr" <<'Q2PCVR_EOF'
 # Steam's menu.  A stream that you end stays ended until the cable is plugged in again.  Log: /var/log/q2/pcvr.txt
 import base64, json, os, re, socket, struct, subprocess, sys, time, urllib.request
 SET = '/var/lib/q2/pcvr'; Q = '/usr/share/q2pcvr'; PC = '10.86.200.234'; DEC = '/dev/video32'; APP = 250820   # 250820 = SteamVR
+ON = '/dev/shm/q2pcvr.on'
 RVL = '/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink.sh'
 HOOK = '[ -e /var/lib/q2/pcvr ] && [ -r /usr/share/q2pcvr/vrlink-env.sh ] && . /usr/share/q2pcvr/vrlink-env.sh   # q2: PC VR on the Quest 2'
 SLOG = '/home/steamos/.local/share/Steam/logs/remote_connections.txt'
@@ -9364,6 +9415,20 @@ class Auto:
             if s.armed and link and not busy and s.tries < s.TRIES and now >= s.next_stream:
                 s.tries += 1; s.next_stream = now + s.AGAIN; do.append('stream')
         return do
+
+class Stuck:
+    """After the plug was moved, the USB network can stop sending while both ends still say it is there.  We send a packet every second:
+    a count of sent packets that stands still means that.  No I/O here."""
+    AFTER = 8; AGAIN = 40; TRIES = 3
+    def __init__(s): s.tx = None; s.due = 0; s.n = 0
+    def step(s, now, up, tx):
+        up = up and tx is not None
+        if not up or tx != s.tx:
+            if up and s.tx is not None: s.n = 0
+            s.tx = tx if up else None; s.due = max(s.due, now + s.AFTER) if s.n else now + s.AFTER
+            return False
+        if now < s.due or s.n >= s.TRIES: return False
+        s.n += 1; s.due = now + s.AGAIN; return True
 
 def client_id(text, ip=PC):
     """Steam's number of the PC at this address, from its log of who announces itself where (the newest one)."""
@@ -9411,14 +9476,17 @@ def js(code):
                 if r.get('id') == 1:
                     if 'exceptionDetails' in r['result']: raise OSError('Steam: ' + json.dumps(r['result']['exceptionDetails'])[:300])
                     return r['result']['result'].get('value')
-# Steam's own steps: the "Stream VR" button, then the OK of its "we'll stream it to you" page.  Resolves with Steam's answer.
+# Steam's own steps: the "Stream VR" button, then the OK of its "we'll stream it to you" page (the button itself, or the page stays).  Resolves with Steam's answer.
 START = '''new Promise(done=>{const S=SteamClient.Streaming,un=[];let t;
+const pages=()=>(window.SteamUIStore?.WindowStore?.SteamUIWindows||[]).flatMap(w=>[...(w.BrowserWindow?.document?.querySelectorAll(".ModalOverlayContent.active")||[])]);
 const end=r=>{clearTimeout(t);un.forEach(u=>{try{u.unregister()}catch(e){}});done(r)};
 SteamClient.RemotePlay.RegisterForDevicesChanges(d=>{const x=d.find(x=>x.clientId==ID);
  if(!x||!x.bCanStreamVR)return end("not yet: Steam on the PC is not ready"+(x?" ("+x.status+")":""));
  if(un.go)return;un.go=1;
  un.push(S.RegisterForStreamingLaunchComplete((a,r,m)=>end(r==1||r=="complete"?"ok":"Steam says "+r+" "+(m||""))));
- SteamClient.Apps.StreamGame(APP,ID,-1);setTimeout(()=>S.StreamingContinueStreamGame(),1500)});
+ const old=pages();SteamClient.Apps.StreamGame(APP,ID,-1);setTimeout(()=>{
+  const b=pages().filter(p=>!old.includes(p)).map(p=>[...p.querySelectorAll("button.DialogButton")]).find(b=>b.length==2);        // Cancel, OK
+  b?b[1].click():S.StreamingContinueStreamGame()},1500)});
 t=setTimeout(()=>end("no answer yet (a PIN to type in on the PC?)"),18000)})'''
 
 def streaming(): return sh('pgrep', '-f', r'^\./vrlink ').returncode == 0
@@ -9426,12 +9494,15 @@ def pc_there():
     try: u = os.listdir('/sys/class/udc')[0]
     except (OSError, IndexError): return False
     return rd('/sys/class/udc/%s/state' % u).strip() == 'configured'
-def link():
-    """the PC answers on the USB network: by its hardware address (ARP), as Windows' firewall often blocks ping"""
+def poke():
     if not os.path.exists('/sys/class/net/usb0'): return False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s: s.sendto(b'q2', (PC, 9))
     except OSError: return False
+    return True
+def link():
+    """the PC answers on the USB network: by its hardware address (ARP), as Windows' firewall often blocks ping"""
+    if not poke(): return False
     if not has_pc(rd('/proc/net/arp')): time.sleep(0.3)
     return has_pc(rd('/proc/net/arp'))
 def game():
@@ -9469,14 +9540,24 @@ def prepare():
         os.chmod(RVL + '.q2new', 0o755); os.replace(RVL + '.q2new', RVL); log("hooked into Valve's run_vrlink.sh")
     elif 'vrlink-env.sh' not in t: log('WARNING: %s is missing or has changed - PC VR will not work' % RVL)
 
+def tell(st):
+    """for the driver and q2vrdash: a PC streams, so left Menu = the PC's menu and right Oculus = the headset's"""
+    if st == os.path.exists(ON): return
+    if st: open(ON, 'w').close()
+    else: os.unlink(ON)
+
 def run():
-    a = Auto(rd(SET).strip() == 'manual'); log('start, %s' % ('manual' if a.manual else 'automatic')); prepare()
+    k = Stuck(); a = Auto(rd(SET).strip() == 'manual'); log('start, %s' % ('manual' if a.manual else 'automatic')); prepare()
     mic = 0; was = told = None
     while os.path.exists(SET):
         now = time.monotonic(); sl = asleep(); pc = pc_there(); st = streaming()
-        decoder()
+        decoder(); tell(st)
         if now >= mic and not sl: mic = now + 30; microphone()
-        lk = pc and not sl and (st or link())
+        lk = pc and not sl and (st and (poke() or True) or link())
+        if k.step(now, pc and not sl and rd('/sys/class/net/usb0/carrier').strip() == '1', rd('/sys/class/net/usb0/statistics/tx_packets') or None):
+            log('the USB network does not send any more: connecting it again'); log(sh('q2usbnet', 'again', timeout=90).stdout.strip()[-200:])
+            if st: stop(); a.arm(now + 5)                      # it went on over Wi-Fi at best
+            continue
         # asking Steam costs a little: only when a stream could start now
         busy = bool(a.armed and lk and not st and now >= a.next_stream and (rd('/tmp/q2vr/state').strip() != 'running' or game()))
         if (pc, lk, st) != was: was = (pc, lk, st); log('PC on the cable: %s, network: %s, streaming: %s' % tuple('yes' if x else 'no' for x in was))
@@ -9489,7 +9570,7 @@ def run():
                 told = r if w else None
             elif d == 'stop': log('unplugged: ending the stream'); stop()
         time.sleep(1)
-    log('switched off')
+    tell(False); log('switched off')
 
 if __name__ == '__main__':
     c = sys.argv[1] if len(sys.argv) > 1 else 'status'
@@ -9503,6 +9584,7 @@ cat > "$NR/usr/bin/q2usbnet" <<'Q2USBNET_EOF'
 # q2usbnet - a network link over the USB cable to a PC, next to the serial shell (same gadget, so the shell stays).
 #   q2usbnet up      add the network function; goes back to the shell alone when no PC accepts it within 30 s
 #   q2usbnet down    shell alone again            q2usbnet status
+#   q2usbnet again   unplug and plug in from the headset's side (the shell drops for 2 s too): gets a network going that stopped sending
 # Headset 10.86.200.233, PC 10.86.200.234 (by DHCP, no gateway, no DNS): Valve's numbers for the Steam Frame.
 # The network function itself is never removed (rmdir): this kernel oopses in ncm_free_inst.
 G=/sys/kernel/config/usb_gadget/q1q2ser; IF=usb0; IP=10.86.200.233; PC=10.86.200.234
@@ -9537,10 +9619,16 @@ up() {
     --dhcp-range=$PC,$PC,255.255.255.248,12h --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile=/run/q2usbdhcp.leases --dhcp-authoritative
   L "up: $(cat /sys/class/udc/$UDC/current_speed), headset $IP, PC $PC"
 }
+again() {
+  linked || { up; return; }
+  echo "" > $G/UDC 2>/dev/null; sleep 1; bind || return 1
+  for t in $(seq 15); do [ "$(state)" = configured ] && break; sleep 1; done
+  up
+}
 case "$1" in
-  up) up;; down) down;;
+  up) up;; down) down;; again) again;;
   status) echo "gadget $(state) $(cat /sys/class/udc/$UDC/current_speed), network $(linked && echo on || echo off)"; linked && { ip -br addr show $IF; ip neigh show $PC dev $IF | grep -q lladdr && echo "PC answers"; }; cat /run/q2usbdhcp.leases 2>/dev/null; true;;
-  *) sed -n 2,6p "$0"; exit 1;;
+  *) sed -n 2,7p "$0"; exit 1;;
 esac
 Q2USBNET_EOF
 cat > "$NR/usr/share/q2pcvr/vrlink-env.sh" <<'Q2VRLENV_EOF'
@@ -9569,6 +9657,7 @@ cat > "$NR/usr/share/q2pcvr/bin/vrdevice_path" <<'Q2VRDEV_EOF'
 exec /usr/local/bin/vrdevice_path "$@"
 Q2VRDEV_EOF
 [ -f /usr/share/q2vr/libq2vdec.so ] && cp /usr/share/q2vr/libq2vdec.so "$NR/usr/share/q2pcvr/libq2vdec.so"
+for f in se2 layered; do [ -f /usr/share/q2vr/q2pcvr_$f.spv ] && cp /usr/share/q2vr/q2pcvr_$f.spv "$NR/usr/share/q2pcvr/"; done
 chmod 755 "$NR/usr/bin/q2pcvr" "$NR/usr/bin/q2usbnet" "$NR/usr/share/q2pcvr/bin/vrdevice_path"
 cat > "$NR/etc/systemd/system/q2-pcvr.service" <<'Q2PCVR_UNIT'
 [Unit]

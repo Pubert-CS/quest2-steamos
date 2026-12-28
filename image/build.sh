@@ -38,7 +38,7 @@ if [ -n "$REBUILD" ]; then
   clang --target=aarch64-linux-gnu -shared -nostdlib -fuse-ld=lld -Wl,-soname,libc.so.6 -o out/libc.so.6 src/hmd/libcstub.c
   clang++ --target=aarch64-linux-gnu -O2 -fPIC -shared -nostdlib -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-math-errno \
     -fno-stack-protector -fvisibility=hidden -std=c++17 -isystem src/hmd/stub -Isrc/hmd -fuse-ld=lld -Wl,--version-script=src/hmd/exports.map \
-    -Wl,-soname,driver_q2hmd.so -o out/driver_q2hmd.so src/hmd/driver_q2hmd.cpp out/libc.so.6
+    -mno-outline-atomics -Wl,-z,defs -Wl,-soname,driver_q2hmd.so -o out/driver_q2hmd.so src/hmd/driver_q2hmd.cpp out/libc.so.6
   echo "== q2metapose"
   clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
     -o out/island/q2metapose src/island/metapose.c
@@ -75,7 +75,7 @@ python3 tools/inject_boot.py --in "$BASE" --out out/layered.img --kernel art/boo
   --file art/q2msm.ko:usr/lib/q2/q2msm.ko:644 --file prebuilt/q2btattach:usr/share/q2vr/q2btattach:755 \
   --file src/q2gpucheck.sh:usr/share/q2vr/q2gpucheck:755 --file src/q2vrpaneltest.sh:usr/share/q2vr/q2vrpaneltest:755 \
   --file art/q2gpu.tar.gz:usr/share/q2gpu.tar.gz:644 --file art/q2modules.tar.gz:usr/share/q2modules.tar.gz:644 --file art/fuse-overlayfs:usr/share/q2fuse/fuse-overlayfs:755 \
-  --file src/init/init:init:755 --file out/q2charge:usr/bin/q2charge:755 --file prebuilt/q2pcsample:usr/share/q2vr/q2pcsample:755 --file prebuilt/libq2vrdisplay.so:usr/share/q2vr/libq2vrdisplay.so:755 --file prebuilt/libq2vdec.so:usr/share/q2vr/libq2vdec.so:755 --file prebuilt/cabextract:usr/share/q2vr/cabextract:755 --file src/prof/q2ucrt:usr/share/q2vr/q2ucrt:755 --file src/prof/q2rubyfix:usr/share/q2vr/q2rubyfix:755 \
+  --file src/init/init:init:755 --file out/q2charge:usr/bin/q2charge:755 --file prebuilt/q2pcsample:usr/share/q2vr/q2pcsample:755 --file prebuilt/libq2vrdisplay.so:usr/share/q2vr/libq2vrdisplay.so:755 --file prebuilt/libq2vdec.so:usr/share/q2vr/libq2vdec.so:755 --file src/pcvr/q2pcvr_se2.spv:usr/share/q2vr/q2pcvr_se2.spv:644 --file src/pcvr/q2pcvr_layered.spv:usr/share/q2vr/q2pcvr_layered.spv:644 --file prebuilt/cabextract:usr/share/q2vr/cabextract:755 --file src/prof/q2ucrt:usr/share/q2vr/q2ucrt:755 --file src/prof/q2rubyfix:usr/share/q2vr/q2rubyfix:755 \
   --file out/q2cam_tpg:usr/share/q2vr/q2camtpg:755 --file src/q2cam/q2stockcam.py:usr/share/q2vr/q2stockcam.py:755 \
   --file out/q2camlive:usr/share/q2vr/q2camlive:755 --file out/q2blobs:usr/share/q2vr/q2blobs:755 \
   --file out/q2ctltrack:usr/share/q2vr/q2ctltrack:755 --file src/q2cam/q2camcalib.txt:usr/share/q2vr/q2camcalib.txt:644 \

@@ -623,6 +623,14 @@ static const char *k_defcomp = "/input/system/click=sysc;/input/a/click=ac;/inpu
 	"/input/grip/value=gv;/input/grip/touch=gt;/input/joystick/x=sx;/input/joystick/y=sy;/input/joystick/click=kc;"
 	"/input/joystick/touch=kt;/input/thumbrest/touch=rt";
 static bool g_sysmirror;
+// desk-442: a PC's SteamVR is on the picture (q2pcvr makes the file).  Left Menu = the PC's menu, right Oculus = the headset's own:
+// SteamVR would open its own for both and pass both on to the PC, so it gets neither (q2vrdash reads them itself)
+static bool pcstream()
+{
+	static int n; static bool on;
+	if (n++ % 200 == 0) { int fd = open("/dev/shm/q2pcvr.on", 0); if (fd >= 0) close(fd); on = fd >= 0; }   // about 5 times a second
+	return on;
+}
 static double g_rightsys;                                 // right menu/Oculus state, mirrored to the left (oculus_touch)
 class Q2Ctl : public ITrackedDeviceServerDriver {
 public:
@@ -894,6 +902,7 @@ public:
 		} else {
 			pos[0] = hp[0]; pos[1] = hp[1] - 0.5; pos[2] = hp[2];
 		}
+		if (pcstream()) in.btn &= ~8u;                     // desk-442: q2vrdash does the menu buttons then
 		if (slot == 1) g_rightsys = (in.btn >> 3) & 1;
 		else if (g_sysmirror && g_rightsys) in.btn |= 8;    // Touch dashboard bindings only bind the left system button
 		p.qRotation.w = aim[0]; p.qRotation.x = aim[1]; p.qRotation.y = aim[2]; p.qRotation.z = aim[3];
