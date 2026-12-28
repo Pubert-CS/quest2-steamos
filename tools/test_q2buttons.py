@@ -92,6 +92,17 @@ for start in (False, True):
     assert menu([(1, 1.2), (3, 3.2)], None, start) == (start, 2) and menu([(1, 1.2), (3, 3.2)], .1, start) == (start, 0)
     assert menu([(1, 1.2), (1.5, 1.7)], .1, start) == (start, 0), 'two quick presses'
     assert menu([(1, 2.5)], None, start) == (start, 0), 'held = recenter'
+# desk-442: while a PC streams, every short press counts at once, for its own hand; held = recenter
+def stream_presses(ps):
+    k = d['Press'](); out = []; t = 0.0
+    while t < 6:
+        h = k.step(t, {x: any(a <= t < b for y, a, b in ps if y == x) for x in ('left', 'right')}, False, True)
+        if h: out.append((h, round(t, 1)))
+        t += .02
+    return out
+assert stream_presses([('left', 1, 1.2), ('right', 2, 2.2), ('left', 3, 4.5)]) == [('left', 1.2), ('right', 2.2)]
+k = d['Press'](); k.step(0, {'left': True}, False); k.step(.2, {'left': False}, False)
+assert [k.step(t / 10, {'left': False}, False, True) for t in range(3, 20)] == [None] * 17, 'a stream that starts just after a press'
 # our own open is checked, then asked for by name, then given up with a reason
 def opening(shown_at, keys):
     o = d['Opening'](); o.start(0.0, keys); out = []; t = 0.0
@@ -116,12 +127,20 @@ oss[8] = 5; assert d['read_buttons'](oss, True) is None, 'being written'
 # the whole of q2vrdash against a make-believe SteamVR: requests are answered with and without a power menu
 import ctypes as C, time as T
 class Done(BaseException): pass
-def vrdash(ver, menu_ok, opens_on, end=9.0, shows=False, refuse=0):
-    """opens_on: the overlay key SteamVR reacts to (None = never).  -> (ShowDashboard calls, log, files left in /run/q2req)"""
+def vrdash(ver, menu_ok, opens_on, end=9.0, shows=False, refuse=0, stream=False, press=()):
+    """opens_on: the overlay key SteamVR reacts to (None = never); stream: a PC streams; press: hands that press their menu button, 1 s apart.  -> (ShowDashboard calls, log, files left in /run/q2req)"""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = tmp.replace(os.sep, '/'); os.makedirs(tmp + '/tmp/q2vr'); os.makedirs(tmp + '/req'); os.makedirs(tmp + '/proc')
         open(tmp + '/tmp/q2vr/pid', 'w').close(); open(tmp + '/lib.so', 'w').close()
         Path(tmp + '/req/menu').write_text('1 dash\n')                   # an old request
+        os.makedirs(tmp + '/dev/shm'); ctl = bytearray(4096); ctls = [0]
+        def buttons(t):                                                  # the controllers' shared memory
+            struct.pack_into('<I', ctl, 0, ctls[0]); ctls[0] += 2
+            for h, at in (('left', 8), ('right', 136)):
+                struct.pack_into('<d', ctl, at + 96, 8.0 * any(x == h and 1003 + i <= t < 1003.2 + i for i, x in enumerate(press)))
+            with open(tmp + '/dev/shm/q2ctl', 'r+b' if os.path.exists(tmp + '/dev/shm/q2ctl') else 'wb') as f: f.write(ctl)
+        if press: buttons(0)
+        if stream: open(tmp + '/dev/shm/q2pcvr.on', 'w').close()
         clock = [1000.0]; calls = []; shown = [shows]; tries = [0]; sent = []; keep = []; said = []
         def f(res, args, fn): c = C.CFUNCTYPE(res, *args)(fn); keep.append(c); return C.cast(c, C.c_void_p).value
         def show(k):
@@ -144,24 +163,29 @@ def vrdash(ver, menu_ok, opens_on, end=9.0, shows=False, refuse=0):
             def sendall(s, b):
                 if b[:1] == b'\x81':
                     n = b[1] & 127; assert b[1] & 128 and n < 126 and len(b) == 6 + n; m = bytes(x ^ b[2 + i % 4] for i, x in enumerate(b[6:]))
-                    head, box, body = m.split(b' ', 2); assert (head, box) == (b'mailbox_send', b'vrwebui_dashboard')
-                    sent.append(json.loads(body)['type']); shown[0] = False
+                    head, box, body = m.split(b' ', 2); assert head == b'mailbox_send'
+                    sent.append(json.loads(body)['type'])
+                    if box == b'vrwebui_dashboard': shown[0] = False
+                    else: assert box == b'svl/client'
                 else: assert b'Origin: http://127.0.0.1:27062\r\n' in b and b.endswith(b'\r\n\r\n')
         sk = types.SimpleNamespace(create_connection=lambda *a: Conn())
         lib = types.SimpleNamespace(VR_InitInternal2=Fn(lambda *a: 1), VR_GetGenericInterface=Fn(iface), VR_ShutdownInternal=Fn(lambda: None))
         def sleep(n):
             clock[0] += n
-            if 1002 <= clock[0] < 1002 + n: Path(tmp + '/req/menu').write_text('2 dash\n')
+            if press: buttons(clock[0])
+            if not press and 1002 <= clock[0] < 1002 + n: Path(tmp + '/req/menu').write_text('2 dash\n')
             if clock[0] > 1000 + end: raise Done
-        code = dash.replace("'/run/q2req'", repr(tmp + '/req')).replace("'/tmp/", "'%s/tmp/" % tmp).replace("'/dev/", "'%s/dev/" % tmp).replace("'/proc", "'%s/proc" % tmp)
+        code = dash.replace('prot=mmap.PROT_READ', 'access=mmap.ACCESS_READ').replace("'/run/q2req'", repr(tmp + '/req')).replace("'/tmp/", "'%s/tmp/" % tmp).replace("'/dev/", "'%s/dev/" % tmp).replace("'/proc", "'%s/proc" % tmp)
         ct = types.ModuleType('ctypes'); ct.__dict__.update(C.__dict__); ct.CDLL = lambda n: lib
         tm = types.SimpleNamespace(time=lambda: clock[0], sleep=sleep, strftime=T.strftime)
         real = sys.modules['ctypes'], sys.modules['time'], sys.stdout; rsock = sys.modules.get('socket'); sys.modules['socket'] = sk; uid = getattr(os, 'getuid', None); os.environ['Q2VR_OPENVR_LIB'] = tmp + '/lib.so'
         os.getuid = lambda: 1000
         sys.modules['ctypes'], sys.modules['time'] = ct, tm; sys.stdout = types.SimpleNamespace(write=said.append, flush=lambda: None)
-        try: exec(compile(code, 'q2vrdash', 'exec'), {'__name__': '__main__'})
+        try: exec(compile(code, 'q2vrdash', 'exec'), g := {'__name__': '__main__'})
         except Done: pass
         finally:
+            if g.get('mm'): g['mm'].close()
+
             sys.modules['ctypes'], sys.modules['time'], sys.stdout = real; del os.environ['Q2VR_OPENVR_LIB']
             if rsock: sys.modules['socket'] = rsock
             else: del sys.modules['socket']
@@ -179,6 +203,12 @@ calls, said, left = vrdash('_028', False, None); assert len(calls) == 3 and 'doe
 # desk-438: closing = SteamVR's own message, never ShowDashboard; a refused power menu is tried again
 calls, said, left = vrdash('_028', True, b'', shows=True); assert calls == [] and vrdash.sent == ['hide_dashboard_requested'] and 'close dashboard' in said, (calls, vrdash.sent, said)
 calls, said, left = vrdash('_028', True, b'', refuse=1); assert 'no power menu (try 1)' in said and 'power menu ready' in said, said
+# desk-442: two menus while a PC streams: right = the headset's, left = the PC's, and never both
+O, C_, T_ = ('remote_dashboard_' + x for x in ('open', 'close', 'toggle')); H = 'hide_dashboard_requested'
+for press, shows, want in ((('left', 'left'), False, ([], [T_, T_])), (('right', 'right'), False, ([b''], [C_, H])), (('right', 'left', 'right'), False, ([b'', b''], [C_, H, O, C_]))):
+    calls, said, left = vrdash('_028', True, b'', stream=True, press=press); assert (calls, vrdash.sent) == want, (press, calls, vrdash.sent, said)
+calls, said, left = vrdash('_028', True, b'', stream=True, press=('none',), shows=True); assert (calls, vrdash.sent) == ([], [C_, H]), 'the page Steam leaves open: closed once'
+calls, said, left = vrdash('_028', True, b'', press=('left', 'none', 'right')); assert (calls, vrdash.sent) == ([b''], [H]), ('no stream: both open the one menu', calls, vrdash.sent)
 # Meta's tracking stops when its watchdog finds one of these words in the kernel log: q2fw must not print them
 fw = init.split("<<'Q2FW_EOF'", 1)[1].split('\nQ2FW_EOF\n', 1)[0]; got = []
 class Kmsg:

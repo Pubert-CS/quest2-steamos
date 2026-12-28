@@ -16,6 +16,15 @@ Plug the headset into a Windows PC and SteamVR on that PC shows up in it. The PC
 
 While a VR game runs on the headset itself, nothing starts by itself.
 
+**Two menus, one button each,** while the PC's picture is there:
+
+| Button | Opens and closes |
+| ------ | ---------------- |
+| **Right** controller, Oculus button | the headset's own Steam menu |
+| **Left** controller, Menu button | the SteamVR menu of the PC |
+
+Opening one closes the other. Without a PC both open the headset's menu, as always. Holding either for 1.2 s recenters.
+
 ## If it doesn't start
 
 `q2pcvr status` on the headset shows the state and the last log lines (`/var/log/q2/pcvr.txt`). `q2pcvr start` and `q2pcvr stop` do it by hand.
@@ -27,6 +36,7 @@ While a VR game runs on the headset itself, nothing starts by itself.
 | `no answer yet (a PIN ...)` | Type the PIN from the headset into Steam on the PC |
 | `the PC did not accept the network function` | Windows 11 has the driver (`UsbNcm Host Device`). Windows 10 may not; the serial shell keeps working |
 
+- **Colour fringes near the edge of the lenses:** with PC VR switched on, SteamVR on the headset corrects the lenses for all colours alike instead of red, green and blue separately. Its colour conversion for the PC's picture only exists in that mode; without it the picture is purple.
 - **No sound:** check the headset's volume first (volume buttons).
 - **Play area:** the PC gets a made-up play area of 4 x 4 m around the headset's origin, because SteamVR on the PC doesn't start a headset without one. **It doesn't know your walls.**
 - **Security:** while PC VR is switched on, Steam on the headset opens its debug port (8080, on the headset itself only). Every program on the headset can control Steam through it.
@@ -36,13 +46,16 @@ While a VR game runs on the headset itself, nothing starts by itself.
 | Part | What it does |
 | ---- | ------------ |
 | `q2usbnet` | Adds a network adapter (NCM) to the USB gadget, next to the serial shell. Headset 10.86.200.233, PC 10.86.200.234 by DHCP, without a gateway, so the PC's internet stays where it is |
-| `q2pcvr` | The service: follows the cable, asks Steam to stream (the same steps as its "Stream VR" button), ends the stream when the cable is out for 5 s, gives the user access to the decoder, sets up the microphone |
+| `q2pcvr` | The service: follows the cable, asks Steam to stream (the same steps as its "Stream VR" button), ends the stream when the cable is out for 5 s, gives the user access to the decoder, sets up the microphone. When the USB network stops sending (seen after the plug was moved), it connects it again and restarts the stream |
 | `vrlink-env.sh` | Hooked into Valve's `run_vrlink.sh`: GPU driver, decoder library, and the USB address first |
 | `libq2vdec.so` | Lets Valve's client, written for the mainline Linux video decoder interface, use the Quest's decoder (`msm_vidc`). Also starts a new decoder session underneath when the size changes or the decoder's firmware crashes; Valve's client doesn't notice |
-| `driver_q2hmd.so` | With the setting: frame rate and play area as the PC wants them |
+| `q2vrtest` | With the setting: SteamVR's `enableSimplifiedShaders` and `enableAchromaticDistortion`, and two lens shaders of our own. The PC's video reaches SteamVR as raw YCbCr with the sharp middle beside the coarse whole; only the lens shader turns that into a picture |
+| `q2pcvr.frag` | Those two shaders. SteamVR's own ones make the picture too bright (gamma applied twice), and purple behind an open menu. Replaced only when SteamVR's files are the versions we know, and put back when the setting is off |
+| `driver_q2hmd.so` | With the setting: frame rate and play area as the PC wants them. During a stream (`/dev/shm/q2pcvr.on`) SteamVR doesn't get the two menu buttons |
+| `q2vrdash` | During a stream: the two menu buttons. The PC's menu is opened by a message to Valve's client (`remote_dashboard_toggle`). That client also opens the PC's menu whenever the headset's opens; `q2vrdash` closes it again |
 | `libq2vrdisplay.so` | Lets go of shared textures nobody uses any more. SteamVR's compositor keeps every one for good; with the decoder's pictures, the headset ran out of memory after a few streams. `/var/lib/q2/nofdclean` switches this off |
 
-Decoder test: `image/src/pcvr/test_q2vdec.c` (run on the headset, with random restarts, lost and damaged pictures). Everything that needs no headset: `tools/test_q2pcvr.py`.
+Decoder test: `image/src/pcvr/test_q2vdec.c` (run on the headset, with random restarts, lost and damaged pictures). Everything that needs no headset: `tools/test_q2pcvr.py`. Shaders: `tools/build_pcvr_shaders.sh`.
 
 ## What was tested
 
@@ -54,5 +67,10 @@ On one Quest 2 with a Windows 11 PC, a USB 2 connection (480 Mbit/s), 72 Hz, **w
 - Cable off and on again (simulated in the headset) during a stream: ended after 5 s, the headset's SteamVR went on, streaming again 2 s after the PC was back.
 - Decoding: 10 ms median for 1536 x 6144. It recovers from a crash of the decoder's firmware in about 60 ms, plus the wait for the next full picture.
 - Network over the cable: 330 to 370 Mbit/s, 0.7 ms there and back.
+- Colours (desk-442): a test card in the PC's SteamVR, read back from the headset's panel: white, gray, red, green, blue, yellow, cyan and magenta right, with and without the headset's menu open.
+- The two menu buttons (presses written into the controllers' shared memory): each opens and closes its own menu, never both; without a stream both open the headset's.
+- USB network that stops sending (blocked on purpose): connected again after 8 s, streaming again 6 s later.
 
-**Not tested:** anything seen through the lenses, a game, buttons, sticks and vibration on the PC, sound and microphone by ear, sleep during a stream, 90 Hz, USB 3, Windows 10, and the delay from movement to picture.
+**Known:** the decoder sometimes restarts about every 2 s for up to half a minute after the stream changes its size (seen once, `the decoder core stopped` in `/tmp/q2vrlink.log`); the picture stutters until it settles.
+
+**Not tested:** anything seen through the lenses since desk-442, a game, buttons, sticks and vibration on the PC, sound and microphone by ear, sleep during a stream, 90 Hz, USB 3, Windows 10, and the delay from movement to picture.

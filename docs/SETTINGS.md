@@ -39,7 +39,7 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `sleepmode` | With deep test only: `deep` (default, PSCI SoC sleep) or `s2idle` (shallow freeze loop, higher power) |
 | `sleepnomute` | Do not mute the sound while asleep |
 | `authorized_keys`                | SSH public keys, one per line: at boot they become root's keys and `sshd` starts (key login only). Delete the file and reboot to turn SSH off |
-| `pcvr` (empty, or `manual`) | PC VR over the USB cable ([PCVR.md](PCVR.md)). Empty: starts by itself when a PC is plugged in; `manual`: only with `q2pcvr start` or from Steam's menu. Restart to apply. Opens Steam's debug port on the headset |
+| `pcvr` (empty, or `manual`) | PC VR over the USB cable ([PCVR.md](PCVR.md)). Empty: starts by itself when a PC is plugged in; `manual`: only with `q2pcvr start` or from Steam's menu. Restart to apply. Opens Steam's debug port on the headset. While it is on, SteamVR's lens correction treats all colours alike (slight colour fringes near the edge) |
 | `nofdclean` | Don't let go of shared textures of programs that have ended (SteamVR's compositor then keeps their memory) |
 
 ## VR display
@@ -94,7 +94,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `novrweb`            | Start SteamVR's web helper (it draws the menu) on the desktop's X server instead of in its own gamescope |
 | `dashmatch` (`1`)  | Steam's VR panels follow the headset frame rate (off by default since desk-350: slower compositor with a game running) |
 | `nocefshm`           | Steam's VR interface draws with `-cef-use-vulkan` instead of ANGLE-Vulkan with a CPU-copy present (`q2_cefshm=0` on the kernel command line does the same) |
-| `vrsysdistort` (`1`) | SteamVR `renderSystemLayerInDistortPass` on (the Steam Frame sets it). Restart SteamVR to apply; for testing |
+| `vrsysdistort` (`1`) | SteamVR `renderSystemLayerInDistortPass` on (the Steam Frame sets it). Crashes SteamVR's compositor here (desk-442) |
 | `vrscanout` (`1`)    | SteamVR `enableScanoutScaling` on (the Steam Frame sets it). Restart SteamVR to apply; for testing |
 | `steamsentinel`      | Give Steam the SteamOS shutdown/restart sentinel files; when Steam exits after Shut down or Restart in its power menu, run `systemctl poweroff` / `reboot`. Experimental |
 | `steamwin` (`WxH`) | Size of Steam's own window in headless mode (default `960x540`)                                    |

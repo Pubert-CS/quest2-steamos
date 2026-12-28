@@ -31,7 +31,8 @@ init = pba.patch_gpt_init(p.merge_main_init(prod)).encode()
 puts = {'usr/share/q2vr/' + n: (ROOT / 'image/prebuilt' / n).read_bytes() for n in ('driver_q2hmd.so', 'libq2vrdisplay.so', 'island/q2metapose')}
 puts['usr/share/q2gpu.tar.gz'] = (ROOT / 'image/prebuilt/q2gpu.tar.gz').read_bytes()   # desk-439: the GPU driver with patches/turnip-q2-syncmerge.py
 adds = {'sbin/q2gptfix_boot_a': (gptfix, 0o100755), 'usr/bin/q2charge': ((ROOT / 'image/prebuilt/q2charge').read_bytes(), 0o100755),
-        'usr/share/q2vr/libq2vdec.so': ((ROOT / 'image/prebuilt/libq2vdec.so').read_bytes(), 0o100755)}   # desk-441: PC VR
+        'usr/share/q2vr/libq2vdec.so': ((ROOT / 'image/prebuilt/libq2vdec.so').read_bytes(), 0o100755),   # desk-441: PC VR
+        **{'usr/share/q2vr/' + n: ((ROOT / 'image/src/pcvr' / n).read_bytes(), 0o100644) for n in ('q2pcvr_se2.spv', 'q2pcvr_layered.spv')}}
 img = pba.repack_boot(raw, init, puts, adds)
 (k0, t0, rd0, _), (k1, t1, rd1, _) = pba.unpack_boot(raw), pba.unpack_boot(img)
 assert k0 == k1 and t0 == t1

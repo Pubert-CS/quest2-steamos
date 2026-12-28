@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """q2pcvr (desk-441): what it does about the cable, which PC it picks, the hook in Valve's script, and that the copies in the init are the same."""
-import importlib.machinery, importlib.util, os, re, shutil, subprocess, sys
+import hashlib, importlib.machinery, importlib.util, os, re, shutil, subprocess, sys, tempfile
 sys.stdout.reconfigure(encoding='utf-8'); sys.dont_write_bytecode = True
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); S = os.path.join(R, 'image', 'src', 'pcvr')
 rd = lambda p: open(p, encoding='utf-8', newline='').read().replace('\r\n', '\n')
@@ -34,6 +34,16 @@ for t in range(300):
 assert n == 30 and [t for t, d in play(a, [(1, 1, 1, 0)])] == [] and a.tries == 0, 'Steam not ready: every 10 s, and no try lost'
 print('ok: cable, retries, sleep')
 
+# desk-442: a USB network that stopped sending is connected again, one that works or is not there never
+def stuck(seconds, tx, up=lambda t: True): k = m.Stuck(); return [t for t in range(seconds) if k.step(t, up(t), tx(t))]
+assert stuck(300, lambda t: str(t)) == [] and stuck(300, lambda t: '5', lambda t: False) == [] and stuck(300, lambda t: None) == []
+assert stuck(300, lambda t: str(min(t, 100))) == [108, 148, 188], 'three tries, not for ever'
+gone = lambda t: not 109 <= t < 113
+assert stuck(300, lambda t: str(min(t, 100) if t < 113 else t), gone) == [108], 'helped'
+assert stuck(300, lambda t: str(min(t, 100)), gone) == [108, 148, 188], 'did not help'
+assert stuck(400, lambda t: str(min(t, 100) if t < 113 else min(t, 200)), gone) == [108, 208, 248, 288], 'counted anew after it worked'
+print('ok: USB network that hangs')
+
 L = 'x Received broadcast message from client %d (%s): %s:27036\n'
 assert m.client_id(L % (1, 'OLD', m.PC) + L % (2, 'NEW', m.PC) + L % (3, 'WIFI', '10.0.0.7') + L % (4, 'X', m.PC + '1')) == '2' and m.client_id('') is None
 v = '#!/bin/bash\ncd "${SCRIPT_DIR}"\n./vrlink "$@"\n'; h = m.hooked(v)
@@ -43,10 +53,20 @@ assert m.has_pc(arp % (m.PC, '0x2', 'usb0')) and not m.has_pc(arp % (m.PC, '0x0'
 print('ok: PC and hook')
 
 init = rd(os.path.join(R, 'image', 'src', 'init', 'init'))
+assert m.ON == '/dev/shm/q2pcvr.on' and all("'%s'" % m.ON in x or '"%s"' % m.ON in x for x in (init, rd(os.path.join(R, 'image', 'src', 'hmd', 'driver_q2hmd.cpp')))), 'the sign for "a PC streams"'
 for f, tag in (('q2pcvr', 'Q2PCVR_EOF'), ('q2usbnet', 'Q2USBNET_EOF'), ('vrlink-env.sh', 'Q2VRLENV_EOF'), ('vrdevice_path', 'Q2VRDEV_EOF')):
     got = re.search(r"<<'%s'\n(.*?)\n%s\n" % (tag, tag), init, re.S)
     assert got and got[1] + '\n' == rd(os.path.join(S, f)), '%s in the init differs from image/src/pcvr/%s' % (f, f)
 print('ok: same text in the init')
+
+# desk-442: our shaders; the init knows them by a name in them, and SteamVR asks for PS_DISTORT
+for k in ('se2', 'layered'):
+    v = open(os.path.join(S, 'q2pcvr_%s.spv' % k), 'rb').read()
+    assert v[:4] == b'\x03\x02\x23\x07' and b'q2rgb' in v and b'PS_DISTORT\0' in v and 'pcshader %s ' % k in init, k
+line = re.search(r'vec3 c = vec3\((.*?)\);', rd(os.path.join(S, 'q2pcvr.frag')))[1]
+def f(ycc): return [round(x * 255) for x in eval('(%s)' % line, dict(zip(('y', 'cb', 'cr'), ycc)))]      # the shader's own formula
+assert f((1, 0, 0)) == [255] * 3 and f((.2126, -.1146, .5)) == [255, 0, 0] and f((.0722, .5, -.0458)) == [0, 0, 255], 'BT.709'
+print('ok: shaders')
 
 b = shutil.which('bash')
 if b and os.name == 'posix':
@@ -55,4 +75,18 @@ if b and os.name == 'posix':
         got = subprocess.run([b, '-c', 'R=%d; %s' % (r, t)], capture_output=True, text=True).stdout; assert got == want, got
     print('ok: the USB address only when the PC is on the cable')
     for f in ('q2usbnet', 'vrlink-env.sh', 'vrdevice_path'): subprocess.run([b, '-n', os.path.join(S, f)], check=True)
+    # desk-442: SteamVR's shaders are replaced only if they are the ones we know, and come back
+    fn = init.split('pcshader() {', 1)[1].split('\n}\n', 1)[0]
+    with tempfile.TemporaryDirectory() as t:
+        d, q = t + '/d/', t + '/q/'; os.makedirs(d); os.makedirs(q); own, ours = d + 'distort_ps_achromatic_x.spv', q + 'q2pcvr_x.spv'
+        def sw(on, text=None):
+            if text is not None: open(own, 'w').write(text)
+            subprocess.run([b, '-c', 'L() { :; }; PCSH=%s; pcshader() {%s\n}\npcshader x %s' % (on, fn.replace('/opt/steamvr/resources/shaders/vulkan/', d).replace('/usr/share/q2pcvr/', q),
+                            hashlib.sha256(b'valve').hexdigest()[:16])], check=False)
+            return rd(own), sorted(os.listdir(d))[1:]
+        open(ours, 'w').write('q2rgb 1'); K = ['distort_ps_achromatic_x.spv.q2orig']
+        assert sw('', 'valve') == ('valve', []) and sw(1) == ('q2rgb 1', K) and sw(1) == ('q2rgb 1', K) and rd(own + '.q2orig') == 'valve'
+        open(ours, 'w').write('q2rgb 2'); assert sw(1) == ('q2rgb 2', K) and sw('') == ('valve', []), 'a new one of ours; switched off'
+        sw(1); assert sw(1, 'newer valve') == ('newer valve', []), 'SteamVR was updated: theirs stays'
+    print('ok: shader swap')
 else: print('skipped: vrlink-env.sh (needs Linux)')

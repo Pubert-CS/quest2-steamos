@@ -7,6 +7,7 @@
 # Steam's menu.  A stream that you end stays ended until the cable is plugged in again.  Log: /var/log/q2/pcvr.txt
 import base64, json, os, re, socket, struct, subprocess, sys, time, urllib.request
 SET = '/var/lib/q2/pcvr'; Q = '/usr/share/q2pcvr'; PC = '10.86.200.234'; DEC = '/dev/video32'; APP = 250820   # 250820 = SteamVR
+ON = '/dev/shm/q2pcvr.on'
 RVL = '/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink.sh'
 HOOK = '[ -e /var/lib/q2/pcvr ] && [ -r /usr/share/q2pcvr/vrlink-env.sh ] && . /usr/share/q2pcvr/vrlink-env.sh   # q2: PC VR on the Quest 2'
 SLOG = '/home/steamos/.local/share/Steam/logs/remote_connections.txt'
@@ -43,6 +44,20 @@ class Auto:
             if s.armed and link and not busy and s.tries < s.TRIES and now >= s.next_stream:
                 s.tries += 1; s.next_stream = now + s.AGAIN; do.append('stream')
         return do
+
+class Stuck:
+    """After the plug was moved, the USB network can stop sending while both ends still say it is there.  We send a packet every second:
+    a count of sent packets that stands still means that.  No I/O here."""
+    AFTER = 8; AGAIN = 40; TRIES = 3
+    def __init__(s): s.tx = None; s.due = 0; s.n = 0
+    def step(s, now, up, tx):
+        up = up and tx is not None
+        if not up or tx != s.tx:
+            if up and s.tx is not None: s.n = 0
+            s.tx = tx if up else None; s.due = max(s.due, now + s.AFTER) if s.n else now + s.AFTER
+            return False
+        if now < s.due or s.n >= s.TRIES: return False
+        s.n += 1; s.due = now + s.AGAIN; return True
 
 def client_id(text, ip=PC):
     """Steam's number of the PC at this address, from its log of who announces itself where (the newest one)."""
@@ -90,14 +105,17 @@ def js(code):
                 if r.get('id') == 1:
                     if 'exceptionDetails' in r['result']: raise OSError('Steam: ' + json.dumps(r['result']['exceptionDetails'])[:300])
                     return r['result']['result'].get('value')
-# Steam's own steps: the "Stream VR" button, then the OK of its "we'll stream it to you" page.  Resolves with Steam's answer.
+# Steam's own steps: the "Stream VR" button, then the OK of its "we'll stream it to you" page (the button itself, or the page stays).  Resolves with Steam's answer.
 START = '''new Promise(done=>{const S=SteamClient.Streaming,un=[];let t;
+const pages=()=>(window.SteamUIStore?.WindowStore?.SteamUIWindows||[]).flatMap(w=>[...(w.BrowserWindow?.document?.querySelectorAll(".ModalOverlayContent.active")||[])]);
 const end=r=>{clearTimeout(t);un.forEach(u=>{try{u.unregister()}catch(e){}});done(r)};
 SteamClient.RemotePlay.RegisterForDevicesChanges(d=>{const x=d.find(x=>x.clientId==ID);
  if(!x||!x.bCanStreamVR)return end("not yet: Steam on the PC is not ready"+(x?" ("+x.status+")":""));
  if(un.go)return;un.go=1;
  un.push(S.RegisterForStreamingLaunchComplete((a,r,m)=>end(r==1||r=="complete"?"ok":"Steam says "+r+" "+(m||""))));
- SteamClient.Apps.StreamGame(APP,ID,-1);setTimeout(()=>S.StreamingContinueStreamGame(),1500)});
+ const old=pages();SteamClient.Apps.StreamGame(APP,ID,-1);setTimeout(()=>{
+  const b=pages().filter(p=>!old.includes(p)).map(p=>[...p.querySelectorAll("button.DialogButton")]).find(b=>b.length==2);        // Cancel, OK
+  b?b[1].click():S.StreamingContinueStreamGame()},1500)});
 t=setTimeout(()=>end("no answer yet (a PIN to type in on the PC?)"),18000)})'''
 
 def streaming(): return sh('pgrep', '-f', r'^\./vrlink ').returncode == 0
@@ -105,12 +123,15 @@ def pc_there():
     try: u = os.listdir('/sys/class/udc')[0]
     except (OSError, IndexError): return False
     return rd('/sys/class/udc/%s/state' % u).strip() == 'configured'
-def link():
-    """the PC answers on the USB network: by its hardware address (ARP), as Windows' firewall often blocks ping"""
+def poke():
     if not os.path.exists('/sys/class/net/usb0'): return False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s: s.sendto(b'q2', (PC, 9))
     except OSError: return False
+    return True
+def link():
+    """the PC answers on the USB network: by its hardware address (ARP), as Windows' firewall often blocks ping"""
+    if not poke(): return False
     if not has_pc(rd('/proc/net/arp')): time.sleep(0.3)
     return has_pc(rd('/proc/net/arp'))
 def game():
@@ -148,14 +169,24 @@ def prepare():
         os.chmod(RVL + '.q2new', 0o755); os.replace(RVL + '.q2new', RVL); log("hooked into Valve's run_vrlink.sh")
     elif 'vrlink-env.sh' not in t: log('WARNING: %s is missing or has changed - PC VR will not work' % RVL)
 
+def tell(st):
+    """for the driver and q2vrdash: a PC streams, so left Menu = the PC's menu and right Oculus = the headset's"""
+    if st == os.path.exists(ON): return
+    if st: open(ON, 'w').close()
+    else: os.unlink(ON)
+
 def run():
-    a = Auto(rd(SET).strip() == 'manual'); log('start, %s' % ('manual' if a.manual else 'automatic')); prepare()
+    k = Stuck(); a = Auto(rd(SET).strip() == 'manual'); log('start, %s' % ('manual' if a.manual else 'automatic')); prepare()
     mic = 0; was = told = None
     while os.path.exists(SET):
         now = time.monotonic(); sl = asleep(); pc = pc_there(); st = streaming()
-        decoder()
+        decoder(); tell(st)
         if now >= mic and not sl: mic = now + 30; microphone()
-        lk = pc and not sl and (st or link())
+        lk = pc and not sl and (st and (poke() or True) or link())
+        if k.step(now, pc and not sl and rd('/sys/class/net/usb0/carrier').strip() == '1', rd('/sys/class/net/usb0/statistics/tx_packets') or None):
+            log('the USB network does not send any more: connecting it again'); log(sh('q2usbnet', 'again', timeout=90).stdout.strip()[-200:])
+            if st: stop(); a.arm(now + 5)                      # it went on over Wi-Fi at best
+            continue
         # asking Steam costs a little: only when a stream could start now
         busy = bool(a.armed and lk and not st and now >= a.next_stream and (rd('/tmp/q2vr/state').strip() != 'running' or game()))
         if (pc, lk, st) != was: was = (pc, lk, st); log('PC on the cable: %s, network: %s, streaming: %s' % tuple('yes' if x else 'no' for x in was))
@@ -168,7 +199,7 @@ def run():
                 told = r if w else None
             elif d == 'stop': log('unplugged: ending the stream'); stop()
         time.sleep(1)
-    log('switched off')
+    tell(False); log('switched off')
 
 if __name__ == '__main__':
     c = sys.argv[1] if len(sys.argv) > 1 else 'status'
