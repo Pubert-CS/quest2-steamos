@@ -32,7 +32,19 @@ a = A(); n = 0
 for t in range(300):
     if 'stream' in a.step(t, 1, 1, 0): n += 1; a.not_ready(t)
 assert n == 30 and [t for t, d in play(a, [(1, 1, 1, 0)])] == [] and a.tries == 0, 'Steam not ready: every 10 s, and no try lost'
-print('ok: cable, retries, sleep')
+# desk-445: the question in the headset
+def B(): return A(False, True)
+a = B(); assert play(a, [(400, 1, 1, 0)]) == [(0, 'ask')] and a.open(), 'asks once, and waits'
+a.answer(400, True); assert play(a, [(401, 1, 1, 0), (460, 1, 1, 1)]) == [(400, 'stream')] and not a.open()
+assert play(a, [(470, 1, 0, 1, 0, 1), (480, 1, 1, 0)]) == [(475, 'stream')], 'after sleep without asking again'
+play(a, [(530, 1, 1, 1)]); assert play(a, [(900, 1, 1, 0)]) == [], 'ended by the user: no question either'
+assert play(a, [(910, 0, 0, 0), (920, 1, 1, 0)]) == [(910, 'ask')], 'plugged in again: asks again'
+a.answer(920, False); assert play(a, [(1500, 1, 1, 0)]) == [] and not a.open(), 'not now'
+a = B(); play(a, [(5, 1, 1, 0)]); assert play(a, [(20, 0, 0, 0)]) == [] and not a.open(), 'unplugged: the question goes away'
+a = B(); play(a, [(5, 1, 1, 0)]); a.answer(5, True); assert play(a, [(6, 1, 1, 0), (15, 1, 1, 1), (100, 1, 1, 0)]) == [(5, 'stream'), (50, 'ask')], 'ended at once: asks, never opens it by itself'
+a = B(); play(a, [(5, 1, 1, 0)]); a.answer(5, True); assert [d for t, d in play(a, [(300, 1, 1, 0)])] == ['stream'] * 3, 'agreed: the tries as always'
+a = B(); play(a, [(5, 1, 1, 0), (30, 1, 1, 1)]); assert not a.open() and a.yes, 'started from Steam instead'
+print('ok: cable, retries, sleep, question')
 
 # desk-442: a USB network that stopped sending is connected again, one that works or is not there never
 def stuck(seconds, tx, up=lambda t: True): k = m.Stuck(); return [t for t in range(seconds) if k.step(t, up(t), tx(t))]

@@ -28,7 +28,18 @@ def panel(d):
             d.polygon(sc(ax - 4, ay - 26, ax + 30, ay - 2, ax - 6, ay + 22), fg)
         else: d.line(sc(cx - 36, cy - 36, cx + 36, cy + 36), fg, w); d.line(sc(cx - 36, cy + 36, cx + 36, cy - 36), fg, w)
         d.text(sc(cx, TY + 235), name, font=f(44), fill=fg, anchor='mm')
-pics = {'PANEL_PNG': pic(W, H, panel, 32),
+def ask(d):
+    f = lambda px: ImageFont.truetype(FONT, px * S); fg = (220, 222, 223, 255)
+    d.rounded_rectangle(sc(0, 0, W - 1, H - 1), 8 * S, fill=(23, 29, 37, 250))
+    d.text(sc(W / 2, 66), 'Connect to SteamVR on your PC?', font=f(52), fill=fg, anchor='mm')
+    for x, name in zip(TX[1:3], ('Connect', 'Not now')):
+        d.rounded_rectangle(sc(x, TY, x + TW, TY + TH), 6 * S, fill=(35, 38, 46, 255)); cx, cy, w = x + TW / 2, TY + 115, 9 * S
+        if name == 'Connect':     # a monitor
+            d.rounded_rectangle(sc(cx - 60, cy - 46, cx + 60, cy + 26), 8 * S, outline=fg, width=w)
+            d.line(sc(cx, cy + 26, cx, cy + 48), fg, w); d.line(sc(cx - 32, cy + 48, cx + 32, cy + 48), fg, w)
+        else: d.line(sc(cx - 36, cy - 36, cx + 36, cy + 36), fg, w); d.line(sc(cx - 36, cy + 36, cx + 36, cy - 36), fg, w)
+        d.text(sc(cx, TY + 235), name, font=f(44), fill=fg, anchor='mm')
+pics = {'ASK_PNG': pic(W, H, ask, 32), 'PANEL_PNG': pic(W, H, panel, 32),
         'TILE_PNG': pic(TW, TH, lambda d: d.rounded_rectangle(sc(0, 0, TW - 1, TH - 1), 6 * S, fill=(255, 255, 255, 50), outline=(255, 255, 255, 255), width=6 * S), 16),
         'DOT_PNG': pic(64, 64, lambda d: (d.ellipse(sc(2, 2, 61, 61), fill=(0, 0, 0, 150)), d.ellipse(sc(10, 10, 53, 53), fill=(255, 255, 255, 255))), 16)}
 p = Path(__file__).resolve().parent.parent / 'image/src/init/init'; s = p.read_text(encoding='utf-8')

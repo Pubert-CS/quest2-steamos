@@ -232,4 +232,36 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, '-c', prog, logs, os.path.join(tmp, 'o.zip')], check=True)
     assert sorted(zipfile.ZipFile(os.path.join(tmp, 'o.zip')).namelist()) == ['a.bin', 'small.txt'] and os.path.getsize(os.path.join(tmp, 'o.zip')) < 10000000
 assert m['tile_at']((1300, 200)) == 3 and m['tile_at']((600, 60)) == -1 and m['tile_at']((410, 200)) == -1 and m['tile_at']((900, 400)) == 2
+# desk-445: "Connect to SteamVR on your PC?" - the real Menu class with overlay functions that only take notes
+with tempfile.TemporaryDirectory() as tmp:
+    import ctypes, struct, time
+    flt, i32, u32, u64 = ctypes.c_float, ctypes.c_int, ctypes.c_uint32, ctypes.c_uint64
+    g = dict(m, ctypes=ctypes, struct=struct, os=os, time=time, REQ=tmp, flt=flt, i32=i32, u32=u32, u64=u64, M34=flt * 12, MENU_CLOSE_S=20.0, log=lambda *a: None, visible=lambda: False)
+    g['request'] = lambda: ['', '']; exec('class Menu:' + dash.split('\nclass Menu:', 1)[1].split('\nhand_cnt = None', 1)[0], g); M = g['Menu']
+    def menu():
+        x = M.__new__(M); x.on = set(); x.show_o = lambda h: x.on.add(h) or 0; x.hide_o = lambda h: x.on.discard(h) or 0; x.place = lambda *a: 0; x.ev = []
+        def poll(h, buf, n):
+            if h != x.panel or not x.ev: return False
+            typ, px, py = x.ev.pop(0); struct.pack_into('<I', buf, 0, typ); struct.pack_into('<2f', buf, 12, px, m['PANEL'][1] - py); return True
+        x.poll = poll; x.view = [1., 0, 0, 0, 0, 1., 0, 1.6, 0, 0, 1., 0]; x.head = lambda: x.view
+        x.power, x.ask, x.tile, x.dot = 1, 2, 3, 4; x.panel = 1; x.q = x.last = x.pose = x.words = None; x.moved = x.looked = x.laser = x.until = x.wrote = 0.0; x.hot = -1; x.dot_on = False; x.seq = ''
+        return x
+    q = os.path.join(tmp, 'pcvr'); an = q + '-answer'
+    def ask(n): open(q, 'w').write(n)
+    def said():
+        try: r = open(an).read(); os.unlink(an); return r
+        except OSError: return None
+    for px, want in (((600, 250), '7 yes'), ((980, 250), '7 no'), ((200, 250), None), ((1300, 250), None), ((790, 250), None)):
+        x = menu(); ask('7'); x.step(100.0, False); assert 2 in x.on and 1 not in x.on, 'shown'
+        x.ev = [(300, *px), (301, *px)]; x.step(100.1, False); assert said() == want and (2 in x.on) == (want is None), (px, want)
+        if want: x.step(101.0, False); assert 2 not in x.on, 'answered: not shown again'
+    os.unlink(q); x.step(102.0, False)
+    x = menu(); ask('8'); t = 100.0
+    while t < 400: x.step(t, False); t += 0.3
+    assert 2 in x.on and said() is None, 'lies on the desk: still there when it is put on'
+    k = 0
+    while 2 in x.on and k < 200: k += 1; a_ = k * 0.03; x.view = [math.cos(a_), 0, math.sin(a_), 0, 0, 1., 0, 1.6, -math.sin(a_), 0, math.cos(a_), 0]; x.step(t, False); t += 0.3
+    assert 40 < k < 80 and said() == '8 no', ('worn and not answered: closes', k)
+    x = menu(); ask('9'); x.step(100.0, False); os.unlink(q); x.step(100.5, False); assert 2 not in x.on and said() is None, 'unplugged'
+    ask('10'); x.step(101.0, False); assert 2 in x.on, 'the next question'
 print('ok')

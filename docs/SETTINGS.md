@@ -41,7 +41,7 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `sleepmode` | With deep test only: `deep` (default, PSCI SoC sleep) or `s2idle` (shallow freeze loop, higher power) |
 | `sleepnomute` | Do not mute the sound while asleep |
 | `authorized_keys`                | SSH public keys, one per line: at boot they become root's keys and `sshd` starts (key login only). Delete the file and reboot to turn SSH off |
-| `pcvr` (empty, or `manual`) | PC VR over the USB cable ([PCVR.md](PCVR.md)). Empty: starts by itself when a PC is plugged in; `manual`: only with `q2pcvr start` or from Steam's menu. Restart to apply. Opens Steam's debug port on the headset. While it is on, SteamVR's lens correction treats all colours alike (slight colour fringes near the edge) |
+| `pcvr` (empty, `auto` or `manual`) | PC VR over the USB cable ([PCVR.md](PCVR.md)). Empty: asks in the headset when a PC is plugged in; `auto`: starts without asking; `manual`: only with `q2pcvr start` or from Steam's menu. Restart to apply. Opens Steam's debug port on the headset. While it is on, SteamVR's lens correction treats all colours alike (slight colour fringes near the edge) |
 | `nofdclean` | Don't let go of shared textures of programs that have ended (SteamVR's compositor then keeps their memory) |
 
 ## VR display

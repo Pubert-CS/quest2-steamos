@@ -1,14 +1,45 @@
-#!/bin/bash
+#!/usr/bin/env python3
 # desk-290: keep Steam's UI off the cores SteamVR's compositor uses.  With the big dashboard open, Steam's web UI
 # compositor thread runs a whole core flat out (desk-286..289 profiles); the compositor's render thread needs ~0.75 core.
-# Steam (client + web UI) -> CPUs 0-5 (same priority as before); vrcompositor -> CPUs 6-7 (the two fastest cores).  Re-applied every 5 s
-# (new threads/processes).  Off: /var/lib/q2/noaffinity
-STEAMCPUS=${STEAMCPUS:-0-5}; COMPCPUS=${COMPCPUS:-6-7}
-while :; do
-  [ -e /var/lib/q2/noaffinity ] && exit 0
-  for p in $(pgrep -x vrcompositor); do taskset -a -c -p $COMPCPUS $p >/dev/null 2>&1; done
-  for p in $(pgrep -f 'steamrtarm64/(steam|steamwebhelper)'); do
-    taskset -a -c -p $STEAMCPUS $p >/dev/null 2>&1
-  done
-  sleep 5
-done
+# Steam -> CPUs 0-5; vrcompositor -> CPUs 6-7 (the two fastest cores).  Off: /var/lib/q2/noaffinity
+# desk-297: Steam's web UI on CPUs 2-6 - what Valve's own ARM64 steamwebhelper.sh does (taskset 0x7c)
+# desk-296: the threads that draw Steam's UI (Chromium's VizCompositorThread and the GPU process main thread) on the big cores
+# 4-6 only (the little cores 0-3 are about 3x slower).
+# desk-445: was a shell script that looked through all ~650 processes six times every 5 s and set every thread of Steam again each
+# time.  Now one look at the list of processes, and only new programs and threads are touched; everything again once a minute.
+import os, sys, time
+STEAM, COMP, WEB, UI, SMALL = range(0, 6), range(6, 8), range(2, 7), range(4, 7), range(0, 4)
+def kind(cmd):
+    """what a program is, by its command line (bytes) -> CPUs of its threads, or None: not ours"""
+    a = cmd.replace(b' ', b'\0').split(b'\0'); p = a[0]; n = p.rsplit(b'/', 1)[-1]      # Chromium writes its own over it, with spaces
+    if n == b'vrcompositor': return 'comp'
+    if b'steamrtarm64/steamwebhelper' in p: return 'gpu' if b'--type=gpu-process' in cmd else 'web'
+    if p.endswith(b'steamrtarm64/steam'): return 'steam'
+    if n.startswith(b'python') and b'/usr/bin/q2vrdash' in a[1:3]: return 'small'
+    return None
+def cpus(k, thread):
+    if k == 'gpu' and (thread in ('VizCompositorTh', 'CrGpuMain') or thread.startswith('steamwebhelper')): return UI
+    return {'comp': COMP, 'web': WEB, 'gpu': WEB, 'steam': STEAM, 'small': SMALL}[k]
+class Places:
+    def __init__(s, proc='/proc', put=os.sched_setaffinity): s.proc = proc; s.put = put; s.seen = {}; s.n = 0     # pid: [kind, looks, threads done]
+    def rd(s, *p):
+        with open('/'.join((s.proc,) + p), 'rb') as f: return f.read()
+    def step(s):
+        s.n += 1
+        if s.n % 12 == 1: s.seen = {}
+        pids = [p for p in os.listdir(s.proc) if p.isdigit()]
+        for p in set(s.seen) - set(pids): del s.seen[p]
+        for p in pids:
+            e = s.seen.setdefault(p, [None, 0, set()])
+            try:
+                if e[1] < 3:                      # a new one is looked at three times: scripts turn into programs
+                    e[1] += 1; k = kind(s.rd(p, 'cmdline'))
+                    if k != e[0]: e[0] = k; e[2] = set()
+                if not e[0]: continue
+                ts = set(os.listdir('%s/%s/task' % (s.proc, p)))
+                for t in ts - e[2]: s.put(int(t), cpus(e[0], s.rd(p, 'task', t, 'comm').decode('latin1').strip()))
+                e[2] = ts
+            except (OSError, ValueError): e[2] = set()      # gone, or a thread ended meanwhile: again next time
+if __name__ == '__main__':
+    x = Places()
+    while not os.path.exists('/var/lib/q2/noaffinity'): x.step(); time.sleep(5)

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # q2pcvr (desk-441) - wired PC VR: plug the headset into a PC and SteamVR on that PC shows up in it.  Same text as in src/init/init.
 #   q2pcvr run      the service (only with /var/lib/q2/pcvr): prepares decoder, microphone and Valve's client, then follows the cable:
-#                   PC on the cable -> network on (q2usbnet) -> Steam's own "Stream VR"; unplugged -> stream ended, SteamVR goes on
+#                   PC on the cable -> network on (q2usbnet) -> a question in the headset (q2vrdash) -> Steam's own "Stream VR";
+#                   unplugged -> stream ended, SteamVR goes on
 #   q2pcvr start    start the stream now         q2pcvr stop    end it         q2pcvr status
-# /var/lib/q2/pcvr empty or "auto": as above.  "manual": everything ready, but the stream only starts by "q2pcvr start" or from
+# /var/lib/q2/pcvr empty: as above.  "auto": without the question.  "manual": everything ready, but the stream only starts by "q2pcvr start" or from
 # Steam's menu.  A stream that you end stays ended until the cable is plugged in again.  Log: /var/log/q2/pcvr.txt
 import base64, json, os, re, socket, struct, subprocess, sys, time, urllib.request
 SET = '/var/lib/q2/pcvr'; Q = '/usr/share/q2pcvr'; PC = '10.86.200.234'; DEC = '/dev/video32'; APP = 250820   # 250820 = SteamVR
 ON = '/dev/shm/q2pcvr.on'
+ASK = '/run/q2req/pcvr'; ANSWER = '/run/q2req/pcvr-answer'   # the question: "<number>"; q2vrdash's answer: "<number> yes|no"
 RVL = '/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink.sh'
 HOOK = '[ -e /var/lib/q2/pcvr ] && [ -r /usr/share/q2pcvr/vrlink-env.sh ] && . /usr/share/q2pcvr/vrlink-env.sh   # q2: PC VR on the Quest 2'
 SLOG = '/home/steamos/.local/share/Steam/logs/remote_connections.txt'
@@ -16,18 +18,22 @@ class Auto:
     """What to do about the cable.  No I/O here (tools/test_q2pcvr.py)."""
     LOST = 5          # s without the PC before it counts as unplugged: a loose plug drops out for a moment
     TRIES = 3; AGAIN = 45; SETTLED = 20
-    def __init__(s, manual=False):
+    def __init__(s, manual=False, ask=False):
+        s.ask = ask; s.asked = s.yes = False                    # yes: agreed to, until it is unplugged or the stream was ended
         s.manual = manual; s.plugged = False; s.seen = -1e9; s.armed = False; s.tries = 0; s.nets = 0
         s.next_net = s.next_stream = 0; s.since = None; s.asleep = False; s.resume = False
-    def arm(s, now): s.armed = not s.manual; s.tries = 0; s.next_stream = now
-    def not_ready(s, now): s.tries -= 1; s.next_stream = now + 10       # Steam is still starting, here or on the PC: no try lost
+    def arm(s, now): s.armed = not s.manual; s.tries = 0; s.next_stream = now; s.since = None; s.asked = False
+    def not_ready(s, now): s.tries -= 1; s.next_stream = now + 10; s.asked = False       # Steam is still starting, here or on the PC: no try lost
+    def answer(s, now, yes):
+        s.yes = yes; s.armed = s.armed and yes; s.tries = 0; s.next_stream = now
+    def open(s): return s.ask and s.armed and s.asked and not s.yes       # the question is in the headset
     def step(s, now, pc, link, stream, busy=False, asleep=False):
         do = []
         if pc: s.seen = now
         was, s.plugged = s.plugged, pc or now - s.seen < s.LOST
         if s.plugged and not was: s.nets = 0; s.next_net = now; s.arm(now)
         if was and not s.plugged:
-            s.armed = s.resume = False; s.since = None
+            s.armed = s.resume = s.yes = s.asked = False; s.since = None
             return ['stop'] if stream else []
         if asleep != s.asleep:
             s.asleep = asleep
@@ -37,12 +43,14 @@ class Auto:
         if pc and not link and s.nets < s.TRIES and now >= s.next_net:
             s.nets += 1; s.next_net = now + s.AGAIN; do.append('net')
         if stream:
+            s.yes = True                                        # started from Steam's menu: agreed as well
             s.since = now if s.since is None else s.since
             if now - s.since >= s.SETTLED: s.armed = False      # it ran: when it ends now, somebody ended it
         else:
-            s.since = None
+            if s.since is not None: s.since = None; s.yes = s.asked = False      # somebody ended it: not again without asking
+            if s.open(): return do
             if s.armed and link and not busy and s.tries < s.TRIES and now >= s.next_stream:
-                s.tries += 1; s.next_stream = now + s.AGAIN; do.append('stream')
+                s.tries += 1; s.next_stream = now + s.AGAIN; s.asked = True; do.append('ask' if s.ask and not s.yes else 'stream')
         return do
 
 class Stuck:
@@ -111,14 +119,23 @@ const pages=()=>(window.SteamUIStore?.WindowStore?.SteamUIWindows||[]).flatMap(w
 const end=r=>{clearTimeout(t);un.forEach(u=>{try{u.unregister()}catch(e){}});done(r)};
 SteamClient.RemotePlay.RegisterForDevicesChanges(d=>{const x=d.find(x=>x.clientId==ID);
  if(!x||!x.bCanStreamVR)return end("not yet: Steam on the PC is not ready"+(x?" ("+x.status+")":""));
- if(un.go)return;un.go=1;
+ if(!GO)return end("ok");if(un.go)return;un.go=1;
  un.push(S.RegisterForStreamingLaunchComplete((a,r,m)=>end(r==1||r=="complete"?"ok":"Steam says "+r+" "+(m||""))));
  const old=pages();SteamClient.Apps.StreamGame(APP,ID,-1);setTimeout(()=>{
   const b=pages().filter(p=>!old.includes(p)).map(p=>[...p.querySelectorAll("button.DialogButton")]).find(b=>b.length==2);        // Cancel, OK
   b?b[1].click():S.StreamingContinueStreamGame()},1500)});
 t=setTimeout(()=>end("no answer yet (a PIN to type in on the PC?)"),18000)})'''
 
-def streaming(): return sh('pgrep', '-f', r'^\./vrlink ').returncode == 0
+client = [None]
+def streaming():
+    """Valve's client, as its process number.  Known once it was found: looking at every process each second (pgrep) cost more than all the rest here."""
+    for p in client + [p for p in os.listdir('/proc') if p.isdigit()] if not client[0] or not is_client(client[0]) else client:
+        if p and is_client(p): client[0] = p; return p
+    client[0] = None; return None
+def is_client(p):
+    try:
+        with open('/proc/%s/cmdline' % p, 'rb') as f: return f.read(9) == b'./vrlink\0'
+    except OSError: return False
 def pc_there():
     try: u = os.listdir('/sys/class/udc')[0]
     except (OSError, IndexError): return False
@@ -141,26 +158,26 @@ def game():
 def asleep():
     return os.path.exists('/run/q2sleep/restore.json')
 WAIT = 'not yet: '
-def start():
+def start(go=True):
+    """go=False: only whether it could start"""
     cid = client_id(rd(SLOG))
     if not cid: return WAIT + 'Steam has not seen Steam on the PC over the cable yet (running, and logged in with the same account?)'
-    try: return js(START.replace('APP', str(APP)).replace('ID', json.dumps(cid)))
+    try: return js(START.replace('GO', str(go).lower()).replace('APP', str(APP)).replace('ID', json.dumps(cid)))
     except Exception as e: return WAIT + 'Steam does not answer: %s' % e
 def stop(): sh('pkill', '-TERM', '-f', r'^\./vrlink ')
 
-def fast(done):
+def fast(p, done):
     """Valve's client on the four fast cores and before ordinary programs.  It asks for that itself, is refused, and shares the slow cores
     with Steam: its threads waited half as long as they ran, and packets were lost.  done: threads already seen to."""
-    for p in sh('pgrep', '-f', r'^\./vrlink ').stdout.split():
-        try: ts = set(os.listdir('/proc/%s/task' % p))
+    try: ts = set(os.listdir('/proc/%s/task' % p))
+    except OSError: return
+    for t in ts - done:
+        try:
+            os.sched_setaffinity(int(t), range(4, 8))
+            if os.sched_getscheduler(int(t)) & ~os.SCHED_RESET_ON_FORK == os.SCHED_OTHER and rd('/proc/%s/task/%s/comm' % (p, t)).startswith(('RXT', 'EventsThread', 'vrlinkrun')):
+                os.sched_setscheduler(int(t), os.SCHED_RR, os.sched_param(15))
         except OSError: continue
-        for t in ts - done:
-            try:
-                os.sched_setaffinity(int(t), range(4, 8))
-                if os.sched_getscheduler(int(t)) & ~os.SCHED_RESET_ON_FORK == os.SCHED_OTHER and rd('/proc/%s/task/%s/comm' % (p, t)).startswith(('RXT', 'EventsThread', 'vrlinkrun')):
-                    os.sched_setscheduler(int(t), os.SCHED_RR, os.sched_param(15))
-            except OSError: continue
-        done &= ts; done |= ts
+    done &= ts; done |= ts
 def microphone():
     """Horizon OS's plain microphone path (mixer_paths: audio-record + default-mic), as a source in PipeWire"""
     r = user('pactl', 'list', 'short', 'sources')
@@ -189,36 +206,60 @@ def tell(st):
     if st: open(ON, 'w').close()
     else: os.unlink(ON)
 
+def question(number=None):
+    """put it into the headset, or take it away"""
+    for p in (ASK, ANSWER):
+        try: os.unlink(p)
+        except OSError: pass
+    if number:
+        os.makedirs(os.path.dirname(ASK), exist_ok=True)
+        with open(ASK + '.n', 'w') as f: f.write(number)
+        os.chmod(ASK + '.n', 0o644); os.replace(ASK + '.n', ASK)
+def answered(number):
+    """True, False, or None: not yet"""
+    w = rd(ANSWER).split(); return w[1] == 'yes' if len(w) == 2 and w[0] == number else None
+
 def run():
-    k = Stuck(); a = Auto(rd(SET).strip() == 'manual'); log('start, %s' % ('manual' if a.manual else 'automatic')); prepare()
+    mode = rd(SET).strip(); k = Stuck(); a = Auto(mode == 'manual', mode != 'auto'); number = None; question()
+    log('start, %s' % ('manual' if a.manual else 'asks first' if a.ask else 'automatic')); prepare()
     mic = 0; was = told = None; done = set()
     while os.path.exists(SET):
-        now = time.monotonic(); sl = asleep(); pc = pc_there(); st = streaming()
+        now = time.monotonic(); sl = asleep(); pc = pc_there(); proc = streaming(); st = bool(proc)
         decoder(); tell(st)
         if now >= mic and not sl: mic = now + 30; microphone()
         lk = pc and not sl and (st and (poke() or True) or link())
-        if st: fast(done)
+        if st: fast(proc, done)
         if k.step(now, pc and not sl and rd('/sys/class/net/usb0/carrier').strip() == '1', rd('/sys/class/net/usb0/statistics/tx_packets') or None):
             log('the USB network does not send any more: connecting it again'); log(sh('q2usbnet', 'again', timeout=90).stdout.strip()[-200:])
             if st: stop(); a.arm(now + 5)                      # it went on over Wi-Fi at best
             continue
         # asking Steam costs a little: only when a stream could start now
-        busy = bool(a.armed and lk and not st and now >= a.next_stream and (rd('/tmp/q2vr/state').strip() != 'running' or game()))
+        busy = bool(a.armed and lk and not st and not a.open() and now >= a.next_stream and (rd('/tmp/q2vr/state').strip() != 'running' or game()))
         if (pc, lk, st) != was: was = (pc, lk, st); log('PC on the cable: %s, network: %s, streaming: %s' % tuple('yes' if x else 'no' for x in was))
         for d in a.step(now, pc, lk, st, busy, sl):
             if d == 'net': log(sh('q2usbnet', 'up', timeout=90).stdout.strip()[-200:])
+            elif d == 'ask':
+                r = start(False); w = r.startswith(WAIT)
+                if w: a.not_ready(now)
+                else: number = '%d' % (now * 1000); question(number)
+                if not w or r != told: log(r if w else 'asking in the headset')
+                told = r if w else None
             elif d == 'stream':
                 r = start(); w = r.startswith(WAIT)
                 if w: a.not_ready(now)
                 if not w or r != told: log('starting the stream:', r)
                 told = r if w else None
             elif d == 'stop': log('unplugged: ending the stream'); stop()
+        if number and not a.open(): number = None; question()
+        if number and answered(number) is not None:
+            y = answered(number); log('answer: %s' % ('yes' if y else 'not now')); a.answer(now, y); number = None; question()
+            if y: continue
         time.sleep(1)
-    tell(False); log('switched off')
+    tell(False); question(); log('switched off')
 
 if __name__ == '__main__':
     c = sys.argv[1] if len(sys.argv) > 1 else 'status'
     if c == 'run': run()
     elif c == 'start': print(start())
     elif c == 'stop': stop()
-    else: print('setting: %s\nPC on the cable: %s\nstreaming: %s\n%s' % ((rd(SET).strip() or 'auto') if os.path.exists(SET) else 'off', pc_there(), streaming(), ''.join(rd('/var/log/q2/pcvr.txt').splitlines(True)[-8:])))
+    else: print('setting: %s\nPC on the cable: %s\nstreaming: %s\n%s' % ((rd(SET).strip() or 'auto') if os.path.exists(SET) else 'off', pc_there(), bool(streaming()), ''.join(rd('/var/log/q2/pcvr.txt').splitlines(True)[-8:])))
