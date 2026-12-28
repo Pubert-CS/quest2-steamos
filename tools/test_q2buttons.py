@@ -80,6 +80,26 @@ assert abs(m['column'](m['menu_pose'](head(0, 0, .4, (0, 0, 0))), 0)[1]) < 1e-9,
 # SteamVR menu: our own call only when SteamVR has not answered the button itself
 d = {}; code = dash.split("SHM = ", 1)[1].split("IDX_VISIBLE", 1)[0]
 exec('import os, struct\nSHM = ' + code + dash.split('def read_buttons', 1)[1].join(['def read_buttons', '']).split('\napi = None\n', 1)[0], d)
+# Hidden dashboards still track Touch activity without reading pose or pointer files.
+from io import BytesIO
+reads = []
+pose = bytearray(388)
+def gaze_file(path, mode):
+    reads.append(path)
+    return BytesIO({'/dev/shm/q2pose': pose, '/dev/shm/q2ptr': bytes(24)}[path])
+g = dict(struct=struct, open=gaze_file, visible=lambda: False)
+exec('hand_cnt = None' + dash.split('hand_cnt = None', 1)[1].split('def mailbox', 1)[0], g)
+ctl = bytearray(144)
+assert not g['pointing'](10, ctl) and not g['pointing'](13, ctl)
+ctl[136] = 1
+assert not g['pointing'](14, ctl)
+g['visible'] = lambda: True
+assert not g['pointing'](16, ctl) and not reads
+assert g['pointing'](17, ctl) and reads == ['/dev/shm/q2pose', '/dev/shm/q2ptr']
+for slot in (256, 384):
+    pose[:] = bytes(388)
+    struct.pack_into('<I', pose, slot, 0x4c54434d)
+    assert not g['pointing'](18, ctl)
 def menu(presses, native=None, start=False):
     """presses: (down, up) times; native: SteamVR toggles this long after a release.  -> (dashboard shown at the end, our calls)"""
     k = d['Press'](); shown = start; ours = 0; t = 0.0; todo = sorted(u + native for _, u in presses) if native is not None else []
@@ -103,6 +123,13 @@ def stream_presses(ps):
         t += .02
     return out
 assert stream_presses([('left', 1, 1.2), ('right', 2, 2.2), ('left', 3, 4.5)]) == [('left', 1.2), ('right', 2.2)]
+# A second hand tapping Menu must not turn a held recenter into a short press.
+for held, tap in [('left', 'right'), ('right', 'left')]:
+    assert stream_presses([(held, 1, 2.5), (tap, 2, 2.2)]) == [(tap, 2.2)]
+    k = d['Press']()
+    for t in (0, 1, 2, 2.2, 2.5):
+        assert k.step(t, {held: 1 <= t < 2.5, tap: 2 <= t < 2.2}, False) is None
+    assert k.step(4, {held: False, tap: False}, False) == tap
 k = d['Press'](); k.step(0, {'left': True}, False); k.step(.2, {'left': False}, False)
 assert [k.step(t / 10, {'left': False}, False, True) for t in range(3, 20)] == [None] * 17, 'a stream that starts just after a press'
 # our own open is checked, then asked for by name, then given up with a reason

@@ -4383,20 +4383,20 @@ def read_buttons(mm, oss):
 
 class Press:
     """When the dashboard needs our help, no I/O (tools/test_q2buttons.py runs it on a PC)."""
-    def __init__(s): s.down = {}; s.at = 0.0; s.want = s.seen = False; s.due = None
+    def __init__(s): s.down = {}; s.at = {}; s.want = s.seen = False; s.due = None
     def step(s, now, btn, visible, stream=False):
         # -> the hand whose short press SteamVR has not answered, or None.  stream: every short press, at once (SteamVR gets none)
         for h, d in btn.items():
             if stream:
                 was, s.down[h] = s.down.get(h), d; s.due = None; s.seen = visible
-                if d and not was: s.at = now
-                if was and not d and now - s.at < 1.0: return h
+                if d and not was: s.at[h] = now
+                if was and not d and now - s.at[h] < 1.0: return h
                 continue
             if d and not s.down.get(h):
-                s.at = now
+                s.at[h] = now
                 if not s.due: s.want = s.seen
             # short press (released within 1 s) toggles; holding 1.2 s stays "recenter" (done by the head tracker)
-            if not d and s.down.get(h) and now - s.at < 1.0: s.want = not s.want; s.due = (now + 0.8, h)
+            if not d and s.down.get(h) and now - s.at[h] < 1.0: s.want = not s.want; s.due = (now + 0.8, h)
             s.down[h] = d
         if s.due and now >= s.due[0]:
             h = s.due[1]; s.due = None
@@ -4516,23 +4516,26 @@ class Menu:
             with open(REQ + '/power', 'w') as f: f.write(('poweroff', 'reboot')[i - 1])
         m.close()
         if i == 0 and not visible(): toggle('power menu')
-    def step(m, now, pointing):
-        seq, verb = request()
-        head = m.head() if m.pose or seq != m.seq else None
-        if seq != m.seq:
-            m.seq = seq
-            if verb == 'open' and head:
-                m.pose = menu_pose(head); m.place(m.panel, 1, M34(*m.pose)); m.ok('show', m.show_o(m.panel)); m.until = now + MENU_CLOSE_S
-                log('power menu open')
-            elif verb == 'close' and m.pose: m.close()
-            elif verb == 'dash' and m.pose: m.close()              # the main loop does the rest
-            elif verb == 'click' and m.pose: m.until = now + MENU_CLOSE_S; m.choose(tile_at(gaze_px(head, m.pose)) if head else -1)
+    def events(m):
         ev = ctypes.create_string_buffer(60)                      # VREvent_t: u32 type, u32 device, f32 age, then f32 x, y, u32 button
         while m.poll(m.panel, ev, 60):
             typ = struct.unpack_from('<I', ev, 0)[0]
             if typ not in (300, 301) or not m.pose: continue      # MouseMove, MouseButtonDown
             x, y = struct.unpack_from('<2f', ev, 12); m.laser = now; m.light(tile_at((x, PANEL[1] - y)))   # y counts from the bottom
             if typ == 301: m.choose(m.hot)
+    def step(m, now, pointing, pending):
+        seq, verb = pending
+        head = m.head() if m.pose or seq != m.seq else None
+        if seq != m.seq:
+            m.seq = seq
+            if verb == 'open' and head:
+                if not m.pose: m.events()  # discard stale clicks before showing the panel
+                m.pose = menu_pose(head); m.place(m.panel, 1, M34(*m.pose)); m.ok('show', m.show_o(m.panel)); m.until = now + MENU_CLOSE_S
+                log('power menu open')
+            elif verb == 'close' and m.pose: m.close()
+            elif verb == 'dash' and m.pose: m.close()              # the main loop does the rest
+            elif verb == 'click' and m.pose: m.until = now + MENU_CLOSE_S; m.choose(tile_at(gaze_px(head, m.pose)) if head else -1)
+        if m.pose: m.events()
         if m.pose:
             if now > m.until: log('power menu: closed by itself'); m.close()
             elif head and now - m.laser > 1.0: m.light(tile_at(gaze_px(head, m.pose)))
@@ -4543,17 +4546,24 @@ class Menu:
             with open(REQ + '/ui.n', 'w') as f: f.write(words)
             os.replace(REQ + '/ui.n', REQ + '/ui'); m.words = words; m.wrote = now
 hand_cnt = None; hand_t = 0.0
-def pointing(now):
+def pointing(now, ctl):
     # True = no controller is on and the driver's pointer hand follows the head (no mouse has moved it)
     global hand_cnt, hand_t
-    if os.path.exists('/dev/shm/q2ossdk'): return False           # the Q1-style driver has no pointer hand
-    try:
-        c = open('/dev/shm/q2ctl', 'rb').read(144); c = (c[8:16], c[136:144]) if len(c) == 144 else None
-    except OSError: c = None
+    # Reuse the same Touch mapping as read_buttons. Keep sampling the counters
+    # even in a game so the gaze dot is ready as soon as the dashboard opens.
+    if ctl is not None:
+        c = (ctl[8:16], ctl[136:144])
+    else:
+        if os.path.exists('/dev/shm/q2ossdk'): return False
+        try:
+            with open('/dev/shm/q2ctl', 'rb') as f: data = f.read(144)
+            c = (data[8:16], data[136:144]) if len(data) == 144 else None
+        except OSError: c = None
     if c != hand_cnt: hand_cnt = c; hand_t = now
-    if now - hand_t < 2.5: return False                           # button data arriving
+    if now - hand_t < 2.5 or not visible(): return False
     try:
-        if any(struct.unpack_from('<I', open('/dev/shm/q2pose', 'rb').read(388), o)[0] == 0x4c54434d for o in (256, 384)): return False   # Meta tracks one
+        with open('/dev/shm/q2pose', 'rb') as f: pose = f.read(388)
+        if any(struct.unpack_from('<I', pose, o)[0] == 0x4c54434d for o in (256, 384)): return False
     except (OSError, struct.error): pass
     try: return struct.unpack_from('<2d', open('/dev/shm/q2ptr', 'rb').read(24), 8) == (0.0, 0.0)
     except (OSError, struct.error): return False
@@ -4605,6 +4615,7 @@ def steam_mode():
         mode = 'desktop'
     return mode
 def check_opening(now):
+    if opening.due is None: return
     r = opening.step(now, visible())
     if r is None: return
     if r == 'open': log('dashboard open after %.1f s' % (now - opening.t0)); return
@@ -4685,7 +4696,9 @@ while True:
     except Exception as e: log('dashboard request: %s' % e); time.sleep(0.5)
     if not power_menu and menu_tries < 12 and time.time() > menu_next: make_menu(time.time())
     if power_menu:
-        try: now = time.time(); power_menu.step(now, pointing(now))
+        try:
+            now = time.time()
+            power_menu.step(now, pointing(now, mm if mm and not oss else None), r)
         except Exception as e:
             log('power menu failed: %s' % e); power_menu = None
     if mm is None and HANDS:
@@ -4694,16 +4707,17 @@ while True:
             with open(OSS if oss else SHM, 'rb') as f: mm = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
         except Exception:
             pass
+    stream = os.path.exists(STREAM)
     b = read_buttons(mm, oss) if mm else None
     if b:
-        now = time.time(); stream = os.path.exists(STREAM); hand = press.step(now, b[1], visible(), stream)
+        now = time.time(); hand = press.step(now, b[1], visible(), stream)
         if hand:
             menu_button(hand, stream)
             if stream: streams = 0                                # their choice stands
         if b[0] != count: count = b[0]; fresh = now
     # desk-442: Steam's "Remote Play" page stays open over the PC's picture when a stream starts: closed once
     # Valve's client also opens the PC's menu 0.2 s after the headset's, at the same place: closed again, whatever opened ours
-    if not os.path.exists(STREAM): streams = None; shown = False; pc_close = 0
+    if not stream: streams = None; shown = False; pc_close = 0
     else:
         now = time.time(); v = visible()
         if streams is None: streams = now + 4
