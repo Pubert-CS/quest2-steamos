@@ -2,21 +2,29 @@
 
 Safety guarantees:
 - Boots rescue_boot_v2.img via fastboot `boot` (RAM only, never flashes boot in this step).
-- Identifies userdata ONLY by exact GPT PARTNAME=userdata + exact byte size 0x1C11263000 + non-USB sysfs path.
+- Identifies userdata ONLY by exact GPT PARTNAME=userdata + matching fastboot/sysfs/blockdev sizes + non-USB sysfs path.
 - Verifies /proc/mounts shows userdata NOT mounted anywhere before writing.
 - Streams bare rootfs (PC file rootfs_bare.img, SHA-256 pre-verified == Valve manifest) over TCP to our own uploader in RAM rescue.
 - Drops kernel page cache on device, reads 10 GiB back from flash, verifies SHA-256 == Valve manifest hash.
 - Reboots to bootloader via RPC cmd 11 (kernel RESTART2 "bootloader", no misc/BCB write).
 """
-import os, sys, time, json, socket, struct, subprocess
+import argparse, os, sys, time, json, socket, struct, subprocess
+from quest_target import userdata_size, verify_rescue
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-SER = '1WMHHA69DN3026'
-BUNDLE = r'C:\Users\shiddypantz677\Quest2_Unlock_Bundle'
-RR_DIR = os.path.join(BUNDLE, 'work', 'ram_rescue')
+parser = argparse.ArgumentParser(description="Erase Quest 2 userdata and install SteamOS via RAM rescue")
+parser.add_argument('--serial', required=True, help='Exact target serial from adb or fastboot devices')
+parser.add_argument('--rescue-dir', required=True, help='Directory with rescue_boot_v2.img and ncm_rpc_client.py')
+parser.add_argument('--setup-dir', required=True, help='Directory with latest_bare_rootfs.txt and tools_built/')
+args = parser.parse_args()
+if not args.serial.isalnum():
+    parser.error('Expected an alphanumeric Quest serial')
+if not __debug__:
+    parser.error('Run without -O to keep all installer checks enabled')
+SER = args.serial
+RR_DIR = os.path.abspath(args.rescue_dir)
+BASE = os.path.abspath(args.setup_dir)
 sys.path.insert(0, RR_DIR)
-
-BASE = r'C:\Users\shiddypantz677\q2-steamos-setup'
 ts = time.strftime('%Y%m%d_%H%M%S')
 RUN_DIR = os.path.join(BASE, f'rootfs_write_{ts}')
 os.makedirs(RUN_DIR, exist_ok=False)
@@ -36,7 +44,7 @@ def run(a, t=60):
 
 def fb_present():
     rc, out = run(['fastboot', 'devices', '-l'], 10)
-    return SER in out and 'fastboot' in out
+    return rc == 0 and any(line.split()[:2] == [SER, 'fastboot'] for line in out.splitlines())
 
 EXPECTED_SHA = '5c53ff2ed7dc78f313a19fc9224aa07e7fb63271b811a4ada295441a0361e6a8'
 BARE_IMG = open(os.path.join(BASE, 'latest_bare_rootfs.txt')).read().strip()
@@ -69,38 +77,32 @@ try:
             time.sleep(2)
         assert fb_present(), 'device did not reach fastboot'
     log('In fastboot.')
-    rc, out = run(['fastboot', '-s', SER, 'getvar', 'unlocked'], 15)
-    assert 'unlocked: yes' in out, out
-    rc, out = run(['fastboot', '-s', SER, 'getvar', 'current-slot'], 15)
-    assert 'current-slot: a' in out, out
-    log('Confirmed unlocked=yes, current-slot=a')
+    part_bytes = userdata_size(run, SER, TOTAL)
+    log(f'Confirmed unlocked Quest 2, slot A, userdata={part_bytes} bytes')
 
     img_path = os.path.join(RR_DIR, 'rescue_boot_v2.img')
     log(f'Booting RAM-only rescue image: {img_path}')
     rc, out = run(['fastboot', '-s', SER, 'boot', img_path], 180)
     log(f'fastboot boot output: rc={rc}\n{out}')
     if rc != 0 or 'FAILED' in out:
-        log('fastboot.exe boot failed or non-zero; trying RawFastboot fallback...')
-        from raw_fastboot import RawFastboot
-        fb = RawFastboot()
-        data = open(img_path, 'rb').read()
-        fb.download(data)
-        ok, txt = fb.cmd('boot')
-        fb.close()
-        assert ok, f'RawFastboot boot failed: {txt}'
-        log('RawFastboot boot OK')
+        raise RuntimeError('Serial-targeted fastboot boot failed')
 
     rpc = connect_ncm_rpc(total_timeout=120.0, log_fn=log)
     assert rpc is not None and rpc.ping(), 'NCM RPC connect/ping failed'
     log('NCM RPC connected and PING OK')
 
     T = '/system/bin/toybox'
+    code, cmdline = rpc.exec(f'{T} cat /proc/cmdline', timeout=15.0)
+    if code or f'androidboot.serialno={SER}' not in cmdline.split():
+        raise RuntimeError('Unexpected RAM rescue target')
     # Put RAM rescue SELinux permissive (RAM only; prevents block-node labeling denials)
     code, out = rpc.exec('if [ -w /sys/fs/selinux/enforce ]; then echo 0 > /sys/fs/selinux/enforce; fi; cat /sys/fs/selinux/enforce 2>/dev/null || echo no_selinux', timeout=15.0)
     log(f'RAM rescue SELinux enforce state: {out.strip()}')
 
     # Check userdata NOT mounted
     code, mnts = rpc.exec(f'{T} cat /proc/mounts', timeout=15.0)
+    if code or not mnts.strip():
+        raise RuntimeError('Cannot verify rescue mounts')
     open(os.path.join(RUN_DIR, 'rescue_mounts_before.txt'), 'w').write(mnts)
     mounted_ud = [ln for ln in mnts.splitlines() if 'userdata' in ln or (' /data ' in ln and ln.startswith('/dev/'))]
     log(f'Mounts referencing userdata or /data on block dev: {mounted_ud}')
@@ -119,24 +121,18 @@ try:
     )
     code, out = rpc.exec(script, timeout=20.0)
     log(f'userdata sysfs discovery: {out.strip()}')
-    lines = [ln for ln in out.splitlines() if ln.startswith('FOUND ')]
-    assert len(lines) == 1, f'expected exactly 1 userdata block device, got {lines}'
-    _, bname, sect_s, devnum, realpath = lines[0].split(None, 4)
-    sect = int(sect_s)
-    part_bytes = sect * 512
-    assert part_bytes == 0x1C11263000, f'userdata byte size {part_bytes} != GPT 0x1C11263000'
-    assert 'usb' not in realpath.lower(), f'userdata resolves to USB path?! {realpath}'
+    if code:
+        raise RuntimeError('Cannot discover userdata')
+    bname, devnum, realpath = verify_rescue(SER, cmdline, out, part_bytes)
     maj, mnr = devnum.strip().split(':')
 
     bdev = '/tmp/ud_part'
     code, out = rpc.exec(f'rm -f {bdev} && {T} mknod {bdev} b {maj} {mnr} && {T} ls -l {bdev}', timeout=15.0)
     log(f'mknod bdev: {out.strip()}')
     assert os.path.basename(bdev) in out and f'{maj}, {mnr}' in out.replace(':', ',') or f'{maj}, {mnr}' in out, f'mknod check output: {out}'
-    # Verify block device size through the node itself (toybox blockdev --getsize64 or stat via dd skip near end)
-    code, out = rpc.exec(f'{T} blockdev --getsize64 {bdev} 2>&1 || true', timeout=15.0)
-    log(f'blockdev --getsize64 {bdev}: {out.strip()}')
-    if out.strip().isdigit():
-        assert int(out.strip()) == part_bytes, f'blockdev size {out.strip()} != {part_bytes}'
+    code, out = rpc.exec(f'{T} blockdev --getsize64 {bdev}', timeout=15.0)
+    if code or out.strip() != str(part_bytes):
+        raise RuntimeError(f'Cannot confirm userdata size {part_bytes}: {out}')
 
     # Upload uploader binary
     up_local = os.path.join(BASE, 'tools_built', 'udwriter_v6_strip')
