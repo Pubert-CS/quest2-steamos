@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""The Quest panel's pages without a headset: every target can be reached, clicks do what they say, lists and messages behave."""
+import os, sys, tempfile, time, types, zipfile, struct
+from pathlib import Path
+
+home = Path(tempfile.mkdtemp()); os.environ['HOME'] = os.environ['USERPROFILE'] = str(home)
+class Ctx:   # a cairo context that draws nothing
+    def __init__(s, *a): s.size = 10
+    def set_font_size(s, n): s.size = n
+    def text_extents(s, t): return (0, 0, 0, 0, .55 * s.size * len(t), 0)
+    def __getattr__(s, n): return lambda *a: None
+class Surf:
+    def __init__(s, f, w, h): s.w, s.h = w, h
+    def get_width(s): return s.w
+    def get_height(s): return s.h
+    def flush(s): pass
+sys.modules['cairo'] = types.SimpleNamespace(Context=Ctx, ImageSurface=Surf, FORMAT_ARGB32=0)
+shots = []
+sys.modules['camera'] = types.SimpleNamespace(PHOTO=home / 'Pictures', VIDEO=home / 'Videos', active=lambda: False, launch=shots.append)
+sys.path.insert(0, str(Path(__file__).parent / 'q2apps')); sys.dont_write_bytecode = True
+import questui as q
+
+(home / 'run').mkdir(); q.runtime = home / 'run'
+apps = home / '.local/share/Steam/steamapps'; (apps / 'common/Lepton').mkdir(parents=True)
+for i, (n, f) in enumerate((('Beat Saber', 4), ('Half Done', 1026), ('Lepton 11', 4), ('Proton 10', 4))):
+    (apps / ('appmanifest_%d.acf' % (100 + i))).write_text('"AppState"\n{\n\t"appid"\t\t"%d"\n\t"name"\t\t"%s"\n\t"StateFlags"\t\t"%d"\n}\n' % (100 + i, n, f))
+(home / 'Downloads').mkdir(); apk = home / 'Downloads/My Game.apk'
+png = lambda n: b'\x89PNG\r\n\x1a\n' + struct.pack('>I4sII', 13, b'IHDR', n, n) + b'x' * 200
+with zipfile.ZipFile(apk, 'w') as z:
+    for n, d in (('res/a.png', png(96)), ('res/b.png', png(192)), ('res/c.png', b'junk' * 50), ('assets/d.png', png(512))): z.writestr(n, d)
+
+q.png = lambda *a: Surf(0, 8, 8)
+ui = q.Panel(); ran = []; ui.run = lambda *a: ran.append(a) or ''; ui.steam_calls = []
+q.sp.Popen = lambda a, **k: ran.append(tuple(a))
+def click(action):
+    ui.draw(); x, y, w, h, _ = next(t for t in ui.targets if t[4] == action); ui.point(x + w / 2, y + h / 2, True); ui.draw()
+
+for tab in ('Apps', 'Quick', 'Camera', 'Gallery', 'Files', 'Display'):
+    ui.activate(tab); ui.draw()
+    for i, (x, y, w, h, a) in enumerate(ui.targets):
+        assert 0 <= x and 0 <= y and x + w <= q.W and y + h <= q.H, (tab, a)
+        ui.point(x + w / 2, y + h / 2, False); assert ui.focus == i, ('covered by another target', tab, a)
+    assert {'Apps', 'Camera', 'Gallery', 'Files', 'Display', 'Quick', 'steam'} <= {t[4] for t in ui.targets if isinstance(t[4], str)}, tab
+
+names = [a[0] for a in ui.apps()]
+assert names[:3] == ['Beat Saber', 'Half Done', 'My Game'] and 'Lepton 11' not in names and 'Proton 10' not in names, names
+assert q.apk_icon(apk) == png(192)
+click('Apps'); click(('steam', 'rungameid/100', 'Beat Saber')); assert ran[-1] == ('steam', 'steam://rungameid/100')
+click(('apk', apk)); assert 'Install Lepton' in ui.message and not (q.runtime / 'q2-apk').exists()
+(apps / 'common/Lepton/lepton').write_text(''); click(('apk', apk)); assert (q.runtime / 'q2-apk').read_text() == str(apk)
+
+# the volume bar goes where it is clicked, the buttons step it, A without a pointer leaves it
+click('Quick'); ui.volume = .5; ui.draw(); x, y, w, h, _ = next(t for t in ui.targets if t[4] == ('volume', None))
+ui.point(x + w * .25, y + 5, True); assert ui.volume == .25
+click(('volume', .1)); assert ui.volume == .35
+for _ in range(9): click(('volume', .1))
+assert ui.volume == 1; ui.activate(('volume', None)); assert ui.volume == 1
+click('mute'); assert ui.muted; click(('volume', -.1)); assert not ui.muted
+
+# a note shows again when the same thing is done twice, and lighting up settles
+ui.hide = lambda: None; click('photo'); click('photo'); assert shots == ['photo'] * 2 and ui.said[0] == 'Saving screenshot'
+ui.point(-1, -1, False)
+for _ in range(12): time.sleep(.03); ui.draw()
+assert not ui.moving
+click(('set', 'restart')); assert (q.runtime / 'q2-set').read_text().endswith('restart now\n')
+print('questui: ok')

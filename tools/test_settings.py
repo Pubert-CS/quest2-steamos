@@ -12,7 +12,7 @@ assert ask('panelscale 80\nledlevel 25\n') == {'panelscale': '80\n', 'ledlevel':
 assert ask('panelscale 81\n../x 1\nsteamargs 1\nvrscale 0.7; id\nvrscale\nledlevel  5\n') == {'panelscale': '80\n', 'ledlevel': '25\n'}
 ask('vrscale 0.85\nrestart now\n'); assert calls == [1] and (v / 'vrscale').read_text() == '0.85\n'
 # the page offers exactly what may be written
-rows = re.findall(r"\('(\w+)','[^']*','[^']*',\((\(.*?\))\),", (A / 'panel.py').read_text(encoding='utf-8'))
+rows = re.findall(r"\('(\w+)','[^']*','[^']*',\((\(.*?\))\),", (A / 'questui.py').read_text(encoding='utf-8'))
 assert {k: set(re.findall(r"\('([^']*)',", c)) for k, c in rows} == {k: set(x) for k, x in s.ALLOWED.items()}, rows
 from types import SimpleNamespace
 def exercise(states, expected):
