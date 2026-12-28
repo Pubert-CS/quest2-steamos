@@ -3166,9 +3166,10 @@ json.dump(new, open(new_p, 'w'), indent=3, sort_keys=True)
 print(kept)
 Q2MERGE_EOF
 fi
-# desk-446: VR games at 70 % of the pixels (/var/lib/q2/gamescale, 100 = off).  Someone who set vrscale already chose
-GSC=$(cat /var/lib/q2/gamescale 2>/dev/null | tr -cd 0-9 | head -c 3); [ -n "$GSC" ] || { GSC=70; [ "$SSCALE" = 1.0 ] || GSC=100; }
-L "VR games' resolution: $(python3 /usr/bin/q2gamescale "$CFG/steamvr.vrsettings" "$SD" "$GSC" /var/lib/q2/gamescale.set 2>&1 | tail -n 1)"
+# desk-446/447: VR games render fewer pixels, each as measured (/var/lib/q2/gamescale: a fixed %, 100 = off).  Someone who set vrscale already chose
+GSC=$(cat /var/lib/q2/gamescale 2>/dev/null | tr -cd 0-9 | head -c 3); [ -n "$GSC" ] || { GSC=auto; [ "$SSCALE" = 1.0 ] || GSC=100; }
+GT=/var/lib/q2/gametune; mkdir -p $GT; chown $U "$CFG" $GT   # as the user: q2vrdash, which measures, runs as one too
+L "VR games' resolution: $(runuser -u $U -- python3 /usr/bin/q2gamescale "$CFG/steamvr.vrsettings" "$SD" "$GSC" $GT 2>&1 | tail -n 1)"
 L "compositor async (compute-queue late warp): $VASYNC"
 # a copy of the compositor for offline analysis (goes to the PC log drive once; ~6 MB)
 L "speed level $LVL (0 = all speed-ups; $(cat /var/lib/q2/vrlevel2 2>/dev/null | head -c 3 | sed 's/^/remembered /')): achromatic lens correction $ACHRO, simplified shaders $SIMPL"
@@ -4663,6 +4664,83 @@ def make_menu(now):
     try: power_menu = Menu(); log('power menu ready')
     except Exception as e: log('no power menu (try %d): %s' % (menu_tries, e))
 make_menu(time.time())
+# ---- desk-447: the best resolution for each game, measured while it runs
+import json
+def next_scale(g, cur, frame, samples):
+    """g: what is known about the game, cur: % of the pixels it runs at now, frame: ms per picture (13.9 at 72 Hz),
+    samples: [(ms between the game's pictures, GPU ms of a whole frame, SteamVR's part of it)] -> new g; g['scale'] = for its next start"""
+    v = sorted(samples, key=lambda x: x[1])[len(samples) // 2:]     # the demanding half: menus are easy
+    mid = lambda i: sorted(x[i] for x in v)[len(v) // 2]
+    gap, gpu, own = mid(0), mid(1), mid(2); game = max(gpu - own, 0.5); fits = gpu <= 0.8 * frame
+    g = dict(g, seen=dict(g.get('seen', {}))); g['seen'][str(cur)] = [round(gap, 1), round(gpu, 1)]; new = cur
+    room = min(1.2, (0.7 * frame - own) / game)                     # how much sharper the GPU could do it
+    if gap > 1.08 * frame:                                          # it does not get a picture ready for every frame
+        seen = {int(k): x for k, x in g['seen'].items()}
+        if not fits: g['slow'] = min(cur, g.get('slow', 100)); new = cur * (0.8 * frame - own) / game
+        elif g.get('cpu'):
+            # its processor side is too slow, whatever the resolution: then rather sharp - as long as that stays free
+            less = [k for k, x in seen.items() if k < cur and x[0] * 1.05 < gap]
+            if less: g['slow'] = min(cur, g.get('slow', 100)); new = max(less)
+            elif room > 1: new = min(cur * room, max(cur, g.get('slow', 200) - 5))
+        elif any(k > cur and x[0] <= gap * 1.05 for k, x in seen.items()):       # less did not help
+            g['cpu'] = 1; g.pop('slow', None); new = max([k for k, x in seen.items() if x[0] <= gap * 1.05 and x[1] <= 0.8 * frame])
+        elif cur <= 50: g['cpu'] = 1
+        else: g['slow'] = min(cur, g.get('slow', 100)); new = cur * 0.85         # the GPU has time left, but the two may work one after the other
+    elif room > 1 and cur < 100: new = min(cur * room, max(cur, g.get('slow', 200) - 5))      # sharper, but not up to where it was slow
+    g['scale'] = min(100, max(50, int(new / 5) * 5 if new < cur else int(new / 5 + 0.5) * 5)); return g
+class Tuner:
+    """Looks every 10 s; the result counts from the game's next start (few games change their resolution while they run)."""
+    def __init__(t, folder, frame, get, put): t.dir = folder; t.frame = frame; t.get = get; t.put = put; t.id = None; t.gone = 0; t.last = 0
+    def rd(t, n):
+        try: x = json.load(open(t.dir + '/' + n)); return x if isinstance(x, dict) else {}
+        except (OSError, ValueError): return {}
+    def wr(t, n, x):
+        with open('%s/%s.n' % (t.dir, n), 'w') as f: json.dump(x, f, sort_keys=True)
+        os.replace('%s/%s.n' % (t.dir, n), t.dir + '/' + n)
+    def step(t, now, game, fr):
+        """game: number of the one game that runs or None; fr: SteamVR's last frames"""
+        v = [x for x in fr if x.index > t.last and x.clientInterval > 0]      # > 0: a VR game draws, not only SteamVR
+        if fr: t.last = max(x.index for x in fr)
+        if t.id and (game != t.id or not v):
+            t.gone += 1
+            if game != t.id or t.gone >= 6: t.finish()
+            return
+        if not game or not v: return
+        t.gone = 0
+        if not t.id:
+            cur = t.get(game)
+            if not cur or cur != t.rd('set.json').get(game): return            # the user picked a resolution, or it is not a VR game
+            t.id = game; t.cur = cur; t.start = now; t.samples = []; t.new = None; t.known = t.rd('games.json').get(game) or {}
+        if now - t.start < 30 or len(v) < 20: return                           # still loading
+        mid = lambda n: sorted(getattr(x, n) for x in v)[len(v) // 2]
+        gaps = sorted(x.clientInterval for x in v)[:max(1, len(v) * 19 // 20)]      # the average, or a picture missed now and then would not show; without the worst (loading)
+        t.samples = (t.samples + [(sum(gaps) / len(gaps), mid('totalRenderGpu'), mid('compGpu'))])[-60:]
+        if len(t.samples) % 6: return
+        t.new = next_scale(t.known, t.cur, t.frame, t.samples); a = t.rd('games.json'); a[t.id] = t.new; t.wr('games.json', a)
+    def finish(t):
+        i, t.id, t.gone = t.id, None, 0
+        if not t.new: return
+        x = t.new; log('game %s at %d %%: %s ms per picture / GPU, %.1f is smooth -> %d %%%s' % (i, t.cur, x['seen'][str(t.cur)], t.frame, x['scale'], ', the processor is its limit' if x.get('cpu') else ''))
+        ours = t.rd('set.json')
+        if x['scale'] != t.cur and t.get(i) == ours.get(i) == t.cur: ours[i] = x['scale']; t.wr('set.json', ours); t.put(i, x['scale'])
+# game-tune end
+def make_tuner():
+    def text(n):
+        try: return open('/var/lib/q2/' + n).read().strip()
+        except OSError: return ''
+    if text('gamescale') not in ('', 'auto') or text('vrscale') not in ('', '1.0'): return None
+    e = ctypes.c_int(0); p = vr.VR_GetGenericInterface(b'FnTable:IVRSettings_003', ctypes.byref(e))
+    if not p or e.value: log('no IVRSettings_003 (%d): games keep their resolution' % e.value); return None
+    f = ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p)); i32 = ctypes.c_int32; E = ctypes.POINTER(ctypes.c_int); C = ctypes.c_char_p
+    put = ctypes.CFUNCTYPE(None, C, C, i32, E)(f[2]); get = ctypes.CFUNCTYPE(i32, C, C, E)(f[6])
+    app = lambda i: b'steam.app.' + i.encode()
+    def read(i): e = ctypes.c_int(0); n = get(app(i), b'resolutionScale', ctypes.byref(e)); return 0 if e.value else n
+    def write(i, n): e = ctypes.c_int(0); put(app(i), b'resolutionScale', n, ctypes.byref(e)); log('resolution of game %s: %d %% (error %d)' % (i, n, e.value))
+    return Tuner('/var/lib/q2/gametune', 1000.0 / (90 if text('vrhz') == '90' else 72), read, write)
+def frames(n):
+    arr = (FT * n)()
+    for k in range(n): arr[k].size = ctypes.sizeof(FT)
+    return [arr[k] for k in range(timings(arr, n)) if arr[k].index]
 timings = None
 for ver in (b'FnTable:IVRCompositor_029', b'FnTable:IVRCompositor_028', b'FnTable:IVRCompositor_027'):
     e3 = ctypes.c_int(0)
@@ -4672,12 +4750,7 @@ for ver in (b'FnTable:IVRCompositor_029', b'FnTable:IVRCompositor_028', b'FnTabl
         timings = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.POINTER(FT), ctypes.c_uint32)(t3[11])   # GetFrameTimings
         log('frame timing from %s' % ver.decode()); break
 def timing_report():
-    n = 450
-    arr = (FT * n)()
-    for k in range(n): arr[k].size = ctypes.sizeof(FT)
-    got = timings(arr, n)
-    if not got: return
-    fr = [arr[k] for k in range(got) if arr[k].index]
+    fr = frames(450)
     if not fr: return
     avg = lambda f: sum(getattr(x, f) for x in fr) / len(fr)
     mx = lambda f: max(getattr(x, f) for x in fr)
@@ -4706,13 +4779,15 @@ def timing_report():
         with open('/dev/kmsg', 'w') as k: k.write('q2-vr: ' + msg[:1000] + '\n')
     except Exception:
         pass
-t_timing = time.time()
+t_timing = t_tune = time.time()
+try: tuner = make_tuner()
+except Exception as e: tuner = None; log('no measuring of games: %s' % e)
 
 mm = None; press = Press(); count = None; fresh = 0.0; asked = request()[0]; beat = 0.0; streams = None; shown = False; pc_close = 0
 tick = 0; stream = seen = False
 def step():
     # everything but the buttons
-    global asked, beat, power_menu, streams, shown, pc_close, timings, t_timing
+    global asked, beat, power_menu, streams, shown, pc_close, timings, t_timing, t_tune, tuner
     try:
         r = request(); now = time.time()
         if r[0] != asked:
@@ -4767,6 +4842,13 @@ def step():
         t_timing = time.time()
         try: timing_report()
         except Exception as e: log('frame timing: %s' % e); timings = None
+    if timings and tuner and time.time() - t_tune > 10:
+        t_tune = time.time()
+        try:
+            try: ids = open('/run/q2game').read().split()
+            except OSError: ids = []
+            if ids or tuner.id: tuner.step(t_tune, ids[0] if len(ids) == 1 and not os.path.exists(STREAM) else None, frames(128))
+        except Exception as e: log('measuring the game: %s' % e); tuner = None
 # desk-445: the buttons 50 times a second, the rest (some eight files to open and SteamVR to ask) 10 times, or while the power menu is open
 while True:
     slow = tick % 5 == 0 or power_menu and power_menu.pose; tick += 1
@@ -9065,8 +9147,8 @@ def kind(cmd):
     if n.startswith(b'python') and b'/usr/bin/q2vrdash' in a[1:3]: return 'small'
     return None
 def is_game(env):
-    """Steam sets SteamGameId for what belongs to a game; 250820 = SteamVR itself"""
-    return any(v.startswith(b'SteamGameId=') and v[12:] not in (b'', b'0', b'250820') for v in env.split(b'\0'))
+    """-> the game's number or None.  Steam sets SteamGameId for what belongs to a game; 250820 = SteamVR itself"""
+    return next((v[12:].decode() for v in env.split(b'\0') if v.startswith(b'SteamGameId=') and v[12:].isdigit() and v[12:] not in (b'0', b'250820')), None)
 def busiest(used, fast):
     """used: {thread: part of a core}, fast: those on the fast cores now (they stay unless another one is clearly busier)"""
     v = {t: u * (1.5 if t in fast else 1) for t, u in used.items()}
@@ -9119,8 +9201,13 @@ class Places:
                 elif set(s.get(t)) >= set(range(2, 7)): s.put(t, FAST); s.fast.add(t)      # else: the game chose its cores itself
             except OSError: pass
 if __name__ == '__main__':
-    x = Places(hz=os.sysconf('SC_CLK_TCK'))
-    while not os.path.exists('/var/lib/q2/noaffinity'): x.step(); time.sleep(5)
+    x = Places(hz=os.sysconf('SC_CLK_TCK')); told = None
+    while not os.path.exists('/var/lib/q2/noaffinity'):
+        x.step(); ids = ' '.join(sorted({g for g in x.games.values() if g}))
+        if ids != told:                                         # desk-447: for q2vrdash, which finds the best resolution per game
+            with open('/run/q2game.n', 'w') as f: f.write(ids)
+            os.replace('/run/q2game.n', '/run/q2game'); told = ids
+        time.sleep(5)
 Q2VRAFF
 chmod 755 "$NR/usr/bin/q2vraffinity"
 cat > "$NR/usr/bin/q2gamescale" <<'Q2GAMESCALE'
@@ -9128,7 +9215,8 @@ cat > "$NR/usr/bin/q2gamescale" <<'Q2GAMESCALE'
 # desk-446: VR games render fewer pixels.  Beat Saber's menu needed 14.7 ms of GPU time per frame (10.3 its own, 4.4 SteamVR's)
 # where 72 Hz leaves 13.9: a new picture only every 22.7 ms.  SteamVR has a resolution per game ("steam.app.<id>" /
 # resolutionScale, % of the pixels): every installed game gets ours, unless the user picked one.  Menus, the theater screen and
-# PC VR keep the full resolution.   q2gamescale <steamvr.vrsettings> <Steam folder> <percent, 100 = off> <file: what we set>
+# PC VR keep the full resolution.  desk-447: "auto" = what q2vrdash found out by measuring the game, 70 for one it doesn't know yet.
+#   q2gamescale <steamvr.vrsettings> <Steam folder> <percent (100 = off) or "auto"> <folder: set.json = what we set, games.json = measured>
 import glob, json, os, re, sys
 TOOLS = re.compile(r'^(Proton|Steam Linux Runtime|SteamVR|Steamworks|Lepton)', re.I)
 def games(steam):
@@ -9140,26 +9228,29 @@ def games(steam):
         except OSError: continue
         n = re.search(r'"name"\s+"([^"]*)"', t); i = re.search(r'appmanifest_(\d+)\.acf$', f)
         if i and not (n and TOOLS.match(n[1])): yield i[1]
-def apply(conf, ids, percent, ours):
+def apply(conf, ids, percent, ours, learned={}):
     """conf: SteamVR's settings, changed in place; ours: {app id: what we set last time} -> the new one"""
     new = {}
     for i in sorted(set(ids) | set(ours)):
         k = 'steam.app.' + i; app = conf.get(k); app = app if isinstance(app, dict) else {}
         have = app.get('resolutionScale')
         if have is not None and have != ours.get(i): continue      # the user's
-        if percent == 100:
+        want = learned.get(i, percent)
+        if want == 100 and i not in learned:
             if app.pop('resolutionScale', None) is not None and not app: conf.pop(k, None)
-        else: app['resolutionScale'] = percent; conf[k] = app; new[i] = percent
+        else: app['resolutionScale'] = want; conf[k] = app; new[i] = want
     return new
 def write(p, x):
     with open(p + '.q2new', 'w') as f: json.dump(x, f, indent=3, sort_keys=True)
     os.replace(p + '.q2new', p)
+def read(p):
+    try: x = json.load(open(p)); return x if isinstance(x, dict) else {}
+    except (OSError, ValueError): return {}
 if __name__ == '__main__':
-    conf_p, steam, percent, state = sys.argv[1:5]; percent = min(100, max(40, int(percent)))
-    try: ours = json.load(open(state))
-    except (OSError, ValueError): ours = {}
-    conf = json.load(open(conf_p)); new = apply(conf, games(steam), percent, ours); write(state, new); write(conf_p, conf)
-    print('%d games at %d %%' % (len(new), percent))
+    conf_p, steam, percent, state = sys.argv[1:5]; auto = percent == 'auto'; percent = 70 if auto else min(100, max(40, int(percent)))
+    learned = {i: min(100, max(50, int(g['scale']))) for i, g in read(state + '/games.json').items() if isinstance(g, dict) and str(g.get('scale')).isdigit()} if auto else {}
+    conf = json.load(open(conf_p)); new = apply(conf, games(steam), percent, read(state + '/set.json'), learned); write(state + '/set.json', new); write(conf_p, conf)
+    print('%d games, %d %% or as measured: %s' % (len(new), percent, ' '.join('%s=%d' % x for x in sorted(learned.items()) if x[0] in new) or 'none yet'))
 Q2GAMESCALE
 chmod 755 "$NR/usr/bin/q2gamescale"
 cat > "$NR/usr/bin/q2vrbench" <<'Q2VRBENCH'

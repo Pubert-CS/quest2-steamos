@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as t:
     for d, i, n in ((steam, 250820, 'SteamVR'), (steam, 620980, 'Beat Saber'), (steam, 7, 'Proton 10.0 (ARM64)'), (lib, 42, 'Other'), (lib, 43, 'Mine')):
         os.makedirs(d + '/steamapps', exist_ok=True); open(d + '/steamapps/appmanifest_%d.acf' % i, 'w').write('"AppState"\n{\n\t"appid"\t\t"%d"\n\t"name"\t\t"%s"\n}\n' % (i, n))
     open(steam + '/steamapps/libraryfolders.vdf', 'w').write('"libraryfolders"\n{\n"0"\n{\n"path"\t\t"%s"\n}\n"1"\n{\n"path"\t\t"%s"\n}\n}\n' % (steam.replace(os.sep, '/'), lib.replace(os.sep, '/')))
-    conf = os.path.join(t, 'c'); st = os.path.join(t, 's'); json.dump({'steamvr': {'supersampleScale': 1.0}, 'steam.app.43': {'resolutionScale': 120}, 'steam.app.42': {'worldScale': .9}}, open(conf, 'w'))
+    conf = os.path.join(t, 'c'); st = os.path.join(t, 's'); os.makedirs(st); json.dump({'steamvr': {'supersampleScale': 1.0}, 'steam.app.43': {'resolutionScale': 120}, 'steam.app.42': {'worldScale': .9}}, open(conf, 'w'))
     def go(p):
         r = subprocess.run([sys.executable, prog, conf, steam, str(p), st], capture_output=True, text=True); assert r.returncode == 0, r.stderr
         c = json.load(open(conf)); assert c.pop('steamvr') == {'supersampleScale': 1.0}; return c
@@ -79,7 +79,55 @@ with tempfile.TemporaryDirectory() as t:
     c = json.load(open(conf)); c['steam.app.620980']['resolutionScale'] = 100; json.dump(c, open(conf, 'w'))
     assert go(70)['steam.app.620980'] == {'resolutionScale': 100}, 'the user\'s: kept'
     assert go(100) == {'steam.app.42': {'worldScale': .9}, 'steam.app.43': {'resolutionScale': 120}, 'steam.app.620980': {'resolutionScale': 100}}, 'off'
+    json.dump({'620980': {'scale': 55}, '42': {'scale': 100}, '43': {'scale': 60}, 'x': 5, '9': {'scale': 'rm'}}, open(st + '/games.json', 'w'))
+    c = json.load(open(conf)); del c['steam.app.620980']; json.dump(c, open(conf, 'w'))
+    assert go('auto') == {'steam.app.42': {'worldScale': .9, 'resolutionScale': 100}, 'steam.app.43': {'resolutionScale': 120}, 'steam.app.620980': {'resolutionScale': 55}}, 'as measured; the user\'s kept'
+    assert json.load(open(st + '/set.json')) == {'42': 100, '620980': 55}
 print('ok: resolution per game')
+
+# desk-447: q2vrdash finds the resolution by measuring.  Make-believe games: ms of GPU at 100 %, of that not depending on the
+# resolution, ms of processor, whether GPU and processor work one after the other
+import math, types
+code = init.split('# ---- desk-447: the best resolution', 1)[1].split('# game-tune end', 1)[0]
+logs = []; n = {'log': logs.append, 'os': os}; exec('#' + code, n); F = 1000 / 72; COMP = 4.4
+def play(gpu, base, cpu, serial, sessions=8, start=70, frame=F):
+    """-> per session (%, ms between pictures, GPU ms)"""
+    out = []; live = {'1': start}
+    with tempfile.TemporaryDirectory() as d:
+        json.dump({'1': start}, open(d + '/set.json', 'w')); T = n['Tuner'](d, frame, live.get, live.__setitem__); now = 0.0; idx = 0
+        for _ in range(sessions):
+            c = live['1']; tot = COMP + base + (gpu - base) * c / 100; work = cpu + tot if serial else max(cpu, tot)
+            k = max(1, work / frame); lo = math.floor(k) * frame; share = k - math.floor(k)          # it waits for the next refresh: a mix of two
+            gap = k * frame
+            for i in range(30):
+                now += 10; fr = []
+                for j in range(128):
+                    idx += 1; g = lo + (frame if j < 128 * share else 0); fr.append(types.SimpleNamespace(index=idx, clientInterval=g, totalRenderGpu=tot, compGpu=COMP))
+                if i < 2: fr = [types.SimpleNamespace(index=x.index, clientInterval=180, totalRenderGpu=40, compGpu=COMP) for x in fr]      # loading
+                T.step(now, '1', fr)
+            now += 10; T.step(now, None, []); out.append((c, round(gap, 1), round(tot, 1)))
+        return out, json.load(open(d + '/games.json'))['1'], json.load(open(d + '/set.json'))
+smooth = lambda x: x[1] <= F * 1.08
+for name, a, want in (('Beat Saber, as measured', (10.3, 1, 5, False), lambda o: o[0][0] == 70 and smooth(o[-1])),
+                      ('heavy', (18, 2, 5, False), lambda o: smooth(o[-1]) or o[-1][0] == 50),
+                      ('light', (4, 1, 4, False), lambda o: o[-1][0] == 100 and smooth(o[-1])),
+                      ('one after the other', (8, .5, 4.5, True), lambda o: smooth(o[-1])),
+                      ('processor too slow', (5, 1, 24, False), lambda o: o[-1][0] >= 90)):
+    o, g, st = play(*a); print('   %-26s %s' % (name, ' '.join('%d%%:%.1f' % x[:2] for x in o))); assert want(o), (name, o, g)
+    assert len({x[0] for x in o[-3:]}) == 1, ('settles', name, o); assert st == {'1': g['scale']}
+    assert all(50 <= x[0] <= 100 for x in o)
+# the user's own resolution, two games, no VR game
+with tempfile.TemporaryDirectory() as d:
+    json.dump({'1': 70}, open(d + '/set.json', 'w')); live = {'1': 90}; T = n['Tuner'](d, F, live.get, None)
+    fr = lambda k, gap: [types.SimpleNamespace(index=k * 200 + j, clientInterval=gap, totalRenderGpu=30, compGpu=4) for j in range(128)]
+    for k in range(1, 30): T.step(k * 10, '1', fr(k, 40)); assert T.id is None
+    live['1'] = 70
+    for k in range(30, 60): T.step(k * 10, '1', fr(k, 0)); assert T.id is None
+    for k in range(60, 80): T.step(k * 10, None, fr(k, 40)); assert T.id is None
+    assert os.listdir(d) == ['set.json']
+    for k in range(80, 100): T.step(k * 10, '1', fr(k, 40))
+    live['1'] = 85; T.put = None; T.step(2000, None, []); assert live == {'1': 85} and json.load(open(d + '/set.json')) == {'1': 70}, 'changed by the user meanwhile'
+print('ok: resolution by measuring')
 
 # shared memory: the real program, with a clock and files of its own
 clean = init.split("<<'Q2SHM_EOF'\n", 1)[1].split('\nQ2SHM_EOF\n', 1)[0]
