@@ -24,6 +24,7 @@ ERROR = Path('/run/q2-apk-error')   # shown by the panel
 HERE = Path(__file__).resolve().parent
 LAYER = Path('/usr/share/q2quest')
 UNIT = 'q2-apk-game'
+EYE_SCALE = 0.85
 AS_USER = ['runuser', '-u', 'steamos', '--']
 # Lepton moves itself to its own process group, which a service's main process may not do; TERM lets it close Android
 WRAPPER = 'trap "kill -TERM \\$c; wait \\$c" TERM; "$0" "$@" & c=$!; wait $c'
@@ -74,7 +75,16 @@ def xr_mode(folder=Path('/var/lib/q2')):
     return mode == 'oculus' or mode != 'steamvr' and value('uistyle') != 'steam'
 
 
-def install_layer(oculus, needed, source=HERE, target=LAYER):
+def eye_scale(file=Path('/var/lib/q2/apkscale')):
+    """Size of the picture Quest apps are asked to draw, against SteamVR's; chosen in Settings."""
+    try:
+        value = float(file.read_text())
+    except (OSError, ValueError):
+        return EYE_SCALE
+    return value if .5 <= value <= 1 else EYE_SCALE
+
+
+def install_layer(oculus, needed, source=HERE, target=LAYER, scale=1.0):
     """Oculus mode: the layer offers Meta's extensions.  SteamVR mode: apps with Meta's plugin get it without them, as they
     do not start at all otherwise; every other app talks to SteamVR alone."""
     target.mkdir(exist_ok=True)
@@ -86,6 +96,7 @@ def install_layer(oculus, needed, source=HERE, target=LAYER):
     data = json.loads((source / manifest.name).read_text())
     if not oculus:
         data['api_layer'].pop('instance_extensions', None)
+    data['q2_eye_scale'] = scale   # not part of the format: the layer reads it, the loader does not mind
     manifest.write_text(json.dumps(data, indent=4) + '\n')
     for name in ('libXrApiLayer_Q2_quest.so', manifest.name):
         (target / name).chmod(0o644)
@@ -139,7 +150,7 @@ def launch(path):
     if not steam:
         raise RuntimeError('Steam is not running')
     oculus = xr_mode()
-    install_layer(oculus, found[1] == '1')
+    install_layer(oculus, found[1] == '1', scale=eye_scale())
     print('OpenXR:', 'Oculus mode' if oculus else 'SteamVR mode', flush=True)
     number = app_id(path)
     folder = HOME / 'Applications' / f'q2-{number}'

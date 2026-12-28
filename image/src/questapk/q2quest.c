@@ -14,10 +14,14 @@
  * SteamVR does not have.  Everything they do is here, on top of SteamVR's own calls.  In SteamVR mode the manifest lists none,
  * so no game can switch them on.  What needs Meta's own services (passthrough, room, face and body) is not offered.
  *
+ * Quest games are tuned for Meta's eye size and its foveation.  SteamVR asks for more pixels and has none, so frames took
+ * longer than the display shows them.  The recommended size is made smaller by "q2_eye_scale" of the manifest (apk.py).
+ *
  * Build: clang --target=aarch64-linux-android30 -shared -fPIC -O2 -I<openxr include> q2quest.c -o libXrApiLayer_Q2_quest.so -Wl,-z,defs -llog -lGLESv3 -lm
  */
 #include <math.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -34,6 +38,8 @@ static PFN_xrGetInstanceProperties next_properties;
 static PFN_xrCreateSwapchain next_swapchain;
 static PFN_xrAcquireSwapchainImage next_acquire;
 static PFN_xrCreateReferenceSpace next_space;
+static PFN_xrEnumerateViewConfigurationViews next_views;
+static float eye_scale = 1;
 #define MAX_PLAIN 32
 static XrSwapchain plain[MAX_PLAIN];   /* made as sRGB, asked for as RGBA8 */
 static unsigned plain_count;
@@ -421,6 +427,38 @@ static XRAPI_ATTR XrResult XRAPI_CALL get_properties(XrInstance instance, XrInst
    return r;
 }
 
+/* "q2_eye_scale": 0.9 in the manifest, which is mounted into the container; 1 without it */
+static float read_scale(void)
+{
+   char text[4096];
+   float scale = 1;
+   FILE *f = fopen("/vendor/etc/openxr/1/api_layers/implicit.d/XrApiLayer_Q2_quest.json", "r");
+   if (!f)
+      return 1;
+   text[fread(text, 1, sizeof text - 1, f)] = 0;
+   fclose(f);
+   const char *at = strstr(text, "\"q2_eye_scale\"");
+   if (!at || sscanf(at, "\"q2_eye_scale\" : %f", &scale) != 1 || !(scale >= 0.5f && scale <= 1))
+      return 1;
+   return scale;
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL list_views(XrInstance instance, XrSystemId system, XrViewConfigurationType type,
+                                                 uint32_t capacity, uint32_t *count, XrViewConfigurationView *views)
+{
+   XrResult r = next_views(instance, system, type, capacity, count, views);
+   if (XR_SUCCEEDED(r) && capacity && views && count)
+      for (uint32_t i = 0; i < *count; i++) {   /* multiples of 32: whole tiles of compressed images */
+         uint32_t w = views[i].recommendedImageRectWidth, h = views[i].recommendedImageRectHeight;
+         views[i].recommendedImageRectWidth = (uint32_t) (w * eye_scale / 32 + 0.5f) * 32;
+         views[i].recommendedImageRectHeight = (uint32_t) (h * eye_scale / 32 + 0.5f) * 32;
+         if (!i)
+            __android_log_print(ANDROID_LOG_INFO, "q2quest", "eye size %ux%u -> %ux%u", w, h,
+                                views[i].recommendedImageRectWidth, views[i].recommendedImageRectHeight);
+      }
+   return r;
+}
+
 static XRAPI_ATTR XrResult XRAPI_CALL create_swapchain(XrSession session, const XrSwapchainCreateInfo *info, XrSwapchain *out)
 {
    XrSwapchainCreateInfo copy = *info;
@@ -512,6 +550,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL get_proc(XrInstance instance, const char *
       *function = (PFN_xrVoidFunction) create_swapchain;
       return XR_SUCCESS;
    }
+   if (next_views && eye_scale < 1 && !strcmp(name, "xrEnumerateViewConfigurationViews")) {
+      *function = (PFN_xrVoidFunction) list_views;
+      return XR_SUCCESS;
+   }
    if (next_acquire && !strcmp(name, "xrAcquireSwapchainImage")) {
       *function = (PFN_xrVoidFunction) acquire_image;
       return XR_SUCCESS;
@@ -539,6 +581,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL create_instance(const XrInstanceCreateInfo
    next_swapchain = NULL;
    next_acquire = NULL;
    next_space = NULL;
+   next_views = NULL;
+   eye_scale = read_scale();
    plain_count = 0;
    memset(on, 0, sizeof on);
    next_haptic = NULL; next_stop = NULL; next_end = NULL; next_destroy = NULL; next_system = NULL;
@@ -577,6 +621,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL create_instance(const XrInstanceCreateInfo
       next_proc(*instance, "xrCreateSwapchain", (PFN_xrVoidFunction *) &next_swapchain);
       next_proc(*instance, "xrAcquireSwapchainImage", (PFN_xrVoidFunction *) &next_acquire);
       next_proc(*instance, "xrCreateReferenceSpace", (PFN_xrVoidFunction *) &next_space);
+      next_proc(*instance, "xrEnumerateViewConfigurationViews", (PFN_xrVoidFunction *) &next_views);
       next_proc(*instance, "xrApplyHapticFeedback", (PFN_xrVoidFunction *) &next_haptic);
       next_proc(*instance, "xrStopHapticFeedback", (PFN_xrVoidFunction *) &next_stop);
       next_proc(*instance, "xrDestroySession", (PFN_xrVoidFunction *) &next_end);

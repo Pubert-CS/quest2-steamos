@@ -63,3 +63,6 @@ _init = (root / 'image/src/init/init').read_text(encoding='utf-8', errors='repla
 _f.write_text('a\n' + rt.OLDSPEAKER + rt.SINK + '\nb\n'); assert rt.speaker(_f) and _f.read_text() == 'a\n' + rt.SPEAKER + rt.SINK + '\nb\n'
 _f.write_text('x ' + rt.WAIT + ' y'); assert rt.late(_f) and _f.read_text() == 'x ' + rt.EARLY + ' y' and not rt.late(_f)
 print('speaker: ok')
+# Android's sound service: its rule is written once
+_c = _f.with_name('pulse') / 'a.conf'; assert rt.android_sound(_c) and 'Waydroid' in _c.read_text() and not rt.android_sound(_c)
+print('android sound: ok')

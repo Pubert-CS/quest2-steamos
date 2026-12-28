@@ -120,9 +120,24 @@ def late(path=Path('/usr/bin/q2audio')):
         tmp=path.with_name(path.name+'.new');tmp.write_text(s.replace(WAIT,EARLY));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
         return True
     except OSError as e:print('Speaker:',e,flush=True);return False
+PULSE="""# Android's sound service (Lepton) writes 120 frames at a time.  With the usual 256 it never slept: 80 to 90 % of a core.
+pulse.rules = [
+    {   matches = [ { application.name = "Waydroid" } ]
+        actions = { update-props = { pulse.min.req = 120/48000, pulse.min.quantum = 256/48000 } }
+    }
+]
+"""
+def android_sound(path=Path('/etc/pipewire/pipewire-pulse.conf.d/50-q2-android.conf')):
+    try:
+        if path.exists() and path.read_text()==PULSE:return False
+        path.parent.mkdir(parents=True,exist_ok=True)
+        tmp=path.with_name(path.name+'.new');tmp.write_text(PULSE);tmp.chmod(0o644);os.replace(tmp,path)
+        return True
+    except OSError as e:print('Android sound:',e,flush=True);return False
 def main():
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
     if late():print('Speaker: no longer 30 s late',flush=True)
+    if android_sound():print('Android sound: no longer busy all the time',flush=True)
     if len(sys.argv)>1 and sys.argv[1]=='early':return   # before the desktop, which starts the sound
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)

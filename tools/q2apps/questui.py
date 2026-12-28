@@ -28,6 +28,7 @@ PICTURES=('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov')
 SETTINGS=(('uistyle','Menu style','The menus and bar around you. Restarts SteamVR',(('quest','Quest'),('steam','Steam')),'quest'),
           ('ctlstyle','Controllers','How they look in your hands. Match follows the menu style',(('match','Match'),('quest','Quest'),('steam','Steam')),'match'),
           ('xrmode','Quest app mode','OpenXR for APKs from their next start. Match follows the menu style',(('match','Match'),('oculus','Oculus'),('steamvr','SteamVR')),'match'),
+          ('apkscale','Quest app resolution','For APKs from their next start. Lower runs smoother',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'0.85'),
           ('vrscale','Game resolution','Lower runs smoother, higher looks sharper',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'1.0'),
           ('panelscale','Display sharpness','Size of the finished picture. 100 % costs the most speed',(('100','100 %'),('80','80 %'),('65','65 %')),'80' if Path('/run/q2-panel80').exists() else '65'),
           ('ledlevel','Charging light','Brightness of the light on the headset',(('5','Dim'),('25','Medium'),('100','Bright'),('0','Off')),'5'))
@@ -505,13 +506,13 @@ class Panel:
             self.page=min(self.page,1);pager(2,1)
             if not self.page:
                 for i,(key,name,note,choices,default) in enumerate(SETTINGS):
-                    y=112+88*i;f=hit(X,y,CW,78,('set',key));tile(X,y,CW,78,f,TILE,24,3)
-                    label(X+30,y+35,name,25,TEXT,1);label(X+30,y+63,note,20,SOFT)
+                    y=112+75*i;f=hit(X,y,CW,67,('set',key));tile(X,y,CW,67,f,TILE,22,3)
+                    label(X+30,y+30,name,25,TEXT,1);label(X+30,y+55,note,19,SOFT)
                     v=self.style if key=='uistyle' else self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
-                    rect(g,X+CW-210,y+14,184,50,mix(TILE2,BLUE,f),25);label(X+CW-118,y+47,dict(choices).get(v,v+' %'),23,TEXT,1,160,.5)
+                    rect(g,X+CW-210,y+10,184,47,mix(TILE2,BLUE,f),23);label(X+CW-118,y+42,dict(choices).get(v,v+' %'),23,TEXT,1,160,.5)
                 y=642
                 button(X,y,270,52,'Restart SteamVR',('set','restart'));button(X+290,y,230,52,'Test eye order','eyes')
-                if set(self.asked)-{'ledlevel','uistyle','xrmode'}:label(X+548,y+34,'Restart SteamVR to apply',21,AMBER)
+                if set(self.asked)-{'ledlevel','uistyle','xrmode','apkscale'}:label(X+548,y+34,'Restart SteamVR to apply',21,AMBER)
             else:
                 pos=stat('/run/q2ipdpos');mode=hz='Unknown'
                 for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
