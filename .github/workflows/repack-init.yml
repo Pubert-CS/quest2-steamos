@@ -38,6 +38,7 @@ on:
       - tools/test_q2sleep.py
       - tools/test_boot_memory.py
       - tools/test_q2pcvr.py
+      - tools/test_driver_load.py
       - image/src/pcvr/**
       - image/prebuilt/libq2vdec.so
       - image/src/pcvr/*.spv
@@ -73,6 +74,9 @@ jobs:
 
       - name: Memory and boot time
         run: python3 -B tools/test_boot_memory.py
+
+      - name: SteamVR can load the headset driver
+        run: python3 -B tools/test_driver_load.py
 
       - name: PC VR over the cable
         run: python3 -B tools/test_q2pcvr.py

@@ -38,7 +38,7 @@ if [ -n "$REBUILD" ]; then
   clang --target=aarch64-linux-gnu -shared -nostdlib -fuse-ld=lld -Wl,-soname,libc.so.6 -o out/libc.so.6 src/hmd/libcstub.c
   clang++ --target=aarch64-linux-gnu -O2 -fPIC -shared -nostdlib -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-math-errno \
     -fno-stack-protector -fvisibility=hidden -std=c++17 -isystem src/hmd/stub -Isrc/hmd -fuse-ld=lld -Wl,--version-script=src/hmd/exports.map \
-    -Wl,-soname,driver_q2hmd.so -o out/driver_q2hmd.so src/hmd/driver_q2hmd.cpp out/libc.so.6
+    -mno-outline-atomics -Wl,-z,defs -Wl,-soname,driver_q2hmd.so -o out/driver_q2hmd.so src/hmd/driver_q2hmd.cpp out/libc.so.6
   echo "== q2metapose"
   clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
     -o out/island/q2metapose src/island/metapose.c
