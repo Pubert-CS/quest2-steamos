@@ -49,7 +49,7 @@ def capture(video):
                 view=view[got:]
             return data
         def getframe():
-            source.sendall(b'F')
+            source.sendall(b'V' if video else b'F')
             w,h,p=struct.unpack('<III',readexact(12))
             if not (0<w<=1920 and 0<h<=1832 and w*4<=p<=8192):raise ValueError('Invalid frame')
             frame=readexact(p*h)
@@ -60,7 +60,7 @@ def capture(video):
         args=['ffmpeg','-nostdin','-loglevel','error','-f','rawvideo','-pix_fmt','bgra',
               '-s','%dx%d'%size,'-framerate',str(FPS),'-use_wallclock_as_timestamps','1','-i','pipe:0','-an']
         if video:
-            args+=['-vf','scale=960:916:flags=fast_bilinear,transpose=clock,fps=15','-c:v','libx264',
+            args+=['-vf','scale=960:916:flags=fast_bilinear,setsar=1,transpose=clock,fps=15','-c:v','libx264',
                    '-threads','3','-preset','ultrafast','-crf','23','-pix_fmt','yuv420p',
                    '-movflags','+frag_keyframe+empty_moov','-g','30']
         else: args+=['-vf','transpose=clock,format=rgb24','-frames:v','1']
@@ -73,9 +73,10 @@ def capture(video):
                 if video and (STOP.exists() or now-start>=1800 or shutil.disk_usage(directory).free<512*1024**2): break
                 proc.stdin.write(frame)
                 if not video: break
-                time.sleep(max(0,1/FPS-(time.monotonic()-now)))
                 newsize,frame=getframe()
                 if newsize!=size:break
+                # Budget capture and pipe writes together. Never queue catch-up frames.
+                time.sleep(max(0,1/FPS-(time.monotonic()-now)))
         finally:
             proc.stdin.close()
             rc=proc.wait()

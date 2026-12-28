@@ -24,13 +24,21 @@ def mapping(fd,fb):
     _,_,off=ioctl(fd,0xb3,'IIQ',handle,0,0)
     return w,h//2,p,mmap.mmap(fd,p*(h//2),flags=mmap.MAP_SHARED,prot=mmap.PROT_READ,offset=off)
 
+def copy_frame(buf,w,h,p,video):
+    # The encoder outputs 960x916 before rotation. At native resolution
+    # gather alternate rows directly from scanout, then scale horizontally.
+    if video and (w,h)==(1920,1832):
+        view=memoryview(buf)
+        return h//2,b''.join(view[i:i+p] for i in range(0,h*p,2*p))
+    return h,buf[:]
+
 def serve(conn):
     cache={}
     with open('/dev/dri/card0','rb+',buffering=0) as dev:
         fd=dev.fileno()
         fcntl.ioctl(fd,0x4010640d,struct.pack('<QQ',2,1))
         conn.settimeout(4)
-        while conn.recv(1)==b'F':
+        while (request:=conn.recv(1)) in (b'F',b'V'):
             # SteamVR draws into this buffer again soon after it left the screen, and the display's memory is slow to read
             # (20 to 50 ms): read too late, the picture had black lines.  So start right after a new picture came up, and
             # send only when it is copied.  One more try if that copy was a slow one.
@@ -39,9 +47,9 @@ def serve(conn):
                 while fb==old and time.monotonic()<end:time.sleep(.001);fb=active(fd)
                 if fb not in cache:cache[fb]=mapping(fd,fb)
                 w,h,p,buf=cache[fb]
-                start=time.monotonic();data=buf[:]
+                start=time.monotonic();rows,data=copy_frame(buf,w,h,p,request==b'V')
                 if fb==old or time.monotonic()-start<.034:break
-            conn.sendall(struct.pack('<III',w,h,p))
+            conn.sendall(struct.pack('<III',w,rows,p))
             conn.sendall(data)
             if len(cache)>12:return
 
