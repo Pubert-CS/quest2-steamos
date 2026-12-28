@@ -990,7 +990,11 @@ HOT[35] = ('toggle 45/90 Hz', lambda: setting('vrhz', ['45', '90'], '45', 'VR re
 HOT[18] = ('swap eyes', lambda: setting('eyeswap', ['0', '1'], '0', 'eye swap'))                       # E
 HOT[23] = ('IPD slider position', lambda: setting('ipdpos', ['1', '2', '3'], '2', 'IPD slider position'))  # I
 HOT[24] = ('render scale', lambda: setting('vrscale', ['1.0', '0.85', '0.7', '0.55'], '0.7', 'VR render scale'))   # O
-HOT[16] = ('picture size', lambda: setting('panelscale', ['65', '75', '85', '100'], '65', 'VR picture size (% of the panel; bigger = sharper, slower)'))   # Q (desk-185)
+def cycle_picture_size():
+    quest2 = os.path.exists('/run/q2-panel80')
+    sizes = ['65', '75', '80', '85', '100'] if quest2 else ['65', '75', '85', '100']
+    setting('panelscale', sizes, '80' if quest2 else '65', 'VR picture size (% of the panel; bigger = sharper, slower)')
+HOT[16] = ('picture size', cycle_picture_size)   # Ctrl+Alt+Q
 HOT[25] = ('prediction', lambda: setting('photonms', ['16', '22', '28', '34'], '22', 'VR prediction (ms)'))    # P
 swallow = set(); esc_t = [0.0]
 # Ctrl+Alt hotkeys outside VR are handled here too: Steam's full-screen UI holds the X keyboard, so openbox never sees them
@@ -3314,9 +3318,17 @@ L "eyes: IPD slider position $IPDPOS (Ctrl+Alt+I cycles 1/2/3), eye swap $EYESWA
 L "eyes: eye separation $(cat /var/lib/q2/ipdmm 2>/dev/null || echo 'from the slider') mm (Ctrl+Alt+[ / ] live), picture shift $(cat /var/lib/q2/eyeshift 2>/dev/null || echo 0) px (Ctrl+Alt+; / ' live)"
 VRDIRECT=$(cat /var/lib/q2/vrdirect 2>/dev/null | tr -cd 01 | head -c 1); VRDIRECT=${VRDIRECT:-1}   # desk-141: GPU writes frames straight into the panel buffer (0 = old CPU copy)
 L "display: GPU-direct frames $VRDIRECT (echo 0 > /var/lib/q2/vrdirect for the old CPU copy)"
-# desk-161: the compositor's final (lens-distorted) image at a smaller size, scaled up to the panel by the display
-# engine for free (only when q2kmsd found planes that can scale).  /var/lib/q2/panelscale = percent (default 75; 100 = off)
-PSCALE=$(cat /var/lib/q2/panelscale 2>/dev/null | tr -cd 0-9); PSCALE=${PSCALE:-65}   # desk-185: 75 = smooth 90 fps; 90% ran 60-68 fps, 100% 63-77 (Ctrl+Alt+Q cycles 75/85/100)
+# Quest 2: use the extra frame time at 72 Hz for a sharper final lens pass.
+# Share the session default with Ctrl+Alt+Q without writing a persistent override.
+PDEFAULT=65
+rm -f /run/q2-panel80
+if [ "$PANELHZ" = 72 ] && [ -s /run/q2kms.scale ] &&
+   grep -Eq '(^|[[:space:]])androidboot\.hardware=hollywood([[:space:]]|$)' /proc/cmdline &&
+   tr -d '\000' < /proc/device-tree/model | grep -Eq '^Hollywood( \([^)]+\))?$'; then
+  PDEFAULT=80
+  touch /run/q2-panel80
+fi
+PSCALE=$(cat /var/lib/q2/panelscale 2>/dev/null | tr -cd 0-9); PSCALE=${PSCALE:-$PDEFAULT}
 DISPENV=""
 if [ "$LVL" -lt 5 ] && [ -e /run/q2kms.scale ] && [ "$PSCALE" -ge 40 ] && [ "$PSCALE" -lt 100 ]; then
   # desk-374: height a multiple of 4 too - turnip pads a linear image to 4 rows, and the direct scanout (layer) draws

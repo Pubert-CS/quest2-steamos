@@ -55,7 +55,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `tw`            | `0`     | How a frame gets to the display when `direct` is off or can't be used: `0` = transfer copy, `2` = exact copy by a compute shader, `1` = experimental timewarp (re-aims each frame at the newest head pose; resamples the picture) |
 | `twlate`        | on      | With `tw` = `1`: a missed frame is re-aimed and shown again instead of repeated. `0` = off |
 | `kmstrim`       | `0`     | Drop one frame after this many in a row had to wait behind an unfinished page flip (shortens a stuck flip queue). `0` = never |
-| `panelscale`    | `65`    | The compositor's output size in percent of the panel, scaled up by the display engine for free (`80` = 1536x2928 is sharper and still holds 90 fps; `100` = full size costs about 2 ms of GPU time more) |
+| `panelscale`    | `80` on Quest 2 at 72 Hz, otherwise `65` | Compositor output as a percentage of panel dimensions. The 80% default (1536×2928) requires both Hollywood hardware and model identifiers and working display scaling. Ctrl+Alt+Q cycles sizes. Set `65` for more GPU headroom or `100` for native output. Without scaling support the compositor uses native output. |
 | `vrscale`       | `1.0`   | Render resolution scale of the eye images |
 | `fov`           | `110`   | Size of the rendered view in % of Meta's own, `100` to `130`. More hides the black edges, but the picture gets a little coarser. Restart VR after changing it |
 | `eyeshift`      | `0`     | Moves the two eyes' pictures together (+, toward the nose) or apart (-) by this many panel pixels (forces the copy path) |
