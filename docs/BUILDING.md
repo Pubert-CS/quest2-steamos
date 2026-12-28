@@ -79,6 +79,7 @@ Its kernel and `init` are replaced during the build.
 | Boot script | `image/src/init/init` | copied into the boot image by `build.sh` |
 | SteamVR driver | `image/src/hmd/driver_q2hmd.cpp` | `build-q2tools`, or `REBUILD=1 sh build.sh` |
 | SteamVR display layer | `image/src/layer/q2vrdisplay.c` + the compute shader `q2warp.comp` | `build-q2layer`; copy the result to `image/prebuilt/` |
+| PC VR decoder library | `image/src/pcvr/q2vdec.c` | on the headset: `gcc -O2 -fPIC -shared -o libq2vdec.so q2vdec.c -ldl -lpthread && strip libq2vdec.so`; copy to `image/prebuilt/` |
 | Tracking helpers | `image/src/island/` | `metapose.c` and `host.c` with `build-q2tools` / `REBUILD=1`; `shim.c` needs the Android NDK |
 | Ruby/Proton fix | `image/src/prof/q2rubyfix` (Python) | nothing to build |
 | cabextract | [libmspack](https://github.com/kyz/libmspack) + musl, static aarch64 | prebuilt; see below |

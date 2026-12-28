@@ -1,0 +1,58 @@
+# PC VR over the USB cable
+
+Plug the headset into a Windows PC and SteamVR on that PC shows up in it. The PC runs the game, the headset shows it: Valve's own PC streaming (the one the Steam Frame uses), over a network link on the USB cable. Nothing is installed on the PC. Off by default, and new (desk-441): see [what was tested](#what-was-tested).
+
+## Connecting
+
+**Once:**
+
+1. On the headset, switch it on and restart: `sudo touch /var/lib/q2/pcvr`
+2. On the PC: install Steam and SteamVR, and log in to the **same Steam account** as on the headset.
+3. Plug the headset into the PC with a USB data cable and put it on. The first time, Steam shows a PIN in the headset: type it into the window Steam opens on the PC.
+
+**From then on:** start Steam on the PC and plug in the cable. SteamVR on the PC doesn't have to run, the headset starts it. The picture changes from the headset's own SteamVR to the PC's within a few seconds. Wi-Fi isn't needed.
+
+**To leave:** pull the cable, or end the stream in Steam's menu. The headset's own SteamVR is still running underneath. A stream you end yourself stays ended until the cable is plugged in again.
+
+While a VR game runs on the headset itself, nothing starts by itself.
+
+## If it doesn't start
+
+`q2pcvr status` on the headset shows the state and the last log lines (`/var/log/q2/pcvr.txt`). `q2pcvr start` and `q2pcvr stop` do it by hand.
+
+| The log says | Do this |
+| ------------ | ------- |
+| `Steam on the PC is not ready` | Steam on the PC isn't running, is offline, or has no SteamVR. Steam logs the PC out ("Session Replaced") when the same account logs in elsewhere: restart Steam on the PC |
+| `Steam has not seen Steam on the PC over the cable yet` | Another account on the PC, or Remote Play is switched off in Steam's settings there |
+| `no answer yet (a PIN ...)` | Type the PIN from the headset into Steam on the PC |
+| `the PC did not accept the network function` | Windows 11 has the driver (`UsbNcm Host Device`). Windows 10 may not; the serial shell keeps working |
+
+- **No sound:** check the headset's volume first (volume buttons).
+- **Play area:** the PC gets a made-up play area of 4 x 4 m around the headset's origin, because SteamVR on the PC doesn't start a headset without one. **It doesn't know your walls.**
+- **Security:** while PC VR is switched on, Steam on the headset opens its debug port (8080, on the headset itself only). Every program on the headset can control Steam through it.
+
+## How it works
+
+| Part | What it does |
+| ---- | ------------ |
+| `q2usbnet` | Adds a network adapter (NCM) to the USB gadget, next to the serial shell. Headset 10.86.200.233, PC 10.86.200.234 by DHCP, without a gateway, so the PC's internet stays where it is |
+| `q2pcvr` | The service: follows the cable, asks Steam to stream (the same steps as its "Stream VR" button), ends the stream when the cable is out for 5 s, gives the user access to the decoder, sets up the microphone |
+| `vrlink-env.sh` | Hooked into Valve's `run_vrlink.sh`: GPU driver, decoder library, and the USB address first |
+| `libq2vdec.so` | Lets Valve's client, written for the mainline Linux video decoder interface, use the Quest's decoder (`msm_vidc`). Also starts a new decoder session underneath when the size changes or the decoder's firmware crashes; Valve's client doesn't notice |
+| `driver_q2hmd.so` | With the setting: frame rate and play area as the PC wants them |
+| `libq2vrdisplay.so` | Lets go of shared textures nobody uses any more. SteamVR's compositor keeps every one for good; with the decoder's pictures, the headset ran out of memory after a few streams. `/var/lib/q2/nofdclean` switches this off |
+
+Decoder test: `image/src/pcvr/test_q2vdec.c` (run on the headset, with random restarts, lost and damaged pictures). Everything that needs no headset: `tools/test_q2pcvr.py`.
+
+## What was tested
+
+On one Quest 2 with a Windows 11 PC, a USB 2 connection (480 Mbit/s), 72 Hz, **with the headset lying on a desk**:
+
+- Starts by itself after a cold boot, after plugging in, with SteamVR closed on the PC, and with Wi-Fi off.
+- The PC sees the headset with live head poses (about 400 a second) and two tracked controllers.
+- Of the 451 frames in one stretch, 413 were shown without a problem (counted by SteamVR on the PC). With nobody wearing the headset, SteamVR then goes to standby.
+- Cable off and on again (simulated in the headset) during a stream: ended after 5 s, the headset's SteamVR went on, streaming again 2 s after the PC was back.
+- Decoding: 10 ms median for 1536 x 6144. It recovers from a crash of the decoder's firmware in about 60 ms, plus the wait for the next full picture.
+- Network over the cable: 330 to 370 Mbit/s, 0.7 ms there and back.
+
+**Not tested:** anything seen through the lenses, a game, buttons, sticks and vibration on the PC, sound and microphone by ear, sleep during a stream, 90 Hz, USB 3, Windows 10, and the delay from movement to picture.

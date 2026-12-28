@@ -110,6 +110,10 @@ Every game goes through `q2launchwrap`. It removes the port's layer settings fro
 - **Slot repair:** `fastboot flash boot_a` clears the slot's priority in the partition table, and the headset may then stay in fastboot. The 2.10 images restore it at every start with `q2gptfix_boot_a`, which writes only that field.
 - Sound: the speakers run through the Kona sound modules (`q2audio.tar.gz`), with the audio DSP's firmware read from the headset's own partitions.
 
+## PC VR (USB cable)
+
+With `/var/lib/q2/pcvr`, `q2pcvr` adds a network link to the USB gadget and has Steam stream SteamVR from the PC with Valve's own client (`vrlink`), which runs as an app inside the headset's SteamVR. `libq2vdec.so` translates between the mainline video decoder interface that client expects and Qualcomm's `msm_vidc`. The parts and what was tested: [PCVR.md](PCVR.md).
+
 ## Android apps (Lepton)
 
 Lepton is Valve's Android container (rootless podman). For it, the port adds `fuse-overlayfs` 1.18 (the 2.x Rust version needs `openat2`, which kernel 4.19 doesn't have), user access to `/dev/ashmem`, and the GPU as `/dev/kgsl-3d0` inside the container. It also swaps in a GPU driver built for Android (the originals are kept as `*.valve`).

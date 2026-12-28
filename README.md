@@ -26,6 +26,7 @@ Last tested build: **desk-403** (November 2026).
 | Sound                                                   | Works                        | Speakers through the Kona sound modules; the volume buttons change the level                          |
 | Power menu                                              | Works                        | Shut down and Restart in Steam's power menu                                                            |
 | SSH over Wi-Fi                                          | Works (opt-in)               | Put public keys in `/var/lib/q2/authorized_keys` ([SETTINGS.md](docs/SETTINGS.md))                    |
+| PC VR over the USB cable                                | New, off by default          | SteamVR games from a Windows PC. Streams, but nobody has worn it yet ([PCVR.md](docs/PCVR.md))        |
 | Sleep                                                   | Standby, not tested on a headset yet | Power button tap or Steam's Sleep: screen, sound, GPU, Steam and games off, any button wakes it. The kernel stays awake; real suspend is an unverified experiment - see [SLEEP.md](docs/SLEEP.md) |
 | Android apps (VRChat through Lepton)                    | Partly                       | Steam-launched Android apps run on their own network as on the Steam Frame: VRChat in VR and online, Open Brush at 72 fps. Memory is tight with VRChat |
 | Linux x86 games (through FEX)                           | Not tested                   | Windows x86 games do run through FEX inside Proton                                                     |
@@ -58,6 +59,7 @@ Read these before flashing anything.
 | [docs/BUILDING.md](docs/BUILDING.md)               | Rebuilding everything: kernel, GPU driver, boot image                     |
 | [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)       | How the pieces fit together: boot, display, tracking, GPU, Steam          |
 | [docs/PROTON.md](docs/PROTON.md)                   | Running Windows games, the Ruby fix, game logs                            |
+| [docs/PCVR.md](docs/PCVR.md)                       | PC VR from a Windows PC over the USB cable                                |
 | [docs/SETTINGS.md](docs/SETTINGS.md)               | Switches that turn features on and off without rebuilding                 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Getting logs, common problems, recovery                                   |
 | [docs/ROADMAP.md](docs/ROADMAP.md)                 | What comes next, including kexec for locked headsets                      |

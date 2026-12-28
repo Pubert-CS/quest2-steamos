@@ -463,6 +463,7 @@ def main():
         'usr/share/q2vr/q1q2_touch/q2_touch_legacy_bindings.json': ((BASE / 'src/resources/input/q2_touch_legacy_bindings.json').read_bytes(), 0o100644),
         'sbin/q2gptfix_boot_a': (GPTFIX_BIN.read_bytes(), 0o100755),
         'usr/bin/q2charge': ((ROOT / 'image/prebuilt/q2charge').read_bytes(), 0o100755),
+        'usr/share/q2vr/libq2vdec.so': ((ROOT / 'image/prebuilt/libq2vdec.so').read_bytes(), 0o100755),   # desk-441: PC VR
     }
 
     init_base = pba.patch_init(merge_main_init(prod_init))

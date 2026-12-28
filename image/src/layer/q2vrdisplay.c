@@ -2166,6 +2166,78 @@ static VKAPI_ATTR void VKAPI_CALL q_CmdWaitEvents2(VkCommandBuffer cb, uint32_t 
 static VKAPI_ATTR void VKAPI_CALL q_CmdWaitEvents2KHR(VkCommandBuffer cb, uint32_t ne, const VkEvent *ev, const VkDependencyInfo *di)
 { struct dev *d = dev_of(cb); wait2(d, d->CmdWaitEvents2KHR, cb, ne, ev, di); }
 
+// ---- desk-441: shared textures of programs that are gone (vrcompositor) ----
+// SteamVR's compositor receives every shared texture twice as a dma-buf and keeps both descriptors for good, also when the
+// program that made it has ended.  The PC streaming client (vrlink) shares 16 decoder pictures of up to 14 MB each and makes
+// new ones at every size change: about 2 GB were gone after a few streams, and the headset ran out of memory.
+// A buffer that only we still hold (as many users as we have descriptors: no import, no other process) and whose maker has
+// ended, or is vrlink, is let go after two looks 5 s apart.  The descriptor numbers stay taken (/dev/null): SteamVR may
+// still close them.  /var/lib/q2/nofdclean: off
+extern int dup3(int, int, int);
+struct fdc { char name[24]; int fd, users, gone, n; };
+static struct fdc g_fdc[2048]; static char g_fdc_was[512][24]; static int g_fdc_nwas;
+static int fdc_gone(const char *maker)      // "ion-system-<pid>-<program>"
+{
+	const char *q = strstr(maker, "ion-system-"); if (!q) return 0;
+	q += 11; int pid = 0; while (*q >= '0' && *q <= '9') pid = pid * 10 + (*q++ - '0');
+	if (!pid || *q != '-' || pid == getpid()) return 0;
+	if (strstr(q, "vrlink")) return 1;
+	char pth[40]; snprintf(pth, sizeof pth, "/proc/%d/comm", pid);
+	int f = open(pth, Q_O_CLOEXEC); if (f >= 0) { close(f); return 0; }
+	return 1;
+}
+static int fdc_link(int fd, char *name)     // the dma-buf's name behind a descriptor; 0: something else
+{
+	char pth[40], t[64]; snprintf(pth, sizeof pth, "/proc/self/fd/%d", fd);
+	long n = readlink(pth, t, sizeof t - 1); if (n < 9) return 0;
+	t[n] = 0; if (strstr(t, "/dmabuf:") != t || n - 8 >= 24) return 0;
+	memcpy(name, t + 8, n - 7); return 1;
+}
+static int fdc_info(int fd, struct fdc *e)
+{
+	char pth[40], b[400]; snprintf(pth, sizeof pth, "/proc/self/fdinfo/%d", fd);
+	int f = open(pth, Q_O_CLOEXEC); if (f < 0) return 0;
+	long n = read(f, b, sizeof b - 1); close(f); b[n > 0 ? n : 0] = 0;
+	const char *c = strstr(b, "count:"), *m = strstr(b, "exp_name:"); if (!c || !m) return 0;
+	for (c += 6; *c == '\t' || *c == ' '; c++) {}
+	for (e->users = 0; *c >= '0' && *c <= '9'; c++) e->users = e->users * 10 + (*c - '0');
+	e->gone = fdc_gone(m); return 1;
+}
+static int fdc_scan(void)                   // -> descriptors let go
+{
+	void *dir = opendir("/proc/self/fd"), *de; int n = 0, nw = 0, freed = 0; static char was[512][24]; if (!dir) return 0;
+	while (n < 2048 && (de = readdir(dir))) {
+		const char *nm = (const char *)de + 19; if (nm[0] < '0' || nm[0] > '9') continue;
+		int fd = 0; while (*nm) fd = fd * 10 + (*nm++ - '0');
+		if (fdc_link(fd, g_fdc[n].name) && fdc_info(fd, &g_fdc[n])) g_fdc[n++].fd = fd;
+	}
+	closedir(dir);
+	for (int i = 0; i < n; i++) { g_fdc[i].n = 0; if (g_fdc[i].gone) for (int k = 0; k < n; k++) g_fdc[i].n += !strcmp(g_fdc[i].name, g_fdc[k].name); }
+	int nul = open("/dev/null", Q_O_RDWR | Q_O_CLOEXEC); if (nul < 0) return 0;
+	for (int i = 0; i < n; i++) {
+		struct fdc *e = &g_fdc[i]; if (!e->gone || e->users != e->n) continue;
+		int seen = 0; for (int k = 0; k < g_fdc_nwas && !seen; k++) seen = !strcmp(g_fdc_was[k], e->name);
+		if (!seen) { if (nw < 512) memcpy(was[nw++], e->name, 24); continue; }
+		char now[24]; if (fdc_link(e->fd, now) && !strcmp(now, e->name) && dup3(nul, e->fd, Q_O_CLOEXEC) >= 0) freed++;
+	}
+	close(nul); memcpy(g_fdc_was, was, sizeof was); g_fdc_nwas = nw;
+	return freed;
+}
+static void *fdc_thread(void *a)
+{
+	(void)a; syscall(140 /*setpriority*/, 0L, 0L, 19L);
+	for (;;) { sleep_ns(5000000000ull); int n = fdc_scan(); if (n) qlog("shared textures: let go of %d descriptors nobody uses any more", n); }
+	return 0;
+}
+static void fdc_start(void)
+{
+	static int once; if (__atomic_exchange_n(&once, 1, __ATOMIC_SEQ_CST)) return;
+	char c[32]; int f = open("/proc/self/comm", 0); long n = f >= 0 ? read(f, c, sizeof c - 1) : 0; if (f >= 0) close(f);
+	c[n > 0 ? n : 0] = 0; if (strstr(c, "vrcompositor") != c) return;
+	if ((f = open("/var/lib/q2/nofdclean", 0)) >= 0) { close(f); return; }
+	qthread t; if (!pthread_create(&t, 0, fdc_thread, 0)) pthread_detach(t);
+}
+
 // ---- desk-394: anisotropic filtering cap (vrcompositor) ----
 // SteamVR asks for 16x anisotropic filtering on its samplers.  Looking at Aurora's floor (a surface at a steep angle that
 // fills most of the view) with the laser on, the compositor's GPU time went over the frame budget; looking up, or with
@@ -3064,6 +3136,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL q_CreateDevice(VkPhysicalDevice pd, const 
 		r = create(pd, &c2, a, out);
 	}
 	if (r) { qlog("vkCreateDevice failed below the layer: %d", (int)r); return r; }
+	fdc_start();   // desk-441
 	pthread_mutex_lock(&g_lock);
 	struct dev *d = 0;
 	for (int i = 0; i < MAXI; i++) if (!devs[i].key) { d = &devs[i]; break; }

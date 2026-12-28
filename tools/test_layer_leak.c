@@ -86,6 +86,12 @@ int main(void)
 	P(BindImageMemory, ok) P(BindBufferMemory, ok) P(MapMemory, mapmem) P(AllocateCommandBuffers, cmds) P(BeginCommandBuffer, ok) P(EndCommandBuffer, ok)
 	P(CmdPipelineBarrier, none) P(CmdCopyImageToBuffer, none) P(CmdBindPipeline, none) P(CmdBindDescriptorSets, none) P(CmdDispatch, none) P(DeviceWaitIdle, ok)
 	P(WaitForFences, ok) P(ResetFences, ok) P(GetMemoryFdPropertiesKHR, fdprops) P(GetImageSubresourceLayout, layout) P(AllocateDescriptorSets, ok) P(UpdateDescriptorSets, none)
+	char mk[80]; int gone = 4000000;   // desk-441: whose shared textures may go (process numbers end at 4194304)
+	snprintf(mk, sizeof mk, "exp_name:\tion-system-%d-game\n", getpid()); CHECK(!fdc_gone(mk), "%s", mk);
+	CHECK(!fdc_gone("exp_name:\tion-system-1-steam\n"), "a running program's"); CHECK(!fdc_gone("exp_name:\tdrm\n"), "the display's");
+	CHECK(fdc_gone("exp_name:\tion-system-1-vrlinkrunthread\n"), "vrlink's go while it runs");
+	snprintf(mk, sizeof mk, "exp_name:\tion-system-%d-game\n", gone); CHECK(fdc_gone(mk), "%s", mk);
+	{ int f0 = entries("/proc/self/fd"); CHECK(fdc_scan() == 0 && fdc_scan() == 0 && entries("/proc/self/fd") == f0, "%s", "nothing to let go"); }
 	const char *tw = getenv("Q2VR_TW");   // run once without and once with Q2VR_TW=1 (the setting is read once per process)
 	for (int k = 0; k < 10; k++) { cycle(&d, "SteamVR closes first", 1, 0, 0); cycle(&d, "q2kmsd closes first", 1, 1, 0); cycle(&d, "no q2kmsd", 0, 0, 0); }
 	int n; for (n = 1; ; n++) { cycle(&d, "failed creation", 1, 0, n); if (calls < n) break; }
