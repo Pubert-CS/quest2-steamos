@@ -92,7 +92,7 @@ Steam is started the way the Steam Frame starts it:
 2. **gamescope** runs with its OpenVR backend: `--backend openvr --vr-overlay-key valve.steam.gamepadui.fallback --vr-app-overlay-key valve.steam.desktopgame ...`. Steam's interface and every flat game window become SteamVR overlays. Don't add `--allow-deferred-backend`: here gamescope starts after SteamVR, and that option makes it abort.
 3. **Steam** runs with `-gamepadui -vrgamepadui -deckard -steamdeck -steamos3 -cef-force-gpu -cef-use-vulkan`. Its web interface draws with Vulkan on the GPU (ANGLE). The log line "Disabling GPU acceleration due to runtime detect" is harmless.
 
-CPU placement: Steam on cores 0–5, its web interface on 2–6, and the SteamVR compositor on 6–7, where it goes first. Games run on 2–7, their three busiest threads on 4–7. VR games render only as many pixels as they can keep up with; that is measured per game (`gamescale` in [SETTINGS.md](SETTINGS.md)). On the Quest 2, cores 0–3 are the slow ones, 4–6 the big ones, and 7 the fastest.
+CPU placement: Steam on cores 0–5, its web interface on 2–6, and the SteamVR compositor on 6–7, where it goes first. The kernel's helper threads stay off 6–7, and idle cores only doze while SteamVR runs, so they wake up at once. Games run on 2–7, their three busiest threads on 4–7. VR games render only as many pixels as they can keep up with; that is measured per game (`gamescale` in [SETTINGS.md](SETTINGS.md)). On the Quest 2, cores 0–3 are the slow ones, 4–6 the big ones, and 7 the fastest.
 
 Every game goes through `q2launchwrap`. It removes the port's layer settings from the game's environment, applies the Proton fixes and saves the game's Proton log ([PROTON.md](PROTON.md)).
 

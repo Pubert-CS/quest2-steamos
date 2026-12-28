@@ -27,7 +27,7 @@ Files bigger than 2 MB are left off the drive and listed in `skipped-files.txt`.
 | `buttons.txt`                                | Power and volume button presses                                                                   |
 | `steam-frameid.txt`                          | What Steam's namespace replaced (Frame identity, blocked firmware updaters)                       |
 | `journal-warnings.txt`                       | Warnings and errors from the system journal                                                       |
-| `metapose.txt`, `island-test.txt`          | Meta tracker status                                                                               |
+| `metapose.txt`, `island-test.txt`          | Meta tracker status. `metapose.txt`, `ctlinput.txt` and `kmsd.txt` are in memory; `metapose-copy.txt` etc. are the copies on the storage, for after a crash |
 | `state-now.txt`                              | Running processes and memory when the logs were collected                                         |
 
 ## Common problems

@@ -73,6 +73,9 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `nozramtune`    | off     | Keep SteamOS's own zram (half of RAM) instead of zram = RAM with zstd and `swappiness` 100. The boot argument `q2_zram=<percent>` (from the locked-headset installer app) sets the size instead; `q2_zram=0` turns zram off |
 | `readahead` (KB) | `128` | How much btrfs reads around a missing piece of a file. `4096` = btrfs' own value, as before desk-448: large files may load faster, but with little free memory programs push each other out. Restart to apply |
 | `noidlereclaim` | off | Don't compress the memory of idle programs when less than 1.5 GB is available (`q2shmclean`; what it did is in `/var/log/q2/shmclean.txt`) |
+| `nofastwake` | off | Let idle CPU cores sleep deeply while SteamVR runs, as before desk-450: they then take up to 1 ms (6.6 ms when all sleep) to wake up, but the headset uses a little less battery and stays a little cooler. In sleep mode they always may. Takes effect within 5 s |
+| `noschedtune` | off | Keep the kernel's own scheduling groups (priorities then only count inside one session, so the compositor and tracker don't go before Steam and games) and its larger write bursts. Restart to apply |
+| `noworkerpin` | off | Let the kernel's helper threads (disk checksums, writing, freeing memory) run on the compositor's cores 6 and 7 too, and the GPU's "done" messages on slow cores. Restart to apply |
 | `rpmerge`       | off     | Merge the compositor's one-draw render passes (from Quest1-SteamOS). Leave it off with KGSL: it made frames much slower |
 | `deskres` (`WxH`) | `1280x720` | Resolution of the desktop view ("+" in Steam) |
 | `vrenv`         | none    | Shell lines sourced before SteamVR starts, to add environment variables (for profiling) |

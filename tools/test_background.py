@@ -23,7 +23,17 @@ with tempfile.TemporaryDirectory() as t:
     x.step()
     six, big = list(range(6)), [4, 5, 6]
     assert put == {10: [6, 7], 11: [6, 7], 20: six, 30: [2, 3, 4, 5, 6], 40: [2, 3, 4, 5, 6], 41: big, 42: [2, 3, 4, 5, 6], 50: [0, 1, 2, 3]}, put
-    assert first == {10: -10, 11: -10}, 'only the compositor goes first'
+    assert first == {10: -10, 11: -10} and not x.awake(), 'only the compositor goes first'
+    proc(80, b'/opt/steamvr/bin/linuxarm64/vrserver\0--keepalive\0', t81='x'); x.step()
+    assert first == {10: -10, 11: -10, 80: -5, 81: -5} and 80 not in put, 'then vrserver, on any core'
+    # desk-450: idle cores only doze while SteamVR runs, not while sleep mode has stopped it
+    for st, want in (('S', True), ('T', False), ('Z', False), ('R', True)):
+        open(os.path.join(t, '10', 'stat'), 'w').write('10 (a) b) %s 1 1' % st); assert x.awake() == want, st
+    dev = os.path.join(t, 'dev'); off = os.path.join(t, 'off'); open(dev, 'wb').close(); z = m['Doze'](dev, off)
+    z.set(True); f = z.f; z.set(True); assert z.f is f and not f.closed and open(dev, 'rb').read() == (100).to_bytes(4, 'little'), 'kept open'
+    z.set(False); assert f.closed and z.f is None
+    z.set(True); open(off, 'w').close(); z.set(True); assert z.f is None, 'the setting works at once'
+    os.remove(off); z = m['Doze'](os.path.join(t, 'none', 'x'), off); z.set(True); assert z.f is None, 'no such file: goes on'
     calls.clear(); x.step(); assert calls == [], 'nothing new: nothing done'
     proc(10, b'/opt/steamvr/bin/linuxarm64/vrcompositor\0', t12='new'); x.step(); assert calls == [12], 'a new thread'
     calls.clear(); proc(60, S + b'steamwebhelper\0'); y = new(); y.step(); proc(70, b'/x/vrcompositor\0'); calls.clear(); y.step(); assert calls == [70], 'a script that became a program'
@@ -205,3 +215,36 @@ for unit in ('q2shmclean', 'q2klog', 'q2leptonlog', 'q2vraffinity', 'q2pcvr run'
 assert 'taskset -c 0-7 /usr/bin/q2vrrelay' in init, 'the relay of Android games may use every core'
 assert 'STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xfc ' in init and 'AFFINITY_LIST=0x7c' not in init, 'games may use the fastest core'
 print('ok: small cores')
+
+# desk-450: logs of real-time programs in memory, copies on the flash
+b = init[init.index('  mkdir -p $NR/var/log/q2\n  for n in metapose'):]; b = b[:b.index('\n  done\n') + 8]
+k = init[init.index('  [ -f /run/q2kmsd.txt ] &&'):]; k1 = k[:k.index('\n') + 1]; k = k[k.index('  for f in metapose ctlinput; do'):]; k2 = k[:k.index('\n  done\n') + 8]
+if os.name == 'posix':
+    import subprocess
+    with tempfile.TemporaryDirectory() as t:
+        L = t + '/var/log/q2/'; os.makedirs(L); os.mkdir(t + '/run'); sh = lambda c: subprocess.run(['sh', '-c', 'NR=%s; D=%s\n%s' % (t, L, c.replace('/run/', t + '/run/'))], check=False)
+        open(L + 'metapose.txt', 'w').write('old boot'); sh(b); sh(b)
+        assert open(L + 'metapose-copy.txt').read() == 'old boot' and all(os.path.islink(L + n + '.txt') for n in ('metapose', 'ctlinput', 'kmsd'))
+        with open(L + 'metapose.txt', 'w') as f: f.write('newest state at 1\n' + 'x' * 1500000 + '\nend\n')      # a program writes through the link
+        open(L + 'kmsd.txt', 'w').write('kmsd: 1'); size = os.path.getsize(t + '/run/q2metapose.txt'); before = os.stat(t + '/run/q2metapose.txt').st_blocks
+        sh(k1 + k2); sh(k1 + k2); d = open(t + '/run/q2metapose.txt', 'rb').read()
+        assert open(L + 'kmsd-copy.txt').read() == 'kmsd: 1' and open(L + 'metapose-copy.txt').read().endswith('x\nend\n') and os.path.getsize(L + 'metapose-copy.txt') == 200000
+        assert len(d) == size and d.startswith(b'newest state at 1\n') and d.endswith(b'x\nend\n'), 'start, end and length stay'
+        assert subprocess.run(['grep', '-q', 'newest state at', L + 'metapose.txt']).returncode == 0, 'the tracker script still finds its line'
+        assert os.stat(t + '/run/q2metapose.txt').st_blocks < before, 'the memory of the middle is given back'
+    print('ok: logs in memory')
+    # the log receiver: every line arrives, the file with the newest lines is not written all the time but is there at the end
+    import signal, socket, struct, time
+    with tempfile.TemporaryDirectory() as t:
+        p = subprocess.Popen([sys.executable, '-B', os.path.join(R, 'image/src/island/q2logd.py'), t + '/s', t + '/o'])
+        for _ in range(100):
+            if os.path.exists(t + '/s'): break
+            time.sleep(.05)
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); time.sleep(.2); c.connect(t + '/s')
+        for i in range(300): c.send(struct.pack('<BHII', 0, 7, 1, 5000000) + b'\x04tag\0line %d\0' % i)
+        time.sleep(2.5); got = open(t + '/o').read().splitlines()
+        assert len(got) == 300 and got[-1].endswith('I tag: line 299') and '.005 ' in got[0], got[-1:]
+        assert not os.path.exists(t + '/o.tail'), 'not every 2 s'
+        c.send(struct.pack('<BHII', 0, 7, 1, 0) + b'\x04tag\0last\0'); time.sleep(.2); p.send_signal(signal.SIGTERM); assert p.wait(5) == 0
+        for n in ('o', 'o.tail'): got = open(t + '/' + n).read().splitlines(); assert len(got) == 301 and got[-1].endswith('last'), n
+    print('ok: q2logd')

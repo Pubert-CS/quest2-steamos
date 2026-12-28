@@ -538,6 +538,21 @@ PKRULE
     # whole process then hangs in do_exit until a reboot.
     printf 'kernel.core_pipe_limit = 0\n' > $NR/etc/sysctl.d/90-q2-coredump.conf
   fi
+  # desk-450: priorities that count.  With autogroup (this kernel's default) "nice" only orders the programs of one session: the
+  # compositor's and the tracker's -10 did nothing against Steam and a game, which are sessions of their own.  And at most 256 MB
+  # wait to be written, 64 MB until writing starts (a share of all memory before): no long writes in one go during a download.
+  # Off: /var/lib/q2/noschedtune
+  if [ -e "$NR/var/lib/q2/noschedtune" ]; then rm -f $NR/etc/sysctl.d/90-q2-sched.conf
+  else
+    mkdir -p $NR/etc/sysctl.d
+    printf 'kernel.sched_autogroup_enabled = 0\nvm.dirty_background_bytes = 67108864\nvm.dirty_bytes = 268435456\n' > $NR/etc/sysctl.d/90-q2-sched.conf
+  fi
+  # desk-450: logs that real-time programs write are in memory: the pose loop (q2metapose, every 5 s), q2kmsd between two page flips and
+  # the button reader waited for the flash.  The names in /var/log/q2 stay; q2klog keeps copies there (NAME-copy.txt).
+  mkdir -p $NR/var/log/q2
+  for n in metapose ctlinput kmsd; do
+    f=$NR/var/log/q2/$n.txt; [ -f $f ] && [ ! -L $f ] && mv -f $f $NR/var/log/q2/$n-copy.txt; ln -sfn /run/q2$n.txt $f
+  done
   # (c) no GPU/compositor yet: boot to multi-user instead of the graphical (gamescope/steam) session
   if [ "$(getarg q2_target)" != "graphical" ]; then
     ln -sf /usr/lib/systemd/system/multi-user.target $NR/etc/systemd/system/default.target
@@ -1245,6 +1260,14 @@ fi
 # Large files may load a little slower.  /var/lib/q2/readahead = KB (4096 = as before)
 RA=$(cat /var/lib/q2/readahead 2>/dev/null | tr -cd 0-9 | head -c 5); RA=${RA:-128}
 for f in /sys/class/bdi/btrfs-*/read_ahead_kb; do [ -e "$f" ] && { O=$(cat $f); echo $RA > $f; L "read-ahead: $O -> $(cat $f) KB ($f)"; }; done 2>/dev/null
+# desk-450: the kernel's own helpers (disk checksums, writing back, freeing memory) stay off 6-7, the compositor's cores; the ones that
+# tell programs "the GPU is done" run on fast cores (4-5), not wherever there is room.  Off: /var/lib/q2/noworkerpin
+if [ ! -e /var/lib/q2/noworkerpin ]; then
+  WQ=/sys/devices/virtual/workqueue
+  echo 3f > $WQ/cpumask 2>/dev/null; echo 30 > $WQ/kgsl-events/cpumask 2>/dev/null
+  for p in $(pgrep -x 'kswapd0|kcompactd0'); do taskset -pc 0-5 $p >/dev/null 2>&1; done
+  L "kernel workers: $(cat $WQ/cpumask 2>&1), GPU events: $(cat $WQ/kgsl-events/cpumask 2>&1)"
+fi
 # desk-142: memory / cache bus at full speed.  Every frame is copied twice by the CPU (VR: 28 MB GPU->shm, then shm->panel), and
 # those copies were bus-limited (q2blit 320-640 rows/ms while the screen scans 442 rows/ms).  CPU-side bus scalers only (L3,
 # LLCC, DDR); anything GPU / kgsl is left alone.  Off: q2_busperf=0 on the kernel cmdline or echo 0 > /var/lib/q2/busperf
@@ -2655,7 +2678,7 @@ while True:
         while X.XPending(dpy):
             X.XNextEvent(dpy, EV)
         if KSOCK is not None and not kms_poll(0.0): detach()
-        time.sleep(0.05)
+        time.sleep(0.2)
         continue
     if EGLMODE and KSOCK is not None and not kms_poll(0.0):   # q2kmsd dropped us (SteamVR's display took over)
         detach()
@@ -3504,7 +3527,8 @@ n=0; VRS=; while :; do
   [ -f $S/stop ] && { L "stop requested"; STOPREQ=1; break; }
   [ "$T" != 0 ] && [ $n -ge $T ] && break
   # desk-445: its number is known: pgrep looks through every process
-  [ -n "$VRS" ] && [ "$(cat /proc/$VRS/comm 2>/dev/null)" = vrserver ] || VRS=$(pgrep -u $U -x vrserver | head -n 1)
+  c=; [ -n "$VRS" ] && { read -r c < /proc/$VRS/comm; } 2>/dev/null   # desk-450: the shell reads it itself, no program each second
+  [ "$c" = vrserver ] || VRS=$(pgrep -u $U -x vrserver | head -n 1)
   [ -n "$VRS" ] || { L "vrserver exited"; break; }
 done
 T=$n; echo stopping > $S/state
@@ -5671,7 +5695,12 @@ def serve(fd, info):
     vcl = None; vbuf = b''; pending = None; queued = None; onscreen = None
     vr = None   # dict(pair, w, h, fbs, first)
     stuck = False   # the panel may still show a VR buffer (going back to the desktop buffer failed)
-    nflip = 0; nskip = 0; tstat = time.time()
+    nflip = 0; nskip = 0; tstat = time.time(); scan = []
+    # desk-450: what this program uses stays in memory (only that, MCL_ONFAULT): short of memory, a page flip waited until a piece of
+    # it had been read back.  And Python's search for unused objects no longer goes through everything made until here.
+    try: ctypes.CDLL(None).mlockall(7)
+    except Exception: pass
+    import gc; gc.collect(); gc.freeze()
     def vr_commit(k, flags):
         if vr['first']:
             req = pair_req(vr['pair'], vr['fbs'][k], vr['w'], vr['h'])
@@ -5896,9 +5925,12 @@ def serve(fd, info):
             if vcl and time.time() - tstat > 60:
                 P('kmsd: VR flips %d in %.0f s (%.1f/s), %d replaced while waiting' % (nflip, time.time() - tstat, nflip / (time.time() - tstat), nskip))
                 save(False); nflip = 0; nskip = 0; tstat = time.time()
-                if vr and vr.get('kind') == 'vr': desk_blit(True)   # one started since (q2display)
+                if vr and vr.get('kind') == 'vr': scan = os.listdir('/proc')   # is there a new one (q2display)?
             elif not vcl:
-                tstat = time.time(); nflip = 0; nskip = 0
+                tstat = time.time(); nflip = 0; nskip = 0; scan = []
+            if scan:   # desk-450: a few per turn: all ~650 programs in one go took longer than a frame may
+                if vr and vr.get('kind') == 'vr': desk_blit(True, some=scan[-8:])
+                del scan[-8:]
         except Exception as e:
             import traceback
             P('kmsd: loop: %s' % traceback.format_exc()[-600:]); save(); time.sleep(0.5)
@@ -5907,9 +5939,9 @@ def serve(fd, info):
 # (14 MB, ~27 times a second, real-time priority on the cores tracking and SteamVR use: 46 % of a core on a Quest 2).
 # It is stopped until VR lets go of the panel; then it finds what changed meanwhile by itself.  Not the -G blitter: it
 # sleeps until there is a frame, and carries SteamVR's picture when there is no zero-copy.
-def desk_blit(stop, proc='/proc', kill=os.kill):
+def desk_blit(stop, proc='/proc', kill=os.kill, some=None):
     n = 0
-    for d in os.listdir(proc):
+    for d in os.listdir(proc) if some is None else some:
         if not d.isdigit(): continue
         try:
             with open('%s/%s/cmdline' % (proc, d), 'rb') as f: a = f.read().split(b'\0')
@@ -6185,7 +6217,7 @@ UNIT
 # mount namespace + the head tracker); this asks for it through /tmp/q2vr (shared even with Steam's runtime container)
 # and stays alive while SteamVR runs, so Steam shows SteamVR as running and its Stop button ends it.
 S=/tmp/q2vr
-st() { cat $S/state 2>/dev/null || echo stopped; }
+st() { s=; { read -r s < $S/state; } 2>/dev/null; echo "${s:-stopped}"; }
 trap 'touch $S/stop; exit 0' TERM INT HUP
 case "$(st)" in running|starting) ;; *) touch $S/start ;; esac
 n=0; while [ $n -lt 60 ]; do case "$(st)" in running|starting) break;; esac; sleep 0.5; n=$((n+1)); done
@@ -7810,9 +7842,17 @@ cat /dev/kmsg > $D/kmsg-current.log &
 n=0
 while sleep 15; do   # desk-445: was 3 s - each time the flash has to finish writing, and games that load wait for it
   sync $D/kmsg-current.log $D/vrlogs/* 2>/dev/null   # desk-191: VR logs too, so a hard freeze loses at most ~15 s of them
+  # desk-450: in memory, for the programs that must not wait for the flash (see the init); here for after a crash
+  [ -f /run/q2kmsd.txt ] && ! cmp -s /run/q2kmsd.txt $D/kmsd-copy.txt && cp /run/q2kmsd.txt $D/kmsd-copy.txt
   # desk-440: these are in RAM and only ever grew (Steam's web UI writes all day).  Every 5 min: over 8 MB, keep the newest 1 MB
   n=$((n+1)); [ $((n % 20)) = 0 ] || continue
   ls -t /tmp/dumps/*.dmp 2>/dev/null | tail -n +4 | while read -r f; do rm -f "$f"; done   # desk-448: Steam's crash dumps, in memory as well: the newest three stay
+  for f in metapose ctlinput; do
+    [ -f /run/q2$f.txt ] || continue
+    tail -c 200000 /run/q2$f.txt > $D/$f-copy.txt; s=$(stat -c %s /run/q2$f.txt)
+    # gives the memory of the middle back.  Never cut short: the tracker is restarted when the start of metapose.txt is missing
+    [ $s -gt 1000000 ] && fallocate -p -o 131072 -l $((s - 131072 - 262144)) /run/q2$f.txt 2>/dev/null
+  done
   for f in /tmp/q2steam.out /tmp/q2-gpuproc.log /tmp/q2-gpuwarp.log /tmp/q2-blit.log /tmp/q2-xterm.log; do
     [ "$(stat -c %s $f 2>/dev/null || echo 0)" -gt 8000000 ] && { tail -c 1000000 $f > $f.old; truncate -c -s 0 $f; }
   done
@@ -9016,6 +9056,7 @@ declare -A SP RP; SENT=0
 HOSTNS=$(readlink /proc/1/ns/net)
 while :; do
   [ -e /var/lib/q2/lepton_nolog ] && exit 0
+  [ -d /home/steamos/.local/share/Steam/steamapps/common/Lepton ] || { sleep 20; continue; }   # desk-450: no Android apps here
   # cheap check (no podman call): each running container has a conmon process with "-n <name>"
   COPY=; [ $SECONDS -ge ${NEXT:-0} ] && { COPY=1; NEXT=$((SECONDS+30)); }
   RUNNING=$(pgrep -a conmon 2>/dev/null | grep -o -E ' -n lepton-[^ ]+' | cut -c5- | sort -u)
@@ -9229,13 +9270,18 @@ cat > "$NR/usr/bin/q2vraffinity" <<'Q2VRAFF'
 # time.  Now one look at the list of processes, and only new programs and threads are touched; everything again once a minute.
 # desk-446: a game's three busiest threads (it waits for those) on the fast cores 4-7; the scheduler also puts them on the slow
 # ones.  The rest of the game stays on 2-7 (q2steam: STEAM_LAUNCH_WRAPPER_AFFINITY_LIST).  The compositor goes first on 6-7.
+# desk-450: vrserver (tracking, controllers) goes before Steam and games too, on any core.  And while SteamVR runs, idle cores only
+# doze: from deep sleep a fast core takes 1.06 ms to wake up, 6.6 ms when all slept (Qualcomm's kona-pm.dtsi), again and again within a
+# frame of 13.9 ms.  Costs some battery and warmth.  Not in sleep mode (SteamVR is stopped then).  Off: /var/lib/q2/nofastwake
 import os, sys, time
 STEAM, COMP, WEB, UI, SMALL = range(0, 6), range(6, 8), range(2, 7), range(4, 7), range(0, 4)
 GAME, FAST = range(2, 8), range(4, 8); MOST = 3; BUSY = 0.15       # BUSY = part of a core
+FIRST = {'comp': -10, 'server': -5}
 def kind(cmd):
     """what a program is, by its command line (bytes) -> CPUs of its threads, or None: not ours"""
     a = cmd.replace(b' ', b'\0').split(b'\0'); p = a[0]; n = p.rsplit(b'/', 1)[-1]      # Chromium writes its own over it, with spaces
     if n == b'vrcompositor': return 'comp'
+    if n == b'vrserver': return 'server'
     if b'steamrtarm64/steamwebhelper' in p: return 'gpu' if b'--type=gpu-process' in cmd else 'web'
     if p.endswith(b'steamrtarm64/steam'): return 'steam'
     if n.startswith(b'python') and b'/usr/bin/q2vrdash' in a[1:3]: return 'small'
@@ -9274,11 +9320,18 @@ class Places:
                 if not e[0]: continue
                 ts = set(os.listdir('%s/%s/task' % (s.proc, p)))
                 for t in ts - e[2]:
-                    s.put(int(t), cpus(e[0], s.rd(p, 'task', t, 'comm').decode('latin1').strip()))
-                    if e[0] == 'comp': s.nice(int(t), -10)
+                    if e[0] != 'server': s.put(int(t), cpus(e[0], s.rd(p, 'task', t, 'comm').decode('latin1').strip()))
+                    if e[0] in FIRST: s.nice(int(t), FIRST[e[0]])
                 e[2] = ts
             except (OSError, ValueError): e[2] = set()      # gone, or a thread ended meanwhile: again next time
         s.game()
+    def awake(s):
+        """SteamVR runs and is not stopped by sleep mode"""
+        for p in (p for p, e in s.seen.items() if e[0] == 'comp'):
+            try:
+                if s.rd(p, 'stat').rsplit(b')', 1)[1].split()[0] not in (b'T', b't', b'Z'): return True
+            except (OSError, IndexError): pass
+        return False
     def game(s):
         now = s.clock(); dt = now - s.at if s.at is not None else 0; s.at = now; ticks = {}
         for p in (p for p, g in s.games.items() if g):
@@ -9294,10 +9347,23 @@ class Places:
                 if t in s.fast: s.fast.discard(t); s.put(t, GAME)
                 elif set(s.get(t)) >= set(range(2, 7)): s.put(t, FAST); s.fast.add(t)      # else: the game chose its cores itself
             except OSError: pass
+class Doze:
+    """the kernel keeps to the limit for as long as the file is open (microseconds; dozing takes 43 to 51, the next step 531)"""
+    def __init__(s, dev='/dev/cpu_dma_latency', off='/var/lib/q2/nofastwake'): s.dev = dev; s.off = off; s.f = None
+    def set(s, on):
+        on = on and not os.path.exists(s.off)
+        try:
+            if on and not s.f:
+                f = open(s.dev, 'r+b', buffering=0)
+                try: f.write((100).to_bytes(4, 'little'))
+                except OSError: f.close(); raise
+                s.f = f
+            elif s.f and not on: s.f.close(); s.f = None
+        except OSError: pass
 if __name__ == '__main__':
-    x = Places(hz=os.sysconf('SC_CLK_TCK')); told = None
+    x = Places(hz=os.sysconf('SC_CLK_TCK')); told = None; doze = Doze()
     while not os.path.exists('/var/lib/q2/noaffinity'):
-        x.step(); ids = ' '.join(sorted({g for g in x.games.values() if g}))
+        x.step(); doze.set(x.awake()); ids = ' '.join(sorted({g for g in x.games.values() if g}))
         if ids != told:                                         # desk-447: for q2vrdash, which finds the best resolution per game
             with open('/run/q2game.n', 'w') as f: f.write(ids)
             os.replace('/run/q2game.n', '/run/q2game'); told = ids

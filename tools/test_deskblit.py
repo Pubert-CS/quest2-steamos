@@ -30,5 +30,14 @@ with tempfile.TemporaryDirectory() as t:
     row = '0: 00000002 00000000 %s 0001 %s 123 %s\n'
     u.write_text(h + row % ('00010000', '01', di.SOCK) + row % ('00000000', '03', '/run/other')); assert not di.vr_has_panel(u)
     u.write_text(h + row % ('00000000', '03', di.SOCK)); assert di.vr_has_panel(u)
-assert q.count('desk_blit(True)') == 2 and q.count('desk_blit(False)') == 2   # VR ended; q2kmsd started again
+    got.clear(); assert ns['desk_blit'](True, str(t), k, some=['11', '12', 'self', '99']) == 0 and ns['desk_blit'](True, str(t), k, some=['10']) == 1
+    assert got == [(10, 19)], got                            # desk-450: only these programs, gone ones do no harm
+assert q.count('desk_blit(True)') == 1 and q.count('desk_blit(False)') == 2   # VR ended; q2kmsd started again
+# desk-450: the look for a new one, once a minute, takes a few programs per turn of the flip loop, and ends with VR
+part = q[q.index('            if scan:'):]; part = part[:part.index('del scan[-8:]') + len('del scan[-8:]')]
+import textwrap; part = compile(textwrap.dedent(part), 'part', 'exec')
+for vr, want in (({'kind': 'vr'}, 650), ({'kind': 'desktop'}, 0), (None, 0)):
+    seen = []; n = dict(scan=[str(i) for i in range(650)], vr=vr, desk_blit=lambda stop, some: (seen.extend(some), len(some) <= 8 or 1 / 0)); turns = 0
+    while n['scan']: exec(part, n); turns += 1
+    assert len(set(seen)) == len(seen) == want and turns == 82, (len(seen), turns)
 print('deskblit: ok')

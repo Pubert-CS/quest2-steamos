@@ -3,9 +3,10 @@
 # Meta's trackingservice has its own built-in copy of Android's logging code, which sends every log line to the
 # socket /dev/socket/logdw.  Without a log daemon those lines were lost (that is why the tracker's log was nearly
 # empty).  This listens on that socket (inside the island only) and writes the lines to a text file.
-#   * first 8 MB of lines go to <out>; the most recent 6000 lines are always kept in <out>.tail (rewritten every 2 s)
+#   * first 8 MB of lines go to <out>; the most recent 6000 lines are always kept in <out>.tail (rewritten
+#     every 30 s if there are new ones, and at the end; desk-450: was every 2 s, some 300 KB/s to the flash for as long as tracking ran)
 #   * it only receives and writes text; it never sends anything to any program
-import os, socket, struct, sys, time, collections
+import atexit, os, signal, socket, struct, sys, time, collections
 path, out = sys.argv[1], sys.argv[2]
 CAP = 8 * 1024 * 1024
 PRIO = "??VDIWEFS"
@@ -16,8 +17,8 @@ s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
 s.setsockopt(socket.SOL_SOCKET, 16, 1)          # SO_PASSCRED: learn the sending process id
 s.bind(path); os.chmod(path, 0o666)
-f = open(out, "w", buffering=1); written = 0; capped = False
-tail = collections.deque(maxlen=6000); last_tail = 0.0; s.settimeout(1.0)
+f = open(out, "w"); written = 0; capped = False; EVERY = 30.0
+tail = collections.deque(maxlen=6000); last_tail = last_f = time.monotonic(); new = False; s.settimeout(1.0)
 def pname(pid):
     n = NAMES.get(pid)
     if n is None:
@@ -29,6 +30,8 @@ def flush_tail():
     try:
         with open(out + ".tail", "w") as t: t.write("".join(tail))
     except Exception: pass
+def stop(*_): raise SystemExit
+signal.signal(signal.SIGTERM, stop); atexit.register(lambda: new and flush_tail())   # at a normal end the log itself is written by Python
 while True:
     try:
         data, anc, _, _ = s.recvmsg(65536, socket.CMSG_SPACE(12))
@@ -53,9 +56,13 @@ while True:
             for line in (msg.split("\n") or [""]):
                 if not line: continue
                 l = "%s %5d %5d %-14s %s %s: %s\n" % (ts, pid, tid, pname(pid)[:14], p, tg, line)
-                tail.append(l)
+                tail.append(l); new = True
                 if not capped:
                     f.write(l); written += len(l)
                     if written > CAP: f.write("[q2logd: 8 MB reached - only the .tail file keeps the newest lines from here]\n"); capped = True
-    now = time.time()
-    if now - last_tail > 2.0: flush_tail(); last_tail = now
+    now = time.monotonic()
+    if now - last_f > 1.0:
+        last_f = now
+        try: f.flush()
+        except OSError: pass
+    if new and now - last_tail > EVERY: flush_tail(); last_tail = now; new = False
