@@ -97,6 +97,10 @@ def pressed(left,right,previous):
     if not (l or r) or 3 in current:return current,None
     return current,binding(left[:12]+(l,),right[:12]+(r,))
 
+def ask(action):
+    (RUN/'quest-panel.tmp').write_text(action)
+    (RUN/'quest-panel.tmp').replace(RUN/'quest-panel')
+
 def buttons():
     previous=None
     while True:
@@ -111,12 +115,11 @@ def buttons():
             if action:
                 if action in ('photo','record'):
                     if (RUN/'quest-visible').exists():
-                        (RUN/'quest-panel').write_text('close')
+                        ask('close')
                         time.sleep(.25)
                     launch(action)
                 elif action in ('Files','Camera') or (RUN/'quest-visible').exists():
-                    (RUN/'quest-panel.tmp').write_text(action)
-                    (RUN/'quest-panel.tmp').replace(RUN/'quest-panel')
+                    ask(action)
         except (OSError,ValueError,OverflowError):previous=None
         finally:time.sleep(.025)
 

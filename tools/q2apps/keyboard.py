@@ -37,7 +37,7 @@ widgets=[]
 row=0
 col=-1
 upper=False
-fd=int(sys.argv[1]) if len(sys.argv)>1 else None
+fds=[int(a) for a in sys.argv[1:]]
 def draw():
     for i,line in enumerate(widgets):
         for j,b in enumerate(line):
@@ -45,11 +45,17 @@ def draw():
             b.set_label(l.upper() if upper and len(l)==1 else l)
             ctx=b.get_style_context()
             (ctx.add_class if i==row and col in (-1,j) else ctx.remove_class)('pick')
+def in_vr():
+    try:return Path('/tmp/q2vr/state').read_text().strip() in ('running','starting')
+    except OSError:return False
 def toggle():
     global row,col
     show=not win.get_visible()
-    if fd is not None:
-        try:fcntl.ioctl(fd,0x40044590,int(show))
+    # In VR this window would open on the hidden desktop, out of sight, and keep volume up to itself.
+    if show and in_vr():return
+    if fds:
+        # Only volume up is taken over: volume down shares its device with the power button.
+        try:fcntl.ioctl(fds[0],0x40044590,int(show))
         except OSError:pass
     if show:
         row,col=0,-1
@@ -83,7 +89,7 @@ for line in rows:
         strip.pack_start(b,True,True,0)
 down=set()
 chord=None
-def events(*args):
+def events(fd,_):
     global row,col,chord
     for _,_,kind,k,v in struct.iter_unpack('llHHi',os.read(fd,24*32)):
         if kind!=1 or k not in (114,115) or v==2:continue
@@ -104,6 +110,11 @@ def events(*args):
                 else:action(rows[row][col])
                 draw()
     return True
-if fd is not None:GLib.io_add_watch(fd,GLib.IO_IN,events)
+def leave():
+    if win.get_visible() and in_vr():toggle()
+    return True
+if fds:
+    for fd in fds:GLib.io_add_watch(fd,GLib.IO_IN,events)
+    GLib.timeout_add_seconds(2,leave)
 else:toggle()
 Gtk.main()

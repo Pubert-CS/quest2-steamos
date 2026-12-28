@@ -315,6 +315,7 @@ def main():
     ui.focus=4
     api.submit(api.main,cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H));api.confirm()
     oldvis=None;oldrec=None;minute=None;was_open=False;manual_until=0
+    clicked=selected=0   # one press of A can arrive both as a laser click and as the shortcut
     while Path('/tmp/q2vr/pid').exists():
         opened=api.dashboard()
         visible=opened and api.selected(api.main)
@@ -333,9 +334,13 @@ def main():
             oldvis=visible
             print("Dashboard active",visible,flush=True)
         for x,y,click in api.events():
-            if visible:dirty|=ui.point(x,y,click)
+            if click and time.monotonic()-selected<.35:continue
+            if visible:
+                dirty|=ui.point(x,y,click)
+                if click:clicked=time.monotonic()
         try:action=request.read_text().strip();request.unlink()
         except OSError:action=''
+        if action=='Hands':action='Display'   # its page went; the Headset page shows the hand tracking state
         if action:
             if action in ('Camera','Gallery','Files','Display'):
                 manual_until=time.monotonic()+3;ui.activate(action);ui.focus=4 if action in ('Camera','Files') else (1 if action=='Gallery' else 3);api.show(key)
@@ -345,7 +350,8 @@ def main():
             elif action=='next':
                 if not visible:api.show(key)
                 elif ui.targets:ui.focus=(ui.focus+1)%len(ui.targets)
-            elif action=='select' and visible and 0<=ui.focus<len(ui.targets):
+            elif action=='select' and visible and 0<=ui.focus<len(ui.targets) and time.monotonic()-clicked>=.35:
+                selected=time.monotonic()
                 a=ui.targets[ui.focus][-1]
                 if a in ('photo','record'):api.hide(api.main);time.sleep(.25)
                 ui.activate(a)
