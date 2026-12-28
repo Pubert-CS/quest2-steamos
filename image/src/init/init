@@ -1672,6 +1672,13 @@ rm -f /tmp/q2steam-stopping
 # OpenAL context".  A silent output (PipeWire null sink) lets them start.  Log: /tmp/q2audio.txt.  Off: /var/lib/q2/nonullsink
 ( [ -e /var/lib/q2/nonullsink ] && exit 0
   i=0; while [ \$i -lt 60 ] && ! pactl info >/dev/null 2>&1; do sleep 1; i=\$((i+1)); done
+  # the speaker can come up after Steam (after the desktop restarts): the silent output then became the saved default for good
+  i=0; while [ \$i -lt 30 ] && grep -q '\[' /proc/asound/cards && ! pactl list short sinks 2>/dev/null | grep -v -e q2_silent -e auto_null -q; do sleep 1; i=\$((i+1)); done
+  S=\$(pactl list short sinks 2>/dev/null | awk '\$2!="q2_silent" && \$2!="auto_null"{print \$2; exit}')
+  if [ -n "\$S" ] && [ "\$(pactl get-default-sink 2>/dev/null)" = q2_silent ]; then
+    pactl set-default-sink "\$S"; M=\$(pactl list short modules 2>/dev/null | awk '/module-null-sink/ && /q2_silent/{print \$1}'); [ -n "\$M" ] && pactl unload-module "\$M"
+    echo "\$(date +%T) audio: \$S instead of the silent output"
+  fi
   if pactl list short sinks 2>/dev/null | grep -v -e q2_silent -e auto_null -q; then echo "\$(date +%T) audio: a real output exists - nothing to do"
   elif pactl list short sinks 2>/dev/null | grep -q q2_silent; then echo "\$(date +%T) audio: silent output already there"
   else pactl load-module module-null-sink sink_name=q2_silent sink_properties=device.description=Quest2-silent >/dev/null 2>&1 &&
@@ -4600,7 +4607,9 @@ def toggle(who):
         if on: opening.due = None
         else: opening.start(time.time(), [k for k in STEAM_KEYS if exists(k)])
     except Exception as e: log('dashboard call failed: %s' % e)
+GAME = '/sys/fs/cgroup/system.slice/q2-apk-game.service'
 def menu_button(hand, stream):
+    if hand == 'left' and not stream and os.path.exists(GAME): return   # an Android game's own button
     if not stream: toggle('%s button, no answer from SteamVR' % hand)
     elif hand == 'right': toggle('right Oculus button')
     elif visible(): opening.due = None; hide(); pc_menu('open')

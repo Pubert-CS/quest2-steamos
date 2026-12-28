@@ -18,6 +18,12 @@ The frame timing lines in vrdash.txt repeat the last awake sample during standby
 
 The menu has two styles, switched in Quick settings or Settings > Menu style (press twice; SteamVR restarts and closes the running game). **Quest**: our window with its title strip, plus our own bar (`local.quest.bar`, the second image of `libq2tex.so`) below it; SteamVR's bar and window buttons are hidden, and the controllers are shown as Quest 2 Touch. **Steam**: SteamVR's own bar and pages, our panel as one more tab in Steam's colours, and Steam Frame controllers. The choice is in `/var/lib/q2/uistyle` and the controller model in `/var/lib/q2/ctlmodel`. `settings.py` adds or removes one marked rule at the end of SteamVR's `systemui.css` and links the Frame models to where SteamVR looks for them; `runtime.py` repeats both at each start, since a SteamVR update undoes them. Only the models change: games see the same controller type either way.
 
+Controller vibration: the driver writes SteamVR's vibration requests to `/dev/shm/q2haptic`, and `q2metaio` (source `image/src/island/metaio.c`, prebuilt in image/prebuilt/island, copied to /opt/q2apps) hands them to Meta's own vibration service. `metaio.sh` keeps it running inside the tracker's Android root as `q2-metaio.service`. Checked by the motion sensors of both controllers, not yet in a game.
+
+Controller models: SteamVR's Quest 2 models animate the stick from an input name our controllers do not have, so the stick never moved. `settings.py` makes copies of the models (`oculus_quest2_q2_left/right`) that listen to the right names.
+
+`runtime.py` also replaces the silent sound output (`q2_silent`, a stand-in for before the speaker is up) that could stay the default for good.
+
 `runtime.py` also sets SteamVR's standby to 60 s without movement (its default of 5 s stopped the picture for a head held still, because it is not told that the headset is worn).
 
 `scanout.py` reads the picture from memory SteamVR draws into again soon after. Black lines in captures of a moving picture went from about 80 % of the frames to between 12 and 57 %; they are only in captures, not on the display.

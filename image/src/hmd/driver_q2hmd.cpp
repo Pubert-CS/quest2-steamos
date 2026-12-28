@@ -605,6 +605,7 @@ static float ctl_val(const char *c, const CtlIn &d, bool *scalar)
 	if (is("bc") || is("bv")) return (d.btn >> 1) & 1;
 	if (is("bt")) return (d.touch & 2) || (d.btn & 2);
 	if (is("sysc") || is("syst") || is("sysv")) return (d.btn >> 3) & 1;
+	if (is("mn")) return (d.btn >> 4) & 1;             // left Menu, for games
 	if (is("tv")) { *scalar = true; return (float)d.trig; }
 	if (is("tc")) return d.trig > 0.7;
 	if (is("tt")) return (d.touch & 8) || d.trig > 0.05;
@@ -631,6 +632,13 @@ static bool pcstream()
 	if (n++ % 200 == 0) { int fd = open("/dev/shm/q2pcvr.on", 0); if (fd >= 0) close(fd); on = fd >= 0; }   // about 5 times a second
 	return on;
 }
+// An Android game is running: the left Menu button is the game's (as on Meta's system), the right Oculus one opens the menu
+static bool apkgame()
+{
+	static int n; static bool on;
+	if (n++ % 400 == 0) { int fd = open("/sys/fs/cgroup/system.slice/q2-apk-game.service", 0); if (fd >= 0) close(fd); on = fd >= 0; }
+	return on;
+}
 static double g_rightsys;                                 // right menu/Oculus state, mirrored to the left (oculus_touch)
 class Q2Ctl : public ITrackedDeviceServerDriver {
 public:
@@ -646,6 +654,7 @@ public:
 	uint32_t id = k_unTrackedDeviceIndexInvalid;
 	PropertyContainerHandle_t cont = 0;
 	enum { NC = 40 };
+	VRInputComponentHandle_t haptic = 0;
 	int nc = 0; VRInputComponentHandle_t ch[NC]; char code[NC][6]; float last[NC];
 	double dfh_q[4] = { 1, 0, 0, 0 }, dfh_t[3] = { 0, 0, 0 };
 	double lastcnt = -1; int stale = 100000; int lastbatt = -1; int src = -1;
@@ -689,6 +698,12 @@ public:
 			                     : g_input->CreateBooleanComponent(c, path, &ch[nc]);
 			if (e == VRInputError_None) { for (int k = 0; k < 6; k++) code[nc][k] = cd[k]; last[nc] = -9; nc++; }
 		}
+		// the Frame's left Menu button ("view"): SteamVR maps a Touch game's left Menu to it
+		if (!slot && !g_sysmirror && nc < NC && g_input && g_input->CreateBooleanComponent(c, "/input/view/click", &ch[nc]) == VRInputError_None)
+			{ code[nc][0] = 'm'; code[nc][1] = 'n'; code[nc][2] = 0; last[nc] = -9; nc++; }
+		// vibration: without this component SteamVR drops every request
+		if (g_input && g_input->CreateHapticComponent(c, "/output/haptic", &haptic) != VRInputError_None) haptic = 0;
+		Log("q2hmd: %s controller vibration: %s\n", slot ? "right" : "left", haptic ? "ready" : "refused by SteamVR");
 		// driver-from-head: rotX(60) * inverse(openxr_grip) for the Quest models; openxr_grip = rotX(20.6), (+-0.007, -0.0018, 0.102)
 		bool questModel = true; { const char *a = model, *b = "oculus_quest"; while (*b) if (*a++ != *b++) { questModel = false; break; } }
 		if (questModel) {
@@ -902,6 +917,7 @@ public:
 		} else {
 			pos[0] = hp[0]; pos[1] = hp[1] - 0.5; pos[2] = hp[2];
 		}
+		if (!slot) { in.btn = (in.btn & ~16u) | ((in.btn & 8u) << 1); if (apkgame()) in.btn &= ~8u; }
 		if (pcstream()) in.btn &= ~8u;                     // desk-442: q2vrdash does the menu buttons then
 		if (slot == 1) g_rightsys = (in.btn >> 3) & 1;
 		else if (g_sysmirror && g_rightsys) in.btn |= 8;    // Touch dashboard bindings only bind the left system button
@@ -924,6 +940,29 @@ public:
 	}
 };
 static Q2Ctl *g_ctldev[2];
+
+// Vibration for q2metaio (it hands it to Meta's haptics service).  /dev/shm/q2haptic, per hand: u32 count, f32 strength 0..1,
+// u32 milliseconds, f32 Hz.  The count goes up last, once per request.
+static void vibrate(const VREvent_HapticVibration_t &h)
+{
+	static volatile uint32_t *m; static int tries;
+	if (!m) {
+		if (tries++ % 100) return;
+		int fd = open("/dev/shm/q2haptic", 0102 /*O_RDWR | O_CREAT*/, 0644); if (fd < 0) return;
+		void *p = ftruncate(fd, 64) ? (void *)-1 : mmap(0, 64, 3, 1, fd, 0); close(fd);
+		if (p == (void *)-1) return;
+		m = (volatile uint32_t *)p;
+	}
+	for (int s = 0; s < 2; s++) {
+		if (!g_ctldev[s] || g_ctldev[s]->cont != h.containerHandle) continue;
+		float a = h.fAmplitude, d = h.fDurationSeconds;
+		if (!(a > 0)) a = 0; if (a > 1) a = 1;
+		if (!(d > 0.02f)) d = 0.02f; if (d > 5) d = 5;      // shorter than 20 ms cannot be felt; 0 = SteamVR's shortest
+		union { float f; uint32_t u; } x, y; x.f = a; y.f = h.fFrequency;
+		m[s * 4 + 1] = x.u; m[s * 4 + 2] = (uint32_t)(d * 1000); m[s * 4 + 3] = y.u;
+		__atomic_store_n(&m[s * 4], m[s * 4] + 1, __ATOMIC_RELEASE);
+	}
+}
 
 // eye separation in mm from /var/lib/q2/ipdmm (Ctrl+Alt+[ / Ctrl+Alt+] change it while VR runs); 0 = none set
 static int ipd_file()
@@ -1195,7 +1234,7 @@ public:
 	void RunFrame() override
 	{
 		VREvent_t ev;
-		while (g_host->PollNextEvent(&ev, sizeof ev)) {}
+		while (g_host->PollNextEvent(&ev, sizeof ev)) if (ev.eventType == VREvent_Input_HapticVibration) vibrate(ev.data.hapticVibration);
 		if (++frames % 900 == 1) Log("q2hmd: RunFrame %d\n", frames);
 		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); pred_poll(); vel_poll(); }
 		if (frames % 90 == 0 && hmd) hmd->PollWorn();

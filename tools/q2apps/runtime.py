@@ -16,9 +16,9 @@ FILES={ # installed path: (sha256 of the image's own file, sha256 of the matched
 }
 # Independent of the display/pose pair. Never overwrite a newer image's helper.
 DASHBOARD={'q2vrdash':('b92134d575896e2cb9acd3c412127566b838850d51a5b562fd10f44576ac2ad3',
-                       '9fad28ae4f4f28167c74076f2a3b52f3b47bb7dbb17f9da22be9e429f19c4a16')}
+                       'edfa2c58607c360600ad58a8dd5c2566acfec5f5534b52c60fac75291162081c')}
 DRIVER={'driver_q2hmd.so':('ea9c648ac89cdd43f64298415d3d863d5ae8ba5f48c024f611c6c55ec0dfb019',
-                            '5cd3c41d518d60f2b72ca6b755d419d22b9b31bffe677ef41f8cd1051bb786d3')}   # tells SteamVR whether the headset is worn; without it games get no controllers
+                            '9f02d268cabdda1bf00fbf51cedd092e63008ca196b09c0e60de4d7efe564313')}   # tells SteamVR whether the headset is worn; without it games get no controllers
 def install(src=SRC,dst=DST,files=FILES):
     """All of them or none: a new display layer with an old pose reader (or the other way round) does not match."""
     todo=[]
@@ -91,18 +91,36 @@ def legacy_input(vr=Path('/opt/steamvr')):
         if link.is_symlink():link.unlink()
         link.symlink_to('../../resources/config');return True
     except OSError as e:print('Legacy input:',e,flush=True);return False
+SINK="  if pactl list short sinks 2>/dev/null | grep -v -e q2_silent -e auto_null -q; then"
+SPEAKER=('  # the speaker can come up after Steam (after the desktop restarts): the silent output then became the saved default for good\n'
+        '  i=0; while [ $i -lt 30 ] && grep -q \'\\[\' /proc/asound/cards && ! pactl list short sinks 2>/dev/null | grep -v -e q2_silent -e auto_null -q; do sleep 1; i=$((i+1)); done\n'
+        '  S=$(pactl list short sinks 2>/dev/null | awk \'$2!="q2_silent" && $2!="auto_null"{print $2; exit}\')\n'
+        '  if [ -n "$S" ] && [ "$(pactl get-default-sink 2>/dev/null)" = q2_silent ]; then\n'
+        '    pactl set-default-sink "$S"; M=$(pactl list short modules 2>/dev/null | awk \'/module-null-sink/ && /q2_silent/{print $1}\'); [ -n "$M" ] && pactl unload-module "$M"\n'
+        '    echo "$(date +%T) audio: $S instead of the silent output"\n'
+        '  fi\n')
+def speaker(path=Path('/usr/bin/q2steam')):
+    # No sound anywhere: the older image's silent output, made when the speaker is late, stayed the default.
+    try:
+        s=path.read_text()
+        if SPEAKER in s or s.count(SINK)!=1:return False
+        tmp=path.with_name(path.name+'.new')
+        tmp.write_text(s.replace(SINK,SPEAKER+SINK));tmp.chmod(path.stat().st_mode&0o777);os.replace(tmp,path)
+        return True
+    except OSError as e:print('Speaker:',e,flush=True);return False
 def main():
     if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():return
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)
     if standby():print('Standby: after 60 s without movement',flush=True)
     if safe_mode():print('Safe mode: no longer blocks the headset driver',flush=True)
+    if speaker():print('Speaker: wins over the silent output',flush=True)
     try:
         import vrmem;vrmem.apply()
     except Exception as e:print('SteamVR memory:',e,flush=True)
     try:
         import settings
-        settings.frame_models()
+        settings.controllers('/var/lib/q2')   # also moves an older setting to the model that shows the stick
         f=Path('/var/lib/q2/uistyle')
         if settings.menu_css(f.read_text().strip() if f.exists() else 'quest'):print('Menu style: SteamVR window buttons set',flush=True)
     except Exception as e:print('Menu style:',e,flush=True)

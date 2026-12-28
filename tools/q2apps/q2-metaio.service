@@ -1,0 +1,9 @@
+[Unit]
+Description=Quest 2 controller vibration
+After=q2-island.service
+[Service]
+ExecStart=/opt/q2apps/metaio.sh
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

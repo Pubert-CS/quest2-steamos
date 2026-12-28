@@ -47,8 +47,9 @@ if [ -n "$REBUILD" ]; then
   echo "== q2islandhost"
   clang --target=aarch64-linux-android30 -O2 -w -fPIE -pie -nostdlib -fuse-ld=lld -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now \
     -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id -o out/island/q2islandhost src/island/host.c -Lsrc/island/stub -l:libc.so -l:libdl.so
-  # Android-side helpers (source of libq2island.so: src/island/shim.c) stay prebuilt here
-  cp prebuilt/island/libq2island.so prebuilt/island/q2tsfind out/island/
+  # Android-side helpers (sources: src/island/shim.c, metaio.c) stay prebuilt here; q2metaio is installed with tools/q2apps:
+  # NDK clang --target=aarch64-linux-android30 -O2 -s -Wl,-z,max-page-size=4096 -o q2metaio src/island/metaio.c
+  cp prebuilt/island/libq2island.so prebuilt/island/q2tsfind prebuilt/island/q2metaio out/island/
 else
   cp prebuilt/q2cam_tpg prebuilt/q2camlive prebuilt/q2blobs prebuilt/q2ctltrack prebuilt/driver_q2hmd.so prebuilt/q2charge out/
   cp prebuilt/island/* out/island/
