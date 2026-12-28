@@ -133,7 +133,7 @@ find_root() {
           case "$(readlink -f "$s")" in *usb*) ;; *) continue ;; esac
           [ "$(dd if=/dev/${s##*/} bs=1 skip=440 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "$WANT_SIG" ] && echo "${s##*/}" > /run/rootdisk
         done
-        [ -s /run/rootdisk ] || { sleep 1; k=$((k+1)); }
+        [ -s /run/rootdisk ] || { k=$((k+1)); [ $k -ge $KMAX ] || sleep 1; }   # desk-440: no wait after the last look (1 s of every boot)
       done
       echo "/dev/$(basename "$d")"; return 0
     done
@@ -477,9 +477,7 @@ PKRULE
     log "fixup: fstab: $(grep -c '^# q2:' $NR/etc/fstab) partition entries commented out"
   fi
   MOUNTFIX=""
-  for f in $NR/usr/lib/systemd/system/*.mount; do
-    [ -f "$f" ] || continue
-    grep -qE '^What=(/dev/disk/by-part|PARTLABEL=|PARTUUID=)' "$f" || continue
+  for f in $(grep -lE '^What=(/dev/disk/by-part|PARTLABEL=|PARTUUID=)' $NR/usr/lib/systemd/system/*.mount 2>/dev/null); do
     u="${f##*/}"
     w="$(sed -n 's/^Where=//p' "$f" | head -n 1)"
     [ -n "$w" ] || continue
@@ -493,6 +491,8 @@ PKRULE
   # (b) mask services that only make sense on Steam Frame hardware (they crash-loop or time out here)
   mkdir -p $NR/etc/systemd/system
   MASKED=""
+  # desk-440: one grep for all units, not one for each (~300 programs started in every boot)
+  FRAMEU=" $(grep -lE '^Description=.*(Deckard|SteamVR|Predistort|FPGA|Type-C tcpm|Uboot)' $NR/usr/lib/systemd/system/*.service 2>/dev/null | tr '\n' ' ')"
   for f in $NR/usr/lib/systemd/system/*.service; do
     [ -f "$f" ] || continue
     u="${f##*/}"
@@ -501,7 +501,7 @@ PKRULE
     case "$u" in usb-ncm-dnsmasq@.service|systemd-repart.service) hit=1 ;; esac
     # desk-391: Valve's log submitter uploads error logs to Valve (34 MB of RAM; nothing it would send applies to this port)
     case "$u" in steamos-log-submitter.service) hit=1 ;; esac
-    if [ "$hit" = 0 ] && grep -qE '^Description=.*(Deckard|SteamVR|Predistort|FPGA|Type-C tcpm|Uboot)' "$f"; then hit=1; fi
+    case "$FRAMEU" in *" $f "*) hit=1 ;; esac
     if [ "$hit" = 1 ]; then ln -sf /dev/null "$NR/etc/systemd/system/$u"; MASKED="$MASKED $u"; fi
   done
   log "fixup: masked:$MASKED"
@@ -1278,8 +1278,8 @@ L "GL env: [$GLENV]"
 env _Q=1 $GLENV Xvfb :0 -screen 0 ${W}x${H}x24 -fbdir /tmp/q2fb -nolisten tcp -ac +extension GLX +extension RENDER +extension XTEST >/tmp/q2-xvfb.log 2>&1 &
 XVP=$!
 n=0
-while [ $n -lt 30 ]; do
-  sleep 0.5; n=$((n+1))
+while [ $n -lt 150 ]; do
+  sleep 0.1; n=$((n+1))
   kill -0 $XVP 2>/dev/null || break
   [ -s /tmp/q2fb/Xvfb_screen0 ] && timeout 5 xdpyinfo >/dev/null 2>&1 && break
 done
@@ -1289,8 +1289,8 @@ if ! timeout 5 xdpyinfo >/dev/null 2>&1; then
   rm -f /tmp/q2fb/* /tmp/.X0-lock /tmp/.X11-unix/X0
   Xvfb :0 -screen 0 ${W}x${H}x24 -fbdir /tmp/q2fb -nolisten tcp -ac +extension GLX +extension RENDER +extension XTEST >/tmp/q2-xvfb.log 2>&1 &
   n=0
-  while [ $n -lt 30 ]; do
-    sleep 0.5; n=$((n+1))
+  while [ $n -lt 150 ]; do
+    sleep 0.1; n=$((n+1))
     [ -s /tmp/q2fb/Xvfb_screen0 ] && timeout 5 xdpyinfo >/dev/null 2>&1 && break
   done
 fi
@@ -1314,9 +1314,9 @@ elif [ "$(cat /var/lib/q2/kms 2>/dev/null)" != 0 ] && ! grep -q q2_kms=0 /proc/c
   rm -f /run/q2kms.giveup
   systemctl is-active -q q2-kmsd.service || { rm -f /run/q2kms.failed; systemctl start --no-block q2-kmsd.service 2>/dev/null; }
   touch /run/q2kms.go
-  n=0; while [ ! -e /run/q2kms.ready ] && [ ! -e /run/q2kms.failed ] && [ $n -lt 200 ]; do
-    [ $n -gt 10 ] && ! systemctl is-active -q q2-kmsd.service && ! systemctl is-activating -q q2-kmsd.service 2>/dev/null && break
-    sleep 0.5; n=$((n+1)); done
+  n=0; while [ ! -e /run/q2kms.ready ] && [ ! -e /run/q2kms.failed ] && [ $n -lt 1000 ]; do
+    [ $n -gt 50 ] && [ $((n % 5)) = 0 ] && ! systemctl is-active -q q2-kmsd.service && ! systemctl is-activating -q q2-kmsd.service 2>/dev/null && break
+    sleep 0.1; n=$((n+1)); done
   [ -e /run/q2kms.ready ] || touch /run/q2kms.giveup
   if [ -e /run/q2kms.ready ]; then KMSARG=$(cat /run/q2kms.ready); L "KMS: $(grep '^kmsd:' /var/log/q2/kmsd.txt | tr '\n' ' ' | cut -c1-400)"
   else L "KMS: not used ($(cat /run/q2kms.failed 2>/dev/null | head -c 200)) - splash framebuffer path"; fi
@@ -1324,8 +1324,8 @@ fi
 pkill -x qscreen 2>/dev/null          # stop the kernel-log console; the desktop owns the display now
 rm -f /tmp/q2glenv.done
 echo "-m $MODE $BLITARGS $KMSARG -f $SWAP" > /tmp/q2blitargs
-/usr/bin/q2blit -m "$MODE" $BLITARGS $KMSARG -f "$SWAP" /tmp/q2fb/Xvfb_screen0 >/tmp/q2-blit.log 2>&1 &
-( sleep 2; setsid /usr/bin/q2display run >/dev/null 2>&1 < /dev/null & )   # GPU lens warp, CPU warp as fallback
+/usr/bin/q2blit -m "$MODE" $BLITARGS $KMSARG -f "$SWAP" /tmp/q2fb/Xvfb_screen0 >>/tmp/q2-blit.log 2>&1 &
+( n=0; until pgrep -x q2blit >/dev/null || [ $n -ge 20 ]; do sleep 0.1; n=$((n+1)); done; setsid /usr/bin/q2display run >/dev/null 2>&1 < /dev/null & )   # GPU lens warp, CPU warp as fallback
 # keep the mouse and the display path responsive while Steam is busy: raise them, re-check every 20 s (blit/warp restart)
 ( while true; do for p in $(pgrep -x Xvfb) $(pgrep -f 'q2input.p[y]') $(pgrep -f 'bin/q2gpuwar[p]') $(pgrep -x q2blit) $(pgrep -x openbox); do
     renice -n -10 -p $p >/dev/null 2>&1; done; sleep 20; done ) &
@@ -1901,7 +1901,7 @@ KW
   exec "$@"' q2steamns "$@"
 Q2STEAMNS
 chmod 755 /usr/local/bin/q2steamns
-( /usr/local/bin/q2steamns runuser -u "$U" -- /tmp/q2steam-run.sh >/tmp/q2steam.out 2>&1 & )
+( /usr/local/bin/q2steamns runuser -u "$U" -- /tmp/q2steam-run.sh >>/tmp/q2steam.out 2>&1 & )
 if [ "$MODE" = gpu ] && [ ! -f /var/lib/q2/cefflags.ok9 ]; then
   ( for b in "$SD/steamrtarm64/steamwebhelper.q2real" $(find "$SD" -maxdepth 3 \( -name 'steamclient.so' -o -name 'chromehtml.so' -o -name 'steamui.so' -o -name 'webhelper*.so' \) 2>/dev/null); do
       L "cef switches in $(basename "$b"): $(grep -a -o -h -E -- '-cef-[a-z0-9-]{3,48}' "$b" 2>/dev/null | sort -u | tr '\n' ' ' | cut -c1-900)"
@@ -1917,7 +1917,7 @@ if [ "$MODE" = gpu ] && [ ! -f /var/lib/q2/cefflags.ok9 ]; then
     if [ $first = 0 ]; then
       echo "$V" > /var/lib/q2/cefflags
       pkill -u "$U" -x steam; pkill -u "$U" -f steamwebhelper; sleep 4
-      ( runuser -u "$U" -- /tmp/q2steam-run.sh >/tmp/q2steam.out 2>&1 & )
+      ( runuser -u "$U" -- /tmp/q2steam-run.sh >>/tmp/q2steam.out 2>&1 & )
     else
       echo "$V" > /var/lib/q2/cefflags   # the first launch above reads it when the webhelper starts (a few s later)
       first=0
@@ -2298,34 +2298,49 @@ def kms_connect():
         sk.close(); raise RuntimeError('q2kmsd answered %r' % msg[:60])
     sk.settimeout(None); sk.setblocking(False)
     return sk, fds, int(t[4])
-if EGLMODE:
+KIMG = []   # (texture, framebuffer, EGLImage) per scanout buffer
+def kms_import(kfds, kpitch):
+    global KN, KST
     try:
-        KSOCK, kfds, kpitch = kms_connect()
-        ecimg = C.CFUNCTYPE(C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint, C.c_void_p, C.c_void_p)(GPA(b'eglCreateImageKHR'))
-        tgt = C.CFUNCTYPE(None, C.c_uint, C.c_void_p)(GPA(b'glEGLImageTargetTexture2DOES'))
-        glGenFramebuffers_ = fn('glGenFramebuffers', None, C.c_int, C.POINTER(C.c_uint))
         for kf in kfds:
             at = (C.c_int * 13)(0x3057, PW, 0x3056, PH, 0x3271, struct.unpack('<I', b'XR24')[0], 0x3272, kf, 0x3273, 0, 0x3274, kpitch, 0x3038)
             img = ecimg(edpy, None, 0x3270, None, at)          # EGL_LINUX_DMA_BUF_EXT
-            os.close(kf)
             if not img: raise RuntimeError('eglCreateImageKHR failed for a scanout buffer')
             t_ = C.c_uint(); glGenTextures(1, C.byref(t_)); glBindTexture(TEX2D, t_.value)
             for p_, v_ in ((0x2801, 0x2600), (0x2800, 0x2600)): glTexParameteri(TEX2D, p_, v_)
             tgt(TEX2D, img)
             if glGetError(): raise RuntimeError('glEGLImageTargetTexture2DOES failed')
-            b_ = C.c_uint(); glGenFramebuffers_(1, C.byref(b_)); glBindFramebuffer(FB, b_.value)
+            b_ = C.c_uint(); glGenFramebuffers(1, C.byref(b_)); glBindFramebuffer(FB, b_.value)
             glFramebufferTexture2D(FB, 0x8CE0, TEX2D, t_.value, 0)
             st_ = glCheckFramebufferStatus(FB)
             if st_ != 0x8CD5: raise RuntimeError('scanout framebuffer incomplete 0x%x' % st_)
-            KFB.append(b_.value)
-        KN = len(KFB); KST = [0] * KN
+            KIMG.append((t_, b_, img)); KFB.append(b_.value)
+    finally:
+        for kf in kfds: os.close(kf)
+    KN = len(KFB); KST = [0] * KN
+def kms_drop():
+    # desk-440: SteamVR has the panel - let go of the desktop's scanout buffers, so q2kmsd can really free them (112 MB)
+    while KIMG:
+        t_, b_, img = KIMG.pop()
+        glDeleteFramebuffers(1, C.byref(b_)); glDeleteTextures(1, C.byref(t_)); edimg(edpy, img)
+    KFB.clear(); glFinish()
+def kms_giveup(ex):
+    log('zero-copy desktop setup failed (%s) - restarting on the read-back path' % ex)
+    try:
+        if KSOCK: KSOCK.close()
+    except Exception: pass
+    os.execv(sys.executable, [sys.executable] + sys.argv + ['--no-zerocopy'])
+if EGLMODE:
+    try:
+        ecimg = C.CFUNCTYPE(C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint, C.c_void_p, C.c_void_p)(GPA(b'eglCreateImageKHR'))
+        edimg = C.CFUNCTYPE(C.c_uint, C.c_void_p, C.c_void_p)(GPA(b'eglDestroyImageKHR'))
+        tgt = C.CFUNCTYPE(None, C.c_uint, C.c_void_p)(GPA(b'glEGLImageTargetTexture2DOES'))
+        glDeleteTextures = fn('glDeleteTextures', None, i, C.POINTER(u)); glDeleteFramebuffers = fn('glDeleteFramebuffers', None, i, C.POINTER(u))
+        KSOCK, kfds, kpitch = kms_connect()
+        kms_import(kfds, kpitch)
         log('zero-copy desktop: rendering straight into %d display scanout buffers (no read-back, no q2blit copy)' % KN)
     except Exception as ex:
-        log('zero-copy desktop setup failed (%s) - restarting on the read-back path' % ex)
-        try:
-            if KSOCK: KSOCK.close()
-        except Exception: pass
-        os.execv(sys.executable, [sys.executable] + sys.argv + ['--no-zerocopy'])
+        kms_giveup(ex)
 def tex(w, h, ifmt, fmt, typ, filt):
     t = u(); glGenTextures(1, C.byref(t)); glBindTexture(TEX2D, t.value)
     for p, v in ((0x2801, filt), (0x2800, filt), (0x2802, 0x812F), (0x2803, 0x812F)):
@@ -2507,19 +2522,16 @@ def detach():
         if KSOCK: KSOCK.close()
     except Exception: pass
     KSOCK = None
+    kms_drop()
 def kms_reconnect():
     global KSOCK
-    try:
-        if KSOCK: KSOCK.close()
-    except Exception: pass
-    KSOCK = None
-    try:
-        KSOCK, fds_, _ = kms_connect()
-        for f_ in fds_: os.close(f_)          # same buffers as before (q2kmsd keeps them): our imports stay valid
-        for j_ in range(KN): KST[j_] = 0
-        return True
-    except Exception as ex:
-        return False
+    detach()
+    try: KSOCK, fds_, p_ = kms_connect()
+    except Exception: return False
+    try: kms_import(fds_, p_)
+    except Exception as ex: kms_giveup(ex)
+    glBindTexture(TEX2D, ts)   # upload() and draw() use the bound texture
+    return True
 
 # 3) self-test: full frame, check the lens border colour and the eye centres
 # desk-381: the source pixel is read BEFORE the upload (it was read after the ~400 ms first frame, so a desktop that
@@ -2615,6 +2627,7 @@ while True:
     if vr_on:
         while X.XPending(dpy):
             X.XNextEvent(dpy, EV)
+        if KSOCK is not None and not kms_poll(0.0): detach()
         time.sleep(0.05)
         continue
     if EGLMODE and KSOCK is not None and not kms_poll(0.0):   # q2kmsd dropped us (SteamVR's display took over)
@@ -2726,7 +2739,7 @@ pgrep -a -x q2blit | grep -q -- ' -G ' && cpu_blit           # restarted while t
 [ "$M" = cpu ] && { L "CPU warp (q2blit)"; exit 0; }
 
 # wait until q2desktop has picked the GL environment (zink on the Adreno, if that works)
-n=0; while [ ! -f /tmp/q2glenv.done ] && [ $n -lt 90 ]; do sleep 1; n=$((n+1)); done
+n=0; while [ ! -f /tmp/q2glenv.done ] && [ $n -lt 450 ]; do sleep 0.2; n=$((n+1)); done
 GE=$(cat /tmp/q2glenv 2>/dev/null)
 case "$GE" in *VK_ICD_FILENAMES*) ;; *) L "no GPU GL (apps use llvmpipe) -> keeping the CPU warp"; exit 0 ;; esac
 # warp settings from the CPU blitter's arguments
@@ -2738,7 +2751,7 @@ while [ $fails -lt 3 ]; do
   rm -f /tmp/q2warp.ready
   env $GE DISPLAY=:0 python3 /usr/bin/q2gpuwarp --xwd $XWD --shm /dev/shm/q2warp --ready /tmp/q2warp.ready $WA >>/tmp/q2-gpuwarp.log 2>&1 &
   WP=$!
-  n=0; while [ ! -f /tmp/q2warp.ready ] && kill -0 $WP 2>/dev/null && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done
+  n=0; while [ ! -f /tmp/q2warp.ready ] && kill -0 $WP 2>/dev/null && [ $n -lt 300 ]; do sleep 0.2; n=$((n+1)); done
   if [ -f /tmp/q2warp.ready ]; then
     pkill -x q2blit 2>/dev/null; sleep 0.3
     # -V: the display interface whose line counter we follow (copies timed to the panel scan: no tearing)
@@ -3104,9 +3117,9 @@ sed -i -e "s/DASHMATCH/$DASHMATCH/" -e "s/OVLQ/$OVLQ/" "$CFG/steamvr.vrsettings"
 # -> /opt/steamvr/steamxr_linuxarm64.json).  Proton's VR helper found none ("xrCreateInstance failed").
 XRJ=$(ls /opt/steamvr/steamxr_linuxarm64.json 2>/dev/null || ls /opt/steamvr/steamxr_linux*.json 2>/dev/null | head -n 1)
 if [ -n "$XRJ" ]; then mkdir -p /home/steamos/.config/openxr/1 && ln -sfn "$XRJ" /home/steamos/.config/openxr/1/active_runtime.json && chown -R 1000:1000 /home/steamos/.config/openxr 2>/dev/null; L "OpenXR runtime: $XRJ"; else L "OpenXR runtime: no steamxr json in /opt/steamvr"; fi
-# desk-291: while the one-time benchmark is pending (q2vrbench), SteamVR keeps rendering with nobody wearing the headset
-# desk-334: touch /var/lib/q2/stayawake = the same for unattended testing (frame timing measured with the headset on a desk)
-if { [ ! -e /var/lib/q2/bench294.done ] && [ ! -e /var/lib/q2/nobench ]; } || [ -e /var/lib/q2/stayawake ] || grep -q q2_test=1 /proc/cmdline; then
+# desk-334: touch /var/lib/q2/stayawake = SteamVR keeps rendering with nobody wearing the headset, for unattended testing
+# (frame timing measured with the headset on a desk)
+if [ -e /var/lib/q2/stayawake ] || grep -q q2_test=1 /proc/cmdline; then
   sed -i 's/^  POWERJSON$/  "power": { "pauseCompositorOnStandby": false, "turnOffScreensTimeout": 1800 },/' "$CFG/steamvr.vrsettings"
 else sed -i '/^  POWERJSON$/d' "$CFG/steamvr.vrsettings"; fi
 sed -i -e "s/PREFHZ/$PREFHZ/" -e "s/SSCALE/$SSCALE/" -e "s/ACHRO/$ACHRO/" -e "s/SIMPL/$SIMPL/" -e "s/VASYNC/$VASYNC/" "$CFG/steamvr.vrsettings"
@@ -4195,7 +4208,7 @@ while :; do
   if [ -f $S/start ]; then
     rm -f $S/start
     # wait for the desktop's GPU panel path (SteamVR frames go through it)
-    n=0; while [ $n -lt 60 ] && ! { [ -f /dev/shm/q2warp ] && pgrep -a -x q2blit | grep -q -- ' -G '; }; do sleep 1; n=$((n+1)); done
+    n=0; while [ $n -lt 300 ] && ! { [ -f /dev/shm/q2warp ] && pgrep -a -x q2blit | grep -q -- ' -G '; }; do sleep 0.2; n=$((n+1)); done
     L "starting SteamVR"
     N0=$(wc -l < "$CL" 2>/dev/null || echo 0)
     ( k=0   # did Steam attach to this SteamVR?  (it can take ~1.5 min after Steam starts, desk-179)
@@ -4663,12 +4676,14 @@ import fcntl, mmap, os, struct, sys, time
 OUT = []
 def P(s=''):
     print(s); OUT.append(s)
+    if len(OUT) > 4000: OUT[2000:3000] = ['...']   # desk-440: q2kmsd runs for days; keep the start and the newest
 LOGF = {'test': '/var/log/q2/kms-test.txt', 'serve': '/var/log/q2/kmsd.txt'}.get(sys.argv[1] if len(sys.argv) > 1 else '', '/var/log/q2/kms.txt')
-def save():
+def save(sync=True):   # sync=False: no wait for the flash - from the display loop while VR frames are due
     try:
         os.makedirs('/var/log/q2', exist_ok=True)
         with open(LOGF, 'w') as f:
-            f.write('\n'.join(OUT) + '\n'); f.flush(); os.fsync(f.fileno())
+            f.write('\n'.join(OUT) + '\n'); f.flush()
+            if sync: os.fsync(f.fileno())
     except Exception:
         pass
 
@@ -5210,7 +5225,7 @@ def serve(fd, info):
         P('kmsd: display master acquired - waiting for the desktop'); save()
         while not os.path.exists('/run/q2kms.go'):
             if os.path.exists('/run/q2kms.giveup'): fail('the desktop stopped waiting')
-            time.sleep(0.3)
+            time.sleep(0.05)
     W, H = 1920, 3664
     b = ioctl(fd, IOWR(0xB2, 32), struct.pack('<IIIIIIQ', H, W, 32, 0, 0, 0, 0))
     handle, pitch, size = struct.unpack_from('<IIQ', b, 16)
@@ -5310,6 +5325,12 @@ def serve(fd, info):
         c_ = struct.pack('<IIIII', 0, w, h, fmt, 0) + struct.pack('<4I', h_, 0, 0, 0) + struct.pack('<4I', p_, 0, 0, 0) + bytes(16) + bytes(4) + bytes(32)
         fbk = struct.unpack_from('<I', ioctl(fd, IOWR(0xB8, len(c_)), c_), 0)[0]
         return h_, p_, s_, fbk
+    def drop_fbs(made):   # [handle, fb id, dma-buf fd or -1]; the memory goes once the other side has let go of it too
+        for h_, fbk, pf in made:
+            if pf >= 0: os.close(pf)
+            for nr, v in ((0xAF, fbk), (0xB4, h_)):   # RMFB, DESTROY_DUMB
+                try: ioctl(fd, IOWR(nr, 4), struct.pack('<I', v))
+                except OSError as e: P('kmsd: freeing a scanout buffer: %s' % e)
     def pair_req(pair, fbid, sw, sh):
         l, r = pair; d = {}
         for pid, sx, dx in ((l, 0, 0), (r, sw // 2, W // 2)):
@@ -5341,17 +5362,20 @@ def serve(fd, info):
                     pass
             P('kmsd: hardware scaling for VR: %s' % ('planes %d+%d' % scale_pair if scale_pair else 'not available (full-size VR buffers only)'))
             if scale_pair: open('/run/q2kms.scale', 'w').write('ok %d %d\n' % scale_pair)
+            drop_fbs([[th, tfb, -1]])   # was only tested with, never shown (16 MB)
         except OSError as e:
             P('kmsd: scaling test: %s' % e)
-    vbufs = {}   # (w, h) -> (list of fb ids, list of dma-buf fds, pitch, size)
+    vbufs = {}   # (w, h) -> (list of [handle, fb id, dma-buf fd], pitch, size)
     def vr_buffers(w, h):
         if (w, h) in vbufs: return vbufs[(w, h)]
-        fbs_, fds_ = [], []; pitch_ = size_ = 0
-        for k in range(VRN):
-            h_, pitch_, size_, fbk = mkfb(w, h)
-            pf = struct.unpack_from('<i', ioctl(fd, IOWR(0x2D, 12), struct.pack('<IIi', h_, 0x80002, -1)), 8)[0]   # PRIME_HANDLE_TO_FD, CLOEXEC|RDWR
-            fbs_.append(fbk); fds_.append(pf)
-        vbufs[(w, h)] = (fbs_, fds_, pitch_, size_)
+        made = []; pitch_ = size_ = 0
+        try:
+            for k in range(VRN):
+                h_, pitch_, size_, fbk = mkfb(w, h); made.append([h_, fbk, -1])
+                made[-1][2] = struct.unpack_from('<i', ioctl(fd, IOWR(0x2D, 12), struct.pack('<IIi', h_, 0x80002, -1)), 8)[0]   # PRIME_HANDLE_TO_FD, CLOEXEC|RDWR
+        except OSError:
+            drop_fbs(made); raise   # out of memory half way: the desktop asks again every second
+        vbufs[(w, h)] = (made, pitch_, size_)
         P('kmsd: %d VR scanout buffers %dx%d ready (dma-buf, pitch %d)' % (VRN, w, h, pitch_))
         return vbufs[(w, h)]
     vsp = '/run/q2kms-vr.sock'
@@ -5381,12 +5405,16 @@ def serve(fd, info):
             atomic(fd, {crtc: [(crtc_props['MODE_ID'][0], blob)]}, 0x0400)   # ALLOW_MODESET, blocking
         except OSError as e:
             return 'ERR commit: %s' % e
+        finally:
+            try: ioctl(fd, IOWR(0xBE, 4), struct.pack('<I', blob))   # DESTROYPROPBLOB: the display state holds its own reference
+            except OSError: pass
         m_ = con['modes'][idx]
         P('kmsd: refresh rate %d Hz (mode %s, vtotal %d) in %.0f ms' % (hz, m_['name'], m_['vtotal'], 1000 * (time.time() - t0))); save()
         return 'OK %d' % hz
     save()
     vcl = None; vbuf = b''; pending = None; queued = None; onscreen = None
     vr = None   # dict(pair, w, h, fbs, first)
+    stuck = False   # the panel may still show a VR buffer (going back to the desktop buffer failed)
     nflip = 0; nskip = 0; tstat = time.time()
     def vr_commit(k, flags):
         if vr['first']:
@@ -5398,7 +5426,7 @@ def serve(fd, info):
         atomic(fd, req, flags)
         vr['first'] = False
     def vr_end(why):
-        nonlocal vcl, pending, queued, onscreen, vbuf, vr
+        nonlocal vcl, pending, queued, onscreen, vbuf, vr, stuck
         if vcl:
             try: vcl.close()
             except Exception: pass
@@ -5412,8 +5440,8 @@ def serve(fd, info):
         if vr and not vr['first'] and not blanked:
             req = pair_req(split, fb, W, H)
             req.update(off_req(vr['pair'], keep=split))
-            try: atomic(fd, req, 0)
-            except OSError as e: P('kmsd: back to the desktop buffer: %s' % e)
+            try: atomic(fd, req, 0); stuck = False
+            except OSError as e: stuck = True; P('kmsd: back to the desktop buffer: %s' % e)
         vr = None; onscreen = None
         P('kmsd: VR display ended (%s) - %s' % (why, 'standby blank preserved' if blanked else 'desktop shown again')); save()
     def flip(k):
@@ -5422,7 +5450,7 @@ def serve(fd, info):
             vr_commit(k, 0x0201)   # NONBLOCK | PAGE_FLIP_EVENT
             pending = k; return True
         except OSError as e:
-            P('kmsd: flip %d: %s' % (k, e)); save(); return False
+            P('kmsd: flip %d: %s' % (k, e)); save(False); return False
     def vr_connect(c):
         nonlocal vcl, vr
         # the layer says which size it renders: "SIZE w h"
@@ -5448,12 +5476,17 @@ def serve(fd, info):
         if not pair:
             c.sendall(b'NOVR\n'); c.close(); P('kmsd: VR display %dx%d needs scaling, not available' % (w, h)); return
         try:
-            fbs_, fds_, pitch_, size_ = vr_buffers(w, h)
+            made, pitch_, size_ = vr_buffers(w, h); fbs_ = [m[1] for m in made]
             req = pair_req(pair, fbs_[0], w, h); req.update(off_req(split, keep=pair)); atomic(fd, req, 0x0100)
         except OSError as e:
             c.sendall(b'NOVR\n'); c.close(); P('kmsd: VR display %dx%d: %s' % (w, h, e)); return
         if vcl: vr_end('a new VR display connected')
-        socket.send_fds(c, [('VRBUF %d %d %d %d %d\n' % (VRN, w, h, pitch_, size_)).encode()], fds_)
+        # desk-440: only the buffers of whoever has the panel stay.  The desktop's four (112 MB) sat there all through VR,
+        # and every VR render size ever used kept its own four.  Removing one that is on the panel would switch the plane
+        # off, so never after a failed way back to the desktop buffer.
+        if not stuck:
+            for sz_ in [x for x in vbufs if x != (w, h)]: drop_fbs(vbufs.pop(sz_)[0])
+        socket.send_fds(c, [('VRBUF %d %d %d %d %d\n' % (VRN, w, h, pitch_, size_)).encode()], [m[2] for m in made])
         vcl = c; vr = dict(pair=pair, w=w, h=h, fbs=fbs_, first=True, kind=kind)
         P('kmsd: ' + kind + ' display connected: %dx%d on planes %d+%d%s (zero-copy page flips)' % (w, h, pair[0], pair[1], ', scaled up by the display engine' if (w, h) != (W, H) else '')); save()
     blanked = False   # q2sleep standby: planes disabled, CRTC/mode kept active (no DSI off/on, no timing change)
@@ -5604,7 +5637,7 @@ def serve(fd, info):
                 except OSError: pass
             if vcl and time.time() - tstat > 60:
                 P('kmsd: VR flips %d in %.0f s (%.1f/s), %d replaced while waiting' % (nflip, time.time() - tstat, nflip / (time.time() - tstat), nskip))
-                save(); nflip = 0; nskip = 0; tstat = time.time()
+                save(False); nflip = 0; nskip = 0; tstat = time.time()
             elif not vcl:
                 tstat = time.time(); nflip = 0; nskip = 0
         except Exception as e:
@@ -6747,12 +6780,24 @@ open('/tmp/q2fw.vendor.done', 'w').write('1')      # desk-438: after the scan - 
 Q2FW_EOF
   chmod 755 $NR/usr/bin/q2fw
   # kernel modules built with this kernel (Wi-Fi wlan.ko, USB ethernet, ...)
-  if [ -f /usr/share/q2modules.tar.gz ]; then tar -xzf /usr/share/q2modules.tar.gz -C $NR/usr 2>/dev/null || tar -xzf /usr/share/q2modules.tar.gz -C $NR; log "kernel modules installed: $(ls $NR/usr/lib/modules 2>/dev/null | tr '\n' ' ')"; fi
+  # desk-440: only when this image brings other ones (was unpacked again in every boot).  The copy to compare with is written
+  # after a sync: it must never vouch for files a power cut lost.
+  UNP=$NR/var/lib/q2/unpacked; mkdir -p $UNP
+  if [ -f /usr/share/q2modules.tar.gz ] && ! { [ -d "$NR/usr/lib/modules/$(uname -r)" ] && cmp -s /usr/share/q2modules.tar.gz $UNP/modules; }; then
+    rm -f $UNP/modules $UNP/audio   # the audio modules go into the same folder: again too
+    { tar -xzf /usr/share/q2modules.tar.gz -C $NR/usr 2>/dev/null || tar -xzf /usr/share/q2modules.tar.gz -C $NR; } && sync && cp /usr/share/q2modules.tar.gz $UNP/modules
+    log "kernel modules installed: $(ls $NR/usr/lib/modules 2>/dev/null | tr '\n' ' ')"
+  fi
   # desk-318: Kona audio modules (techpack/audio -> q6/apr/platform/machine ...).  Extracted into the rootfs's own
   # /lib/modules/<kver>/extra so depmod+modprobe resolve them; q2audio loads them at boot.
   # desk-329: remove the previous build's audio modules first (the rootfs persists; an old q6_pdr_dlkm.ko would bring back the 5-min wait)
-  for x in dsp asoc ipc soc; do rm -rf $NR/lib/modules/*/extra/$x; done
-  if [ -f /usr/share/q2audio.tar.gz ]; then tar -xzf /usr/share/q2audio.tar.gz -C $NR && log "audio modules installed: $(find $NR/lib/modules -name '*_dlkm.ko' 2>/dev/null | wc -l) .ko"; fi
+  if ! { [ -f /usr/share/q2audio.tar.gz ] && cmp -s /usr/share/q2audio.tar.gz $UNP/audio; }; then
+    rm -f $UNP/audio; for x in dsp asoc ipc soc; do rm -rf $NR/lib/modules/*/extra/$x; done
+    if [ -f /usr/share/q2audio.tar.gz ]; then
+      tar -xzf /usr/share/q2audio.tar.gz -C $NR && sync && cp /usr/share/q2audio.tar.gz $UNP/audio
+      log "audio modules installed: $(find $NR/lib/modules -name '*_dlkm.ko' 2>/dev/null | wc -l) .ko"
+    fi
+  fi
   # Wi-Fi: let Steam (user steamos, not in a logind seat session) manage networks, and hide the extra
   # p2p0 / wifi-aware0 interfaces from NetworkManager so each network is listed once.
   mkdir -p $NR/etc/polkit-1/rules.d $NR/etc/NetworkManager/conf.d
@@ -7441,7 +7486,15 @@ D=/var/log/q2; mkdir -p $D
 # desk-191: SteamVR's logs of the previous boot too (a hard freeze needs a forced reboot, and the next VR start wipes vrlogs)
 [ -d $D/vrlogs ] && { rm -rf $D/vrlogs.lastboot; mv $D/vrlogs $D/vrlogs.lastboot; }
 cat /dev/kmsg > $D/kmsg-current.log &
-while sleep 3; do sync $D/kmsg-current.log $D/vrlogs/* 2>/dev/null; done   # desk-191: VR logs too, so a hard freeze loses at most ~3 s of them
+n=0
+while sleep 3; do
+  sync $D/kmsg-current.log $D/vrlogs/* 2>/dev/null   # desk-191: VR logs too, so a hard freeze loses at most ~3 s of them
+  # desk-440: these are in RAM and only ever grew (Steam's web UI writes all day).  Every 5 min: over 8 MB, keep the newest 1 MB
+  n=$((n+1)); [ $((n % 100)) = 0 ] || continue
+  for f in /tmp/q2steam.out /tmp/q2-gpuproc.log /tmp/q2-gpuwarp.log /tmp/q2-blit.log /tmp/q2-xterm.log; do
+    [ "$(stat -c %s $f 2>/dev/null || echo 0)" -gt 8000000 ] && { tail -c 1000000 $f > $f.old; truncate -c -s 0 $f; }
+  done
+done
 Q2KLOG_EOF
   chmod 755 $NR/usr/bin/q2klog
   cat > $NR/etc/systemd/system/q2-klog.service <<'UNIT'
@@ -7686,13 +7739,15 @@ if [ -e "$NR/var/lib/q2/noautostart" ]; then : > "$NR/etc/q2-nosteam"; echo 1 > 
 cat > "$NR/etc/systemd/system/q2-headtrack.service" <<'Q2HEADTRACK_UNIT'
 [Unit]
 Description=Quest 2 SyncBoss head/controller tracker (independent of SteamVR)
-After=systemd-udev-settle.service local-fs.target
-Wants=systemd-udev-settle.service
+After=local-fs.target
 Before=q2-vr.service
 
 [Service]
 Type=simple
 ExecStartPre=/bin/mkdir -p /var/log/q2 /var/lib/q2
+# desk-440: wait for the one device it reads.  It had udev-settle for that, which held up the whole boot until every device
+# in the headset was done (no other unit of this port asks for it)
+ExecStartPre=/bin/sh -c 'n=0; while [ ! -e /dev/syncboss_stream0 ] && [ $$n -lt 100 ]; do sleep 0.1; n=$$((n+1)); done'
 ExecStart=/bin/sh -c 'exec /usr/bin/q2headtrack >> /var/log/q2/vr-headtrack.txt 2>&1'
 Restart=on-failure
 RestartSec=3
@@ -8132,16 +8187,18 @@ fi
 # made for the Steam Frame's GPU driver.  The Quest's versions replace them; the originals are kept as *.valve.
 GV="$NR/usr/share/guestos/android/vendor"
 if [ -f /usr/share/q2gpu-android.tar.gz ] && [ -d "$GV" ] && [ ! -e /var/lib/q2/android_gpu_off ] && [ ! -e "$NR/var/lib/q2/android_gpu_off" ]; then
+  if ! { [ -f "$GV/.q2gpu" ] && cmp -s /usr/share/q2gpu-android.tar.gz "$GV/.q2gpu.src"; }; then   # desk-440: once per image
   rm -rf /tmp/q2ga; mkdir -p /tmp/q2ga && tar -xzf /usr/share/q2gpu-android.tar.gz -C /tmp/q2ga
   n=0; for f in $(cd /tmp/q2ga/vendor && find . -type f -name '*.so'); do
     d="$GV/${f#./}"; mkdir -p "$(dirname "$d")"
     [ -e "$d" ] && [ ! -e "$d.valve" ] && cp -a "$d" "$d.valve"
     cp /tmp/q2ga/vendor/$f "$d" && chmod 644 "$d" && n=$((n+1))
   done
-  date > "$GV/.q2gpu"
+  date > "$GV/.q2gpu"; [ $n -gt 0 ] && sync && cp /usr/share/q2gpu-android.tar.gz "$GV/.q2gpu.src"
   rm -rf /tmp/q2ga; log "desk-263: Quest Android GPU files installed into /usr/share/guestos ($n files, originals kept as *.valve)"
+  fi
 elif [ -d "$GV" ]; then
-  for o in $(find "$GV" -name '*.valve' 2>/dev/null); do mv -f "$o" "${o%.valve}"; done; rm -f "$GV/.q2gpu"
+  for o in $(find "$GV" -name '*.valve' 2>/dev/null); do mv -f "$o" "${o%.valve}"; done; rm -f "$GV/.q2gpu" "$GV/.q2gpu.src"
   log "desk-263: Valve's Android GPU files in use (no q2gpu-android.tar.gz in this image, or android_gpu_off)"
 fi
 # desk-265: GPU priority lanes for every program (KGSL ring buffers; the patched Turnip reads TU_KGSL_PRIO).  Ordinary
@@ -8623,6 +8680,7 @@ HOSTNS=$(readlink /proc/1/ns/net)
 while :; do
   [ -e /var/lib/q2/lepton_nolog ] && exit 0
   # cheap check (no podman call): each running container has a conmon process with "-n <name>"
+  COPY=; [ $SECONDS -ge ${NEXT:-0} ] && { COPY=1; NEXT=$((SECONDS+30)); }
   RUNNING=$(pgrep -a conmon 2>/dev/null | grep -o -E ' -n lepton-[^ ]+' | cut -c5- | sort -u)
   for c in $RUNNING; do
     # desk-411: SteamVR's sockets into the container's own network (q2vrrelay), as soon as its init exists
@@ -8645,9 +8703,11 @@ while :; do
     if [ ! -e /var/lib/q2/lepton_installed ] && grep -a -q -E "Start proc [0-9]+:com\.vrchat\.android" $D/$c-logcat.log 2>/dev/null; then
       date > /var/lib/q2/lepton_installed; chmod 644 /var/lib/q2/lepton_installed; log "$c: app started once - next launch uses the shared network"
     fi
-    for f in $D/$c-logcat.log; do
+    # desk-440: every 30 s and only the newest 8 MB - this read the whole log (up to 200 MB) and wrote both files every 2 s
+    # while an Android game was running.  When the app ends, the complete log is gone through once (below).
+    [ -n "$COPY" ] && for f in $D/$c-logcat.log; do
       tail -c 1900000 $f > /var/log/q2/lepton-logcat.txt 2>/dev/null
-      grep -a -E ' [EFW] |AndroidRuntime|DEBUG  |libc    |PackageManager|installd|servicemanager|dex2oat|lowmemorykiller|Abort|FATAL' $f | tail -c 1900000 > /var/log/q2/lepton-errors.txt 2>/dev/null
+      tail -c 8000000 $f 2>/dev/null | grep -a -E ' [EFW] |AndroidRuntime|DEBUG  |libc    |PackageManager|installd|servicemanager|dex2oat|lowmemorykiller|Abort|FATAL' | tail -c 1900000 > /var/log/q2/lepton-errors.txt 2>/dev/null
     done
   done
   # desk-276: the Android container at low CPU priority, so SteamVR, the compositor and the tracker keep the CPU (desk-275:
@@ -8659,9 +8719,9 @@ while :; do
       # android.* / system_server), all of whose threads stay at normal priority: at nice 15 Open Brush rendered ~40 fps
       # instead of ~55 (renice per thread: threads made before a renice keep their old nice)
       for pid in $(ps -eo pid=,ppid= | awk -v r=$CP '{p[$1]=$2} END{for(i in p){j=i; while(j in p && j!=r && j>1) j=p[j]; if(j==r && i!=r) print i}}'); do
-        n=15; cmd=$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null | cut -d' ' -f1)
+        n=15; cmd=; { IFS= read -r -d '' cmd < /proc/$pid/cmdline; } 2>/dev/null; cmd=${cmd%% *}
         case "$cmd" in com.android.*|com.google.*|android.*|*:*|/*|"") ;; *.*) n=0 ;; esac
-        for t in /proc/$pid/task/*; do renice -n $n -p ${t##*/} >/dev/null 2>&1; done
+        t=(/proc/$pid/task/*); renice -n $n -p "${t[@]##*/}" >/dev/null 2>&1   # desk-440: all threads in one call (was one program per thread)
       done
     done
   fi
@@ -10854,7 +10914,9 @@ Nice=5
 [Install]
 WantedBy=multi-user.target
 Q2VRBENCH_UNIT
-ln -sf ../q2-vrbench.service "$NR/etc/systemd/system/multi-user.target.wants/q2-vrbench.service"
+# desk-440: by hand only (sudo systemctl start q2-vrbench).  It restarted Steam five times during the first ~10 minutes of
+# every new install, for a question answered long ago (desk-350).
+rm -f "$NR/etc/systemd/system/multi-user.target.wants/q2-vrbench.service"
 cat > "$NR/etc/systemd/system/q2-vraffinity.service" <<'Q2VRAFF_UNIT'
 [Unit]
 Description=Quest 2: keep Steam's UI off SteamVR compositor cores

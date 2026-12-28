@@ -40,6 +40,7 @@ extern long send(int, const void *, size_t, int);
 struct q_iov { void *base; size_t len; };
 struct q_msghdr { void *name; unsigned namelen; struct q_iov *iov; size_t iovlen; void *control; size_t controllen; int flags; };
 extern int pthread_create(qthread *, const void *, void *(*)(void *), void *);
+extern int pthread_join(qthread, void **); extern int pthread_detach(qthread); extern int shutdown(int, int);
 extern int pthread_mutex_init(qmutex *, const void *); extern int pthread_mutex_lock(qmutex *); extern int pthread_mutex_unlock(qmutex *);
 extern int pthread_cond_init(qcond *, const void *); extern int pthread_cond_wait(qcond *, qmutex *);
 extern int pthread_cond_timedwait(qcond *, qmutex *, const struct qtimespec *); extern int pthread_cond_broadcast(qcond *);
@@ -171,6 +172,7 @@ struct dev {
 	F(WaitForPresentKHR) F(GetSwapchainStatusKHR) F(GetRefreshCycleDurationGOOGLE) F(GetPastPresentationTimingGOOGLE)
 	F(CreateShaderModule) F(DestroyShaderModule) F(CreateDescriptorSetLayout) F(CreatePipelineLayout) F(CreateComputePipelines)
 	F(CreateDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CreateImageView) F(CreateSampler)
+	F(DestroyPipeline) F(DestroyPipelineLayout) F(DestroyDescriptorSetLayout) F(DestroyImageView) F(DestroySampler)
 	F(CmdBindPipeline) F(CmdBindDescriptorSets) F(CmdDispatch)
 	F(ReleaseSwapchainImagesEXT) F(ImportFenceFdKHR) F(BindImageMemory2) F(BindImageMemory2KHR) F(GetMemoryFdKHR)
 	F(GetBufferMemoryRequirements2) F(GetBufferMemoryRequirements2KHR) F(GetImageMemoryRequirements2) F(GetImageMemoryRequirements2KHR)
@@ -1050,13 +1052,11 @@ static int tw_setup(struct dev *d, struct swapchain *c, int nb, uint32_t pitch, 
 	return 0;
 fail:
 	qlog("timewarp: setup failed at %s (%d) - plain copy", what, (int)r);
-	return -1;   // (objects created so far stay until the swapchain goes; the copy path does not use them)
+	return -1;   // (objects created so far stay until destroy_swapchain; the copy path does not use them)
 }
 
 static void kms_setup(struct dev *d, struct swapchain *c)
 {
-	c->ksock = -1; c->kn = 0;
-	for (int k = 0; k < 4; k++) c->kfd2[k] = -1;
 	if (!envi("Q2VR_ZEROCOPY", 1)) return;
 	if (!d->dmabuf || !d->GetMemoryFdPropertiesKHR) { qlog("zero-copy: no dma-buf import in the GPU driver - copy path"); return; }
 	const uint32_t SW = c->ext.width, SH = c->ext.height;   // desk-161: may be smaller than the panel (the display engine scales up)
@@ -1240,7 +1240,12 @@ static int direct_setup(struct dev *d, struct swapchain *c, const VkSwapchainCre
 		}
 	}
 	// switch over: the copy path's images go (the compositor has not seen them yet), the scanout buffers take their place
-	for (uint32_t i = 0; i < c->n; i++) { d->DestroyImage(d->dev, c->img[i], 0); d->FreeMemory(d->dev, c->mem[i], 0); }
+	// desk-440: and so do its CPU-side frame copies - every frame has a scanout buffer here, so nothing ever reads them
+	// (16 MB for each image at 1440x2748)
+	for (uint32_t i = 0; i < c->n; i++) {
+		d->DestroyImage(d->dev, c->img[i], 0); d->FreeMemory(d->dev, c->mem[i], 0);
+		d->DestroyBuffer(d->dev, c->buf[i], 0); d->FreeMemory(d->dev, c->bmem[i], 0); c->buf[i] = 0; c->bmem[i] = 0; c->map[i] = 0;
+	}
 	for (int k = 0; k < c->kn; k++) {
 		c->img[k] = im[k]; c->mem[k] = mm[k]; c->dcmd[k] = cb[k];
 		if ((uint32_t)k >= c->n) c->fence[k] = fe[k];
@@ -1257,11 +1262,13 @@ fail:
 	}
 	return 0;
 }
+static void destroy_swapchain(struct dev *d, struct swapchain *c);
 static VkResult create_swapchain(struct dev *d, const VkSwapchainCreateInfoKHR *ci, VkSwapchainKHR *out)
 {
 	struct swapchain *c = calloc(1, sizeof *c);
 	if (!c) return VK_ERROR_OUT_OF_HOST_MEMORY;
-	c->magic = SC_MAGIC; c->d = d; c->ext = ci->imageExtent; c->fmt = ci->imageFormat;
+	c->magic = SC_MAGIC; c->d = d; c->ext = ci->imageExtent; c->fmt = ci->imageFormat; c->ksock = -1;
+	for (int k = 0; k < 4; k++) c->kfd2[k] = -1;
 	c->n = ci->minImageCount < 2 ? 2 : ci->minImageCount; if (c->n > 3) c->n = 3;
 	// desk-369: the late warp keeps the newest frame's image; with the compositor's 2 it would have only one left to draw in
 	if (tw_mode() == 1 && file_int("/var/lib/q2/twlate", 1) && c->n < 3) c->n = 3;
@@ -1330,33 +1337,53 @@ static VkResult create_swapchain(struct dev *d, const VkSwapchainCreateInfoKHR *
 	c->held = -1;
 	if (c->tw && c->kn && tw_mode() == 1 && file_int("/var/lib/q2/twlate", 1)) pthread_create(&c->twthr, 0, rewarp_thread, c);
 	pthread_create(&c->worker, 0, worker_thread, c);
-	if (envi("Q2VR_STATUS", 1)) pthread_create(&c->status, 0, status_thread, c);
+	if (envi("Q2VR_STATUS", 1)) { pthread_create(&c->status, 0, status_thread, c); if (c->status) pthread_detach(c->status); }
 	qlog("swapchain %ux%u format %d, %u images (usage 0x%x)", c->ext.width, c->ext.height, (int)c->fmt, c->n, (unsigned)ci->imageUsage);
 	*out = (VkSwapchainKHR)(uintptr_t)c;
 	return VK_SUCCESS;
 fail:
 	qlog("swapchain creation failed: %d", (int)r);
-	return r;   // (leaks the partial swapchain; creation failure is fatal for the compositor anyway)
+	destroy_swapchain(d, c);
+	return r;
 }
 
-static void destroy_swapchain(struct dev *d, struct swapchain *c)
+static void destroy_swapchain(struct dev *d, struct swapchain *c)   // also for a half-made one (vkDestroy* ignore null handles)
 {
 	pthread_mutex_lock(&c->lock); c->dead = 1; pthread_cond_broadcast(&c->cond); pthread_mutex_unlock(&c->lock);
 	d->DeviceWaitIdle(d->dev);
-	sleep_ns(50000000);
-	for (uint32_t i = 0; i < c->n; i++) {
-		d->DestroyFence(d->dev, c->fence[i], 0);
-		d->DestroyBuffer(d->dev, c->buf[i], 0); d->FreeMemory(d->dev, c->bmem[i], 0);
-		d->DestroyImage(d->dev, c->img[i], 0); d->FreeMemory(d->dev, c->mem[i], 0);
+	// desk-440: end the threads for real.  Closing the socket does not wake the read() of kms_reader, and the open file
+	// lives on inside that read: q2kmsd never saw VR go, and every rebuilt swapchain left its threads and buffers behind.
+	if (c->ksock >= 0) shutdown(c->ksock, 2);   // q2kmsd shows the desktop again
+	if (c->twthr) pthread_join(c->twthr, 0);
+	if (c->worker) pthread_join(c->worker, 0);
+	if (c->kreader) pthread_join(c->kreader, 0);
+	if (c->ksock >= 0) { close(c->ksock); c->ksock = -1; }
+	for (uint32_t i = 0; i < MAXIMG; i++) {
+		if (c->tview[i]) d->DestroyImageView(d->dev, c->tview[i], 0);
+		if (c->fence[i]) d->DestroyFence(d->dev, c->fence[i], 0);
+		if (c->buf[i]) d->DestroyBuffer(d->dev, c->buf[i], 0);
+		if (c->bmem[i]) d->FreeMemory(d->dev, c->bmem[i], 0);
+		if (c->img[i]) d->DestroyImage(d->dev, c->img[i], 0);
+		if (c->mem[i]) d->FreeMemory(d->dev, c->mem[i], 0);
 	}
-	d->DestroyCommandPool(d->dev, c->pool, 0);
-	if (c->ksock >= 0 && c->kn) { int ks = c->ksock; c->ksock = -1; close(ks); }   // q2kmsd shows the desktop again
-	for (int k = 0; k < 4; k++) { if (c->kbuf[k]) d->DestroyBuffer(d->dev, c->kbuf[k], 0); if (c->kmem[k]) d->FreeMemory(d->dev, c->kmem[k], 0); c->kbuf[k] = 0; c->kmem[k] = 0; }
-	c->kn = 0;
-	if (c->hbuf) { d->DestroyBuffer(d->dev, c->hbuf, 0); c->hbuf = 0; }
-	if (c->hmem) { d->FreeMemory(d->dev, c->hmem, 0); c->hmem = 0; }
-	c->himp = 0;
-	c->magic = 0;   // the worker may still hold the pointer briefly; the struct is not freed
+	if (c->pool) d->DestroyCommandPool(d->dev, c->pool, 0);
+	for (int k = 0; k < 4; k++) {
+		if (c->kbuf[k]) d->DestroyBuffer(d->dev, c->kbuf[k], 0);
+		if (c->kmem[k]) d->FreeMemory(d->dev, c->kmem[k], 0);
+		if (c->tubo[k]) d->DestroyBuffer(d->dev, c->tubo[k], 0);
+		if (c->tumem[k]) d->FreeMemory(d->dev, c->tumem[k], 0);
+	}
+	if (c->tpool) d->DestroyDescriptorPool(d->dev, c->tpool, 0);
+	if (c->tpipe) d->DestroyPipeline(d->dev, c->tpipe, 0);
+	if (c->tpl) d->DestroyPipelineLayout(d->dev, c->tpl, 0);
+	if (c->tdsl) d->DestroyDescriptorSetLayout(d->dev, c->tdsl, 0);
+	if (c->tlut) d->DestroyBuffer(d->dev, c->tlut, 0);
+	if (c->tlmem) d->FreeMemory(d->dev, c->tlmem, 0);
+	if (c->tsamp) d->DestroySampler(d->dev, c->tsamp, 0);
+	if (c->hbuf) d->DestroyBuffer(d->dev, c->hbuf, 0);
+	if (c->hmem) d->FreeMemory(d->dev, c->hmem, 0);
+	c->kn = 0; c->himp = 0;
+	c->magic = 0;   // the struct itself (~2 KB) stays: status_thread and stale handles (sc_of) still look at magic
 	vr_inactive();
 	qlog("swapchain destroyed after %llu frames", (unsigned long long)c->frames);
 }
@@ -2320,15 +2347,16 @@ static uint64_t sem_local(struct ssem *e)
 	if (f) f(e->d->dev, e->sem, &v);
 	return v;
 }
-static void sem_sync(struct ssem *e)
+static int sem_sync(struct ssem *e)   // 1: something was copied over
 {
-	uint64_t l = sem_local(e), sh = __atomic_load_n(e->ctr, __ATOMIC_ACQUIRE);
+	uint64_t l = sem_local(e), sh = __atomic_load_n(e->ctr, __ATOMIC_ACQUIRE), sh0 = sh;
 	while (l > sh) { if (__atomic_compare_exchange_n(e->ctr, &sh, l, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break; }
 	if (sh > l) {
 		VkSemaphoreSignalInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, 0, e->sem, sh };
 		PFN_vkSignalSemaphore f = e->d->SignalSemaphore ? e->d->SignalSemaphore : e->d->SignalSemaphoreKHR;
 		if (f) f(e->d->dev, &si);
 	}
+	return l != sh0;
 }
 static void ssem_free(struct ssem *e)   // g_semlock held
 {
@@ -2339,20 +2367,20 @@ static void ssem_free(struct ssem *e)   // g_semlock held
 }
 static void *sem_thread(void *arg)
 {
-	(void)arg; int tick = 0; unsigned long ln = ~0ul, li = ~0ul, ld = ~0ul, lf = ~0ul;
+	(void)arg; uint64_t moved = now_ns(), rep = moved; unsigned long ln = ~0ul, li = ~0ul, ld = ~0ul, lf = ~0ul;
 	// desk-406: 250 us instead of 1 ms (Q2VR_SEMPOLL_US).  Each hand-off between processes waits up to one interval
 	// here and one on the other side (Android Turnip), so an app frame that finished just before the compositor's
 	// deadline was often seen ~2 ms late and shown a refresh later (Open Brush: 40-50 % mis-presented)
 	long iv = envi("Q2VR_SEMPOLL_US", 250); if (iv < 50) iv = 50; if (iv > 5000) iv = 5000;
-	int report = (int)(10000000 / iv);   // ~10 s
 	for (;;) {
+		uint64_t now = now_ns();
 		pthread_mutex_lock(&g_semlock);
 		int live = 0;
-		for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].d && ssems[i].d->key) { sem_sync(&ssems[i]); live++; }
+		for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].d && ssems[i].d->key) { if (sem_sync(&ssems[i])) moved = now; live++; }
 		unsigned long n = g_sem_new, im = g_sem_imp, de = g_sem_del, fa = g_sem_fail;
 		pthread_mutex_unlock(&g_semlock);
-		if (++tick >= report) {   // ~10 s
-			tick = 0;
+		if (now - rep >= 10000000000ull) {
+			rep = now;
 			if (n != ln || im != li || de != ld || fa != lf)
 				qlog("shared semaphores: %d live (slots up to %d of %d); total %lu created, %lu imported, %lu released, %lu failed", live, g_semhi, MAXSEM, n, im, de, fa);
 			ln = n; li = im; ld = de; lf = fa;
@@ -2361,7 +2389,9 @@ static void *sem_thread(void *arg)
 			  pthread_mutex_unlock(&g_semlock);
 			  if (late) report_sem_waits("semaphore waits unmet for 2 s+"); }
 		}
-		sleep_ns(iv * 1000);
+		// desk-440: 4000 wake-ups a second in every process that shares a semaphore, also when nothing is drawn (Steam's
+		// idle web UI processes).  Nothing moved for a second: 2 ms, until something does.
+		sleep_ns(now - moved > 1000000000ull && iv < 2000 ? 2000000 : iv * 1000);
 	}
 	return 0;
 }
@@ -3057,6 +3087,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL q_CreateDevice(VkPhysicalDevice pd, const 
 	F(WaitForPresentKHR) F(GetSwapchainStatusKHR) F(GetRefreshCycleDurationGOOGLE) F(GetPastPresentationTimingGOOGLE)
 	F(CreateShaderModule) F(DestroyShaderModule) F(CreateDescriptorSetLayout) F(CreatePipelineLayout) F(CreateComputePipelines)
 	F(CreateDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CreateImageView) F(CreateSampler)
+	F(DestroyPipeline) F(DestroyPipelineLayout) F(DestroyDescriptorSetLayout) F(DestroyImageView) F(DestroySampler)
 	F(CmdBindPipeline) F(CmdBindDescriptorSets) F(CmdDispatch)
 	F(ReleaseSwapchainImagesEXT) F(ImportFenceFdKHR) F(BindImageMemory2) F(BindImageMemory2KHR) F(GetMemoryFdKHR)
 	F(GetBufferMemoryRequirements2) F(GetBufferMemoryRequirements2KHR) F(GetImageMemoryRequirements2) F(GetImageMemoryRequirements2KHR)

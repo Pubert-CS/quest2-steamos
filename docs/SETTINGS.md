@@ -120,7 +120,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | ----------- | ----------------------------------------------------- |
 | `vrprof`  | Turn on the small CPU profiler for the VR render path |
 | `gltrace` | Trace Steam's OpenGL calls (slow)                     |
-| `nobench` | Never run the one-time Steam interface benchmark      |
+| `nobench` | Block the Steam interface benchmark (`sudo systemctl start q2-vrbench`; no longer runs by itself) |
 
 ## Kernel command line
 

@@ -21,7 +21,7 @@ The boot image holds Meta's kernel, Meta's device tree and a small Alpine Linux 
 1. Shows the kernel log on the panels (`qscreen`, drawing into the bootloader's splash framebuffer) and switches the USB-C port to host mode.
 2. Finds SteamOS. With `q2_rootdev=userdata` on the kernel command line, that's the internal `userdata` partition. Otherwise it waits up to two minutes (`q2_wait`) for a USB drive whose MBR disk signature is `0x20262026`.
 3. Mounts Valve's btrfs root filesystem **read-only** and puts a RAM overlay on top (`q2_ovsize`, default 2 GB). Settings and logs that need to survive a restart live in `/var/lib/q2` and `/var/log/q2`.
-4. Writes the port's services and helpers into the new root (display daemon, tracking, SteamVR driver, Steam launcher, buttons, log export), unpacks the GPU driver into `/opt/q2gpu` and loads the Wi-Fi module.
+4. Writes the port's services and helpers into the new root (display daemon, tracking, SteamVR driver, Steam launcher, buttons, log export), unpacks the GPU driver into `/opt/q2gpu` and the kernel modules (only when the image brings new ones) and loads the Wi-Fi module.
 5. Hands over to systemd. SteamVR and then Steam start by themselves.
 
 If anything goes wrong before systemd, the USB-C port switches back to device mode, and a serial console shows up on the PC (115200 baud, any terminal program).
@@ -59,7 +59,7 @@ Programs get the driver through `VK_ICD_FILENAMES` and `LD_LIBRARY_PATH`. A prog
 
 ## Display
 
-`q2kmsd` (`q2kms serve`) owns the display. It keeps the panel timing the bootloader set up (432 × 4916 lines = 90 Hz) and page-flips four scanout buffers onto the two panel planes. Both eyes sit stacked in one buffer smaller than the panel (1536×2928 at the 80 % setting), and the display engine scales it up for free. Outside VR, `q2display` draws a lens-corrected flat desktop the same way.
+`q2kmsd` (`q2kms serve`) owns the display. It keeps the panel timing the bootloader set up (432 × 4916 lines = 90 Hz) and page-flips four scanout buffers onto the two panel planes. Both eyes sit stacked in one buffer smaller than the panel (1536×2928 at the 80 % setting), and the display engine scales it up for free. Outside VR, `q2display` draws a lens-corrected flat desktop the same way. Only the buffers of whoever has the panel exist: when SteamVR takes over, the desktop lets go of its own (112 MB) and gets new ones afterwards.
 
 `/sys/kernel/q2display/vtotal` (kernel patch) can lengthen the vertical blanking for 72 Hz (6145 lines). The display engine then runs at 72.0 Hz, but the panel shows garbage, so it is experimental and off.
 

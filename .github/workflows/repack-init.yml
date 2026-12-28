@@ -36,6 +36,7 @@ on:
       - tools/test_headpose.py
       - tools/test_q2buttons.py
       - tools/test_q2sleep.py
+      - tools/test_boot_memory.py
       - final_prod_210_20261225_152712/**
       - q1_on_q2/**
       - island_fix_2_10_rev2/v14/**
@@ -65,6 +66,9 @@ jobs:
         run: |
           sh -n image/src/init/init
           python3 -B tools/test_q2charge.py
+
+      - name: Memory and boot time
+        run: python3 -B tools/test_boot_memory.py
 
       - name: Standby stops and wakes real processes
         run: |
