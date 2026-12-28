@@ -982,23 +982,25 @@ public:
 		Log("q2hmd: eye separation now %d mm\n", mm);
 	}
 	Q2Display disp;
-	// desk-441: PC VR (only with /var/lib/q2/pcvr).  Valve's vrlink client reads the play area from this SteamVR and sends it to
-	// the PC, and SteamVR on the PC doesn't activate the headset before it has one ("Re-requesting static props: ... chaperone:
-	// 0", then the client gives up after 15 s).  Without a universe id there is none.  The area is a plain 4 x 4 m box around the
-	// tracking origin, floor at 0 - NOT a boundary of the real room.
-	void pcvr_props(PropertyContainerHandle_t c)
+	// Without a room calibration SteamVR has no seated space ("calibration 200"), and its OpenXR then gives games a LOCAL and
+	// a LOCAL_FLOOR space rolled by 180 degrees: Quest games, which live in LOCAL_FLOOR, had the whole world upside down, and
+	// "reset seated position" did nothing.  So there is always one: floor at 0, eyes at 1.6 m, looking along -Z.
+	// desk-441: PC VR (/var/lib/q2/pcvr) needs it too: Valve's vrlink client sends the play area to the PC, and SteamVR there
+	// doesn't activate the headset before it has one.  The walls are NOT a boundary of the real room: 4 x 4 m for streaming as
+	// before, else 20 x 20 m, out of sight.
+	void room_props(PropertyContainerHandle_t c)
 	{
-		int fd = open("/var/lib/q2/pcvr", 0); if (fd < 0) return;
-		close(fd);
-		setVal<float>(c, Prop_DisplayAvailableFrameRates_Float_Array, (float)envi("Q2VR_HZ", 72), k_unFloatPropertyTag);
+		int fd = open("/var/lib/q2/pcvr", 0), pc = fd >= 0; if (pc) close(fd);
+		if (pc) setVal<float>(c, Prop_DisplayAvailableFrameRates_Float_Array, (float)envi("Q2VR_HZ", 72), k_unFloatPropertyTag);
 		setVal<uint64_t>(c, Prop_CurrentUniverseId_Uint64, 440, k_unUint64PropertyTag);
-		setStr(c, Prop_DriverProvidedChaperoneJson_String,
-			"{\"jsonid\":\"chaperone_info\",\"version\":5,\"universes\":[{\"universeID\":\"440\",\"time\":\"Sun Dec 27 12:00:00 2026\","
-			"\"play_area\":[2.0,2.0],\"standing\":{\"translation\":[0.0,0.0,0.0],\"yaw\":0.0},"
-			"\"seated\":{\"translation\":[0.0,1.6,0.0],\"yaw\":0.0},\"collision_bounds\":["
-			"[[-2.0,0.0,-2.0],[-2.0,2.43,-2.0],[-2.0,2.43,2.0],[-2.0,0.0,2.0]],[[-2.0,0.0,2.0],[-2.0,2.43,2.0],[2.0,2.43,2.0],[2.0,0.0,2.0]],"
-			"[[2.0,0.0,2.0],[2.0,2.43,2.0],[2.0,2.43,-2.0],[2.0,0.0,-2.0]],[[2.0,0.0,-2.0],[2.0,2.43,-2.0],[-2.0,2.43,-2.0],[-2.0,0.0,-2.0]]]}]}");
-		Log("q2hmd: PC VR setting on: play area for streaming set\n");
+		// (translations are of the old space seen from the new one: -1.6 puts the seated zero 1.6 m up)
+#define ROOM(R) "{\"jsonid\":\"chaperone_info\",\"version\":5,\"universes\":[{\"universeID\":\"440\",\"time\":\"Sun Dec 27 12:00:00 2026\"," \
+			"\"play_area\":[2.0,2.0],\"standing\":{\"translation\":[0.0,0.0,0.0],\"yaw\":0.0}," \
+			"\"seated\":{\"translation\":[0.0,-1.6,0.0],\"yaw\":0.0},\"collision_bounds\":[" \
+			"[[-" R ",0.0,-" R "],[-" R ",2.43,-" R "],[-" R ",2.43," R "],[-" R ",0.0," R "]],[[-" R ",0.0," R "],[-" R ",2.43," R "],[" R ",2.43," R "],[" R ",0.0," R "]]," \
+			"[[" R ",0.0," R "],[" R ",2.43," R "],[" R ",2.43,-" R "],[" R ",0.0,-" R "]],[[" R ",0.0,-" R "],[" R ",2.43,-" R "],[-" R ",2.43,-" R "],[-" R ",0.0,-" R "]]]}]}"
+		setStr(c, Prop_DriverProvidedChaperoneJson_String, pc ? ROOM("2.0") : ROOM("10.0"));
+		Log("q2hmd: room calibration set%s\n", pc ? ", 4 x 4 m for PC VR" : "");
 	}
 	// Is the headset worn?  Without an answer SteamVR takes a head held still for a few seconds as "nobody there": games lost
 	// their focus, and with it the controllers.  A worn head always sways a little: worn = moved in the last 60 s.
@@ -1054,7 +1056,7 @@ public:
 		setVal<bool>(c, Prop_DisplayDebugMode_Bool, envi("Q2VR_DEBUGMODE", 0) != 0, k_unBoolPropertyTag);
 		setVal<int32_t>(c, Prop_EdidVendorID_Int32, 0xD222, k_unInt32PropertyTag);   // "VLV": first entry of SteamVR's direct-mode list
 		setVal<int32_t>(c, Prop_EdidProductID_Int32, 0xAA01, k_unInt32PropertyTag);
-		pcvr_props(c); WornInit(c);
+		room_props(c); WornInit(c);
 		static q2thread th; pthread_create(&th, 0, pose_thread, this);
 		Log("q2hmd: activated id %u, display %ux%u, on desktop %d\n", id, DW, DH, (int)disp.IsDisplayOnDesktop());
 		return VRInitError_None;

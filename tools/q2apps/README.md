@@ -49,4 +49,5 @@ What makes games start faster and take input:
 
 - `vrmem.py` shrinks a 256 MB upload buffer that every SteamVR program holds (64 MB; 128 MB in the compositor): over 1 GB more free memory. Only the exact SteamVR files it knows are changed; `touch /var/lib/q2/novrmem` and reboot puts the originals back
 - `driver_q2hmd.so` tells SteamVR whether the headset is worn (moved within the last 60 s). Without that a head held still cost the game its focus and with it the controllers. `Q2VR_WORN=0` turns it off. A headset lying on a table counts as not worn, so a game waits there
+- `driver_q2hmd.so` also gives SteamVR a room calibration (floor 0, seated eyes at 1.6 m, walls 10 m away). Without one SteamVR's OpenXR LOCAL and LOCAL_FLOOR spaces were rolled by 180 degrees, so Quest games had their world upside down
 - `runtime.py` keeps SteamVR from blocking the headset driver for good after one crash (`blocked_by_safe_mode`)

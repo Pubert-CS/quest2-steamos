@@ -18,7 +18,7 @@ FILES={ # installed path: (sha256 of the image's own file, sha256 of the matched
 DASHBOARD={'q2vrdash':('b92134d575896e2cb9acd3c412127566b838850d51a5b562fd10f44576ac2ad3',
                        '9fad28ae4f4f28167c74076f2a3b52f3b47bb7dbb17f9da22be9e429f19c4a16')}
 DRIVER={'driver_q2hmd.so':('ea9c648ac89cdd43f64298415d3d863d5ae8ba5f48c024f611c6c55ec0dfb019',
-                            '44035811b41e2a3a4dcc9a992a7d9229b8c09776c17b43cd5a131f0226b58e7e')}   # tells SteamVR whether the headset is worn; without it games get no controllers
+                            '5cd3c41d518d60f2b72ca6b755d419d22b9b31bffe677ef41f8cd1051bb786d3')}   # tells SteamVR whether the headset is worn; without it games get no controllers
 def install(src=SRC,dst=DST,files=FILES):
     """All of them or none: a new display layer with an old pose reader (or the other way round) does not match."""
     todo=[]

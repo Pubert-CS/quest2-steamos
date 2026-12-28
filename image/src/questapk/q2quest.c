@@ -87,7 +87,11 @@ static XRAPI_ATTR XrResult XRAPI_CALL set_performance(XrSession session, XrPerfS
    (void) session;
    if (domain != XR_PERF_SETTINGS_DOMAIN_CPU_EXT && domain != XR_PERF_SETTINGS_DOMAIN_GPU_EXT)
       return XR_ERROR_VALIDATION_FAILURE;
-   __android_log_print(ANDROID_LOG_INFO, "q2quest", "performance hint: %s %d", domain == XR_PERF_SETTINGS_DOMAIN_CPU_EXT ? "cpu" : "gpu", level);
+   static int last[2] = { -1, -1 };   /* some games say it every frame */
+   int gpu = domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT;
+   if (last[gpu] != (int) level)
+      __android_log_print(ANDROID_LOG_INFO, "q2quest", "performance hint: %s %d", gpu ? "gpu" : "cpu", level);
+   last[gpu] = level;
    return XR_SUCCESS;
 }
 
