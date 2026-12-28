@@ -5504,7 +5504,7 @@ def serve(fd, info):
             req.update(off_req(vr['pair'], keep=split))
             try: atomic(fd, req, 0); stuck = False
             except OSError as e: stuck = True; P('kmsd: back to the desktop buffer: %s' % e)
-        vr = None; onscreen = None
+        vr = None; onscreen = None; desk_blit(False)
         P('kmsd: VR display ended (%s) - %s' % (why, 'standby blank preserved' if blanked else 'desktop shown again')); save()
     def flip(k):
         nonlocal pending
@@ -5550,6 +5550,7 @@ def serve(fd, info):
             for sz_ in [x for x in vbufs if x != (w, h)]: drop_fbs(vbufs.pop(sz_)[0])
         socket.send_fds(c, [('VRBUF %d %d %d %d %d\n' % (VRN, w, h, pitch_, size_)).encode()], [m[2] for m in made])
         vcl = c; vr = dict(pair=pair, w=w, h=h, fbs=fbs_, first=True, kind=kind)
+        if kind == 'vr': desk_blit(True)
         P('kmsd: ' + kind + ' display connected: %dx%d on planes %d+%d%s (zero-copy page flips)' % (w, h, pair[0], pair[1], ', scaled up by the display engine' if (w, h) != (W, H) else '')); save()
     blanked = False   # q2sleep standby: planes disabled, CRTC/mode kept active (no DSI off/on, no timing change)
     def blank_panel():
@@ -5700,11 +5701,27 @@ def serve(fd, info):
             if vcl and time.time() - tstat > 60:
                 P('kmsd: VR flips %d in %.0f s (%.1f/s), %d replaced while waiting' % (nflip, time.time() - tstat, nflip / (time.time() - tstat), nskip))
                 save(False); nflip = 0; nskip = 0; tstat = time.time()
+                if vr and vr.get('kind') == 'vr': desk_blit(True)   # one started since (q2display)
             elif not vcl:
                 tstat = time.time(); nflip = 0; nskip = 0
         except Exception as e:
             import traceback
             P('kmsd: loop: %s' % traceback.format_exc()[-600:]); save(); time.sleep(0.5)
+
+# While SteamVR has the panel nobody sees the desktop buffer, but the CPU blitter kept comparing the whole X screen
+# (14 MB, ~27 times a second, real-time priority on the cores tracking and SteamVR use: 46 % of a core on a Quest 2).
+# It is stopped until VR lets go of the panel; then it finds what changed meanwhile by itself.  Not the -G blitter: it
+# sleeps until there is a frame, and carries SteamVR's picture when there is no zero-copy.
+def desk_blit(stop, proc='/proc', kill=os.kill):
+    n = 0
+    for d in os.listdir(proc):
+        if not d.isdigit(): continue
+        try:
+            with open('%s/%s/cmdline' % (proc, d), 'rb') as f: a = f.read().split(b'\0')
+            if os.path.basename(a[0]) != b'q2blit' or b'-G' in a or b'-K' not in a: continue
+            kill(int(d), 19 if stop else 18); n += 1   # SIGSTOP / SIGCONT
+        except OSError: pass
+    return n
 
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == 'hz':   # desk-382: q2kms hz 72|90 - ask q2kmsd for that refresh rate

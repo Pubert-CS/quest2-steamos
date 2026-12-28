@@ -11,6 +11,14 @@ def wrapper(p):
         and cmd(p)[:3]==[b'/tmp/q2gamescope-vr',b'--backend',b'openvr']
         and cmd(parent(p))[0].split(b'/')[-1]==b'dbus-run-session'
         and b'/tmp/q2steam-run.sh' in cmd(parent(parent(p))))
+def has_child(pid):
+    # From every process's parent: this kernel has no /proc/PID/task/TID/children, and reading that never let the guard act.
+    for p in P.iterdir():
+        if not p.name.isdigit():continue
+        try:state,ppid=(p/'stat').read_text().rsplit(')',1)[1].split()[:2]
+        except OSError:continue
+        if ppid==pid and state!='Z':return True
+    return False
 def candidates():
     sessions=[]
     for p in P.iterdir():
@@ -34,11 +42,7 @@ def abandoned():
     found=candidates()
     if not found:return None
     p,start=found[0]
-    try:
-        tasks=list((p/'task').iterdir())
-        if not tasks or any((t/'children').read_text().strip() for t in tasks):return None
-        return p,start
-    except OSError:return None
+    return None if has_child(p.name) else (p,start)
 def main():
     if os.getuid()!=1000 or 'androidboot.hardware=hollywood' not in (P/'cmdline').read_text().split() or not (P/'device-tree/model').read_bytes().startswith(b'Hollywood'):return
     while True:

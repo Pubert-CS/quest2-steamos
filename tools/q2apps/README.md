@@ -5,3 +5,7 @@ These are development sources for the Hollywood headset running the older SteamO
 The optics helper expects the driver from commit 336eb3f at image/prebuilt/driver_q2hmd.so. The current branch includes a newer driver. Validate the newer driver on hardware before changing the expected hash. The web helper embeds the dashboard scripts from the earlier build.
 
 Before publishing, test a cold boot, Steam dashboard and Touch shortcuts, capture and playback, recovery after a SteamVR restart, and frame timing in a game on Quest 2. Bare-hand tracking is unavailable. The Hands launcher needs to be checked against the new Headset tab.
+
+`runtime.py` puts the display layer and pose reader of commit 8b25605 (copied to /opt/q2apps/runtime) in place of the image's older ones before SteamVR and the tracker start; they belong with that driver. `touch /var/lib/q2/stock-runtime` and reboot goes back. `deskidle.py` pauses the hidden desktop blitter during VR; newer images do that in q2kmsd. Neither has been through a reboot yet.
+
+The frame timing lines in vrdash.txt repeat the last awake sample during standby. Use the "zero-copy: N flips" lines in vrserver-stdout.txt to see whether frames were shown.
