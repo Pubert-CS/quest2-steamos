@@ -30,5 +30,5 @@ with tempfile.TemporaryDirectory() as t:
     row = '0: 00000002 00000000 %s 0001 %s 123 %s\n'
     u.write_text(h + row % ('00010000', '01', di.SOCK) + row % ('00000000', '03', '/run/other')); assert not di.vr_has_panel(u)
     u.write_text(h + row % ('00000000', '03', di.SOCK)); assert di.vr_has_panel(u)
-assert q.count('desk_blit(True)') == 2 and q.count('desk_blit(False)') == 1
+assert q.count('desk_blit(True)') == 2 and q.count('desk_blit(False)') == 2   # VR ended; q2kmsd started again
 print('deskblit: ok')

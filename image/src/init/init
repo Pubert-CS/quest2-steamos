@@ -5494,6 +5494,7 @@ def serve(fd, info):
         P('kmsd: refresh rate %d Hz (mode %s, vtotal %d) in %.0f ms' % (hz, m_['name'], m_['vtotal'], 1000 * (time.time() - t0))); save()
         return 'OK %d' % hz
     save()
+    desk_blit(False)   # a q2kmsd that died during VR left it stopped
     vcl = None; vbuf = b''; pending = None; queued = None; onscreen = None
     vr = None   # dict(pair, w, h, fbs, first)
     stuck = False   # the panel may still show a VR buffer (going back to the desktop buffer failed)
