@@ -18,11 +18,16 @@
  *     pending; damaged data                           (the client sees neither: same descriptor number, its epoll too;
  *                                                     its pictures go on being used when the size is the same)
  *
+ * With Q2NET=usb0 the program sees no other network than that one (and lo), and its network sockets get a large receive buffer:
+ * a packet from the USB network counts there with the whole USB transfer it came in, so the usual 2 MB overflow within one picture.
+ * Q2PC=address: the PC has this address, whatever Steam's session text says (it names the Wi-Fi one, and the client talks to no other first).
+ *
  * Build: gcc -O2 -fPIC -shared -o libq2vdec.so q2vdec.c -ldl -lpthread     Log: Q2VDEC_LOG=1 (stderr)
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -31,10 +36,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <time.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 #include <linux/videodev2.h>
 
@@ -55,11 +63,12 @@
 struct ion_alloc { uint64_t len; uint32_t heap_mask, flags, fd, unused; };
 #define ION_ALLOC _IOWR('I', 0, struct ion_alloc)
 #define ION_CACHED 1
-struct mem { int fd; size_t n; };
+struct mem { int fd; size_t n; uint8_t *map; };     /* map: only stream data, to look for headers */
 
 struct dec {
 	int used, fd, ion;
 	int ep; struct epoll_event epev;   /* the client's epoll on this descriptor (-1: none) */
+	int bell, rung;                    /* wakes that epoll when we have data buffers to give back (see ring()) */
 	long renewed; int renewals;        /* new sessions in a short time: when they don't help, the client gets the error */
 	pthread_mutex_t mu;
 	struct mem in[MAXBUF], pic[MAXBUF], extra[MAXBUF];
@@ -72,7 +81,7 @@ struct dec {
 	int width, height, depth;          /* from the last size event */
 	int change, broken, flushed;
 	int out_on, cap_on, rate;
-	int need_head;                     /* a new session takes nothing before stream headers (the firmware would report a wrong size) */
+	int need_head;                     /* a session takes nothing before stream headers (the firmware would report the size of an earlier one) */
 	int alone; long alone_ts, alone_t; /* a picture with stream headers is in the decoder: its time stamp (us), since when (ms) */
 	uint8_t sps[128]; int spsn;        /* the stream's sequence parameter set */
 	struct v4l2_buffer infl[MAXBUF], owed[MAXBUF]; int ninfl, nowed;   /* stream data in the decoder / to give back after a restart */
@@ -111,12 +120,12 @@ static int mem_new(struct dec *d, struct mem *m, size_t n, int cached)
 {
 	struct ion_alloc a = { .len = (n + 4095) & ~4095ul, .heap_mask = 1u << 25, .flags = cached ? ION_CACHED : 0 };
 	if (r_ioctl(d->ion, ION_ALLOC, &a)) { L("ION: no %zu bytes: %s", n, strerror(errno)); errno = ENOMEM; return -1; }
-	m->fd = a.fd; m->n = a.len; return 0;
+	m->fd = a.fd; m->n = a.len; m->map = NULL; return 0;
 }
 static void mem_free(struct mem *m, int *count)
 {
 	for (int i = 0; i < *count; i++)
-		if (m[i].n) { r_close(m[i].fd); m[i].n = 0; }
+		if (m[i].n) { if (m[i].map) munmap(m[i].map, m[i].n); r_close(m[i].fd); m[i].n = 0; m[i].map = NULL; }
 	*count = 0;
 }
 static void events(struct dec *d);
@@ -151,7 +160,7 @@ static long us(const struct v4l2_buffer *b) { return b->timestamp.tv_sec * 10000
  * 0 no, 1 the one we have, 2 another one */
 static int headers(struct dec *d, struct mem *m, uint32_t n)
 {
-	uint8_t *b = r_mmap(NULL, m->n, PROT_READ, MAP_SHARED, m->fd, 0); if (b == MAP_FAILED) return 0;
+	uint8_t *b = m->map;
 	int h264 = d->out_fmt.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_H264, hit = 0; if (n > 512) n = 512;
 	for (uint32_t i = 0; i + 4 < n && !hit; i++) if (!b[i] && !b[i + 1] && b[i + 2] == 1 && (h264 ? (b[i + 3] & 0x1f) == 7 : (b[i + 3] >> 1 & 63) == 33)) {
 		uint32_t e = i += 3; while (e + 2 < n && (b[e] || b[e + 1] || b[e + 2] > 1)) e++;
@@ -159,14 +168,21 @@ static int headers(struct dec *d, struct mem *m, uint32_t n)
 		hit = l == d->spsn && !memcmp(d->sps, b + i, l) ? 1 : 2;
 		memcpy(d->sps, b + i, l); d->spsn = l;
 	}
-	munmap(b, m->n); return hit;
+	return hit;
 }
 static int renew(struct dec *d);
+/* Data buffers we give back ourselves: the driver knows nothing of them, so the client would not wake up, and run out of buffers.  An
+ * eventfd that is full can't be written to, an empty one can: that is the "stream data can be taken back" (EPOLLOUT) of the decoder. */
+static void ring(struct dec *d)
+{
+	uint64_t v = ~1ull; if (d->rung == !!d->nowed) return;
+	d->rung = !!d->nowed; if ((d->rung ? read(d->bell, &v, sizeof v) : write(d->bell, &v, sizeof v)) < 0) L("bell: %s", strerror(errno));
+}
 static int queue_in(struct dec *d, struct v4l2_buffer *b, uint32_t used)
 {
 	struct v4l2_plane p; memset(&p, 0, sizeof p); struct v4l2_buffer q = *b; struct mem *m = &d->in[b->index];
 	int had = d->spsn, h = headers(d, m, used);
-	if (h == 2 && had && !d->placeholder && d->out_on) { L("new stream headers: new decoder session"); if (renew(d)) return -1; }
+	if (h == 2 && had && !d->placeholder && d->out_on) { L("new stream headers: new decoder session"); if (renew(d)) return -1; headers(d, m, used); }     /* renew() forgets them, and the next change would go unseen */
 	if (h) d->need_head = 0;
 	if (d->need_head) { if (d->nowed < MAXBUF) d->owed[d->nowed++] = *b; b->flags |= V4L2_BUF_FLAG_QUEUED; return 0; }
 	q.memory = V4L2_MEMORY_USERPTR; q.length = 1; q.m.planes = &p;
@@ -295,6 +311,7 @@ static int opened(int fd)
 		memset(d, 0, sizeof *d); pthread_mutex_init(&d->mu, NULL); d->fd = fd; d->ep = -1; d->width = PLACE_W; d->height = PLACE_H;
 		const char *e = getenv("Q2VDEC_FPS"); d->rate = e ? atoi(e) : 0; if (d->rate < 30 || d->rate > 480) d->rate = 240;
 		d->ion = r_open("/dev/ion", O_RDONLY | O_CLOEXEC);
+		uint64_t full = ~1ull; if ((d->bell = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) < 0 || write(d->bell, &full, sizeof full) < 0) L("bell: %s", strerror(errno));
 		setup(d);
 		__atomic_store_n(&d->used, 1, __ATOMIC_RELEASE);
 		L("decoder opened (fd %d)", fd);
@@ -316,7 +333,7 @@ int close(int fd)
 		pthread_mutex_lock(&d->mu);
 		__atomic_store_n(&d->used, 0, __ATOMIC_RELEASE);
 		int r = r_close(fd);
-		mem_free(d->in, &d->nin); mem_free(d->pic, &d->npic); mem_free(d->extra, &d->nextra); r_close(d->ion);
+		mem_free(d->in, &d->nin); mem_free(d->pic, &d->npic); mem_free(d->extra, &d->nextra); r_close(d->ion); r_close(d->bell);
 		pthread_mutex_unlock(&d->mu); L("decoder closed");
 		return r;
 	}
@@ -330,7 +347,10 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event *ev)
 	if (!d) return r_epoll_ctl(ep, op, fd, ev);
 	pthread_mutex_lock(&d->mu);
 	int r = r_epoll_ctl(ep, op, fd, ev), e = errno;
-	if (!r) { d->ep = op == EPOLL_CTL_DEL ? -1 : ep; if (op != EPOLL_CTL_DEL) d->epev = *ev; }
+	if (!r) {
+		d->ep = op == EPOLL_CTL_DEL ? -1 : ep; if (op != EPOLL_CTL_DEL) d->epev = *ev;
+		struct epoll_event b = d->epev; b.events &= EPOLLOUT | EPOLLET; if (r_epoll_ctl(ep, op, d->bell, &b)) L("epoll of the bell: %s", strerror(errno));
+	}
 	pthread_mutex_unlock(&d->mu); errno = e; return r;
 }
 
@@ -361,7 +381,7 @@ static int s_fmt(struct dec *d, struct v4l2_format *f)
 		m->num_planes = 1;
 		quiet(d);
 		if (out_format(d, f)) return -1;
-		d->out_fmt = *f; d->spsn = d->need_head = 0; return 0;
+		d->out_fmt = *f; d->spsn = 0; d->need_head = 1; return 0;
 	}
 	struct v4l2_format g; uint32_t want = m->pixelformat;
 	placeholder_stop(d);
@@ -389,7 +409,10 @@ static int req(struct dec *d, struct v4l2_requestbuffers *r)
 	if (r->count > MAXBUF) r->count = MAXBUF;
 	if (r->type == CAP) {
 		d->cli_on = d->ncap = 0; memset(d->inq, 0, sizeof d->inq);
-		if (d->placeholder) { if (!r->count) return 0; placeholder_stop(d); }
+		if (d->placeholder) {                            /* resume() asks for them, once the new session has its size */
+			for (int i = 0; i < MAXBUF; i++) d->capfd[i] = -1;
+			d->ncap = r->count; return 0;
+		}
 		int n = reqbufs(d, CAP, r->count); if (n < 0) return -1;
 		for (int i = 0; i < MAXBUF; i++) d->capfd[i] = -1;
 		r->count = d->ncap = n; return 0;
@@ -400,7 +423,12 @@ static int req(struct dec *d, struct v4l2_requestbuffers *r)
 	if (n) {
 		struct v4l2_format f; memset(&f, 0, sizeof f); f.type = OUT;
 		if (drv(d, VIDIOC_G_FMT, &f, "get format")) return -1;
-		for (; d->nin < n; d->nin++) if (mem_new(d, &d->in[d->nin], f.fmt.pix_mp.plane_fmt[0].sizeimage, 1)) return -1;
+		for (; d->nin < n; d->nin++) {
+			struct mem *m = &d->in[d->nin]; if (mem_new(d, m, f.fmt.pix_mp.plane_fmt[0].sizeimage, 1)) return -1;
+			void *p = r_mmap(NULL, m->n, PROT_READ, MAP_SHARED, m->fd, 0);
+			if (p == MAP_FAILED) { int e = errno; L("no view of stream buffer %d: %s", d->nin, strerror(e)); r_close(m->fd); m->n = 0; errno = e; return -1; }
+			m->map = p;
+		}
 	}
 	r->count = n; return 0;
 }
@@ -471,7 +499,10 @@ static int onoff(struct dec *d, int type, int on)
 	}
 	if (type == CAP) { d->cli_on = d->resume = 0; memset(d->inq, 0, sizeof d->inq); if (d->placeholder) return 0; }
 	if (type == OUT) {
-		int r = d->ninfl && (d->change || d->placeholder) ? renew(d) : 0;
+		/* !cap_on: the client is between the new size and starting its new pictures.  Stopping there hangs the firmware for 2 s, the
+		 * data of these 2 s floods the client, it restarts the input at once, in the same place: without end (desk-443).
+		 * spsn: the session has had a stream, even if the client has all its data back */
+		int r = (d->ninfl || (d->out_on && d->spsn)) && (d->change || d->placeholder || !d->cap_on) ? renew(d) : 0;
 		d->alone = d->nheld = d->ninfl = d->nowed = 0;
 		if (r || d->placeholder) return r;
 	}
@@ -487,7 +518,7 @@ int ioctl(int fd, unsigned long rq, ...)
 	if (!d) return r_ioctl(fd, rq, a);
 	int r;
 	pthread_mutex_lock(&d->mu);
-	if (d->out_on) { events(d); if (d->broken && renew(d)) { pthread_mutex_unlock(&d->mu); errno = EIO; return -1; } if (d->resume && resume(d)) d->broken = 1; }
+	if (d->out_on) { events(d); if (d->broken && renew(d)) { pthread_mutex_unlock(&d->mu); errno = EIO; return -1; } if (d->resume && resume(d)) d->broken = 1; if (d->nheld) release(d); }
 	switch ((uint32_t)rq) {
 	case (uint32_t)VIDIOC_S_FMT: r = s_fmt(d, a); break;
 	case (uint32_t)VIDIOC_G_FMT: r = g_fmt(d, a); break;
@@ -508,6 +539,51 @@ int ioctl(int fd, unsigned long rq, ...)
 		break;
 	default: r = r_ioctl(fd, rq, a);
 	}
-	int e = errno; pthread_mutex_unlock(&d->mu); errno = e;
+	int e = errno; ring(d); pthread_mutex_unlock(&d->mu); errno = e;
 	return r;
 }
+
+int getifaddrs(struct ifaddrs **l)
+{
+	int (*real)(struct ifaddrs **) = dlsym(RTLD_NEXT, "getifaddrs"); const char *only = getenv("Q2NET");
+	int r = real(l);
+	if (r || !only || !*only) return r;
+	/* all entries are one piece of memory that starts with the first one (lo): that one stays, or it could not be freed */
+	for (struct ifaddrs *a = *l; a && a->ifa_next; ) {
+		struct ifaddrs *n = a->ifa_next;
+		if (strcmp(n->ifa_name, only) && strcmp(n->ifa_name, "lo")) a->ifa_next = n->ifa_next; else a = n;
+	}
+	return 0;
+}
+
+#define RCVBUF (16 << 20)      /* q2pcvr raises the system's limit (net.core.rmem_max) */
+int setsockopt(int fd, int level, int name, const void *v, socklen_t n)
+{
+	static int (*real)(int, int, int, const void *, socklen_t); const char *only = getenv("Q2NET"); int big = RCVBUF;
+	if (!real) real = dlsym(RTLD_NEXT, "setsockopt");
+	if (level == SOL_SOCKET && name == SO_RCVBUF && only && *only && n == sizeof big && *(const int *)v < big) v = &big;
+	return real(fd, level, name, v, n);
+}
+int bind(int fd, const struct sockaddr *a, socklen_t n)
+{
+	int (*real)(int, const struct sockaddr *, socklen_t) = dlsym(RTLD_NEXT, "bind"), type = 0, big = RCVBUF; socklen_t l = sizeof type;
+	const char *only = getenv("Q2NET");
+	if (only && *only && a->sa_family == AF_INET && !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &l) && type == SOCK_DGRAM) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &big, sizeof big);
+	return real(fd, a, n);
+}
+
+static in_addr_t cable(in_addr_t a)
+{
+	const char *pc = getenv("Q2PC"); struct in_addr p; uint32_t h = ntohl(a);
+	static int (*real)(int, const char *, void *);
+	if (!real) real = dlsym(RTLD_NEXT, "inet_pton");
+	if (!pc || real(AF_INET, pc, &p) != 1 || !h || h >> 24 == 127 || h >> 28 >= 14) return a;      /* any, this machine, multicast and broadcast */
+	return h >> 3 == ntohl(p.s_addr) >> 3 ? a : p.s_addr;                                          /* the cable's own two addresses (/29) */
+}
+int inet_pton(int af, const char *s, void *to)
+{
+	int (*real)(int, const char *, void *) = dlsym(RTLD_NEXT, "inet_pton"), r = real(af, s, to);
+	if (af == AF_INET && r == 1) *(in_addr_t *)to = cable(*(in_addr_t *)to);
+	return r;
+}
+in_addr_t inet_addr(const char *s) { struct in_addr a; return inet_aton(s, &a) ? cable(a.s_addr) : INADDR_NONE; }

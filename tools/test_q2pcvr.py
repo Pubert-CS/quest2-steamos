@@ -73,8 +73,18 @@ if b and os.name == 'posix':
     t = 'ip() { [ $R = 0 ] && echo 10.86.200.234 lladdr 02:00:00:00:00:01 REACHABLE || echo 10.86.200.234 FAILED; }; exec() { :; }; mv() { :; }; set -- -e "a b" -c 1.2.3.4 -c 5.6.7.8 -z; . %s >/dev/null; unset LD_PRELOAD; printf "[%%s]" "$@"' % os.path.join(S, 'vrlink-env.sh')
     for r, want in ((0, '[-c][10.86.200.234][-e][a b][-z]'), (1, '[-e][a b][-c][1.2.3.4][-c][5.6.7.8][-z]')):
         got = subprocess.run([b, '-c', 'R=%d; %s' % (r, t)], capture_output=True, text=True).stdout; assert got == want, got
+        got = subprocess.run([b, '-c', ('R=%d; %s' % (r, t)).replace('unset LD_PRELOAD;', 'unset LD_PRELOAD; echo "$Q2NET";')], capture_output=True, text=True).stdout.split('\n')[0]
+        assert got == ('', 'usb0')[r == 0], 'desk-443: Wi-Fi is hidden from the client only then'
     print('ok: the USB address only when the PC is on the cable')
     for f in ('q2usbnet', 'vrlink-env.sh', 'vrdevice_path'): subprocess.run([b, '-n', os.path.join(S, f)], check=True)
+    # desk-443: the desktop's kwin gets no WAYLAND_DISPLAY rather than an empty one, and a real one untouched
+    kw = init.split('cat > $D/kwin <<"KW"\n', 1)[1].split('\nKW\n', 1)[0]
+    with tempfile.TemporaryDirectory() as t:
+        open(t + '/real', 'w').write('#!/bin/sh\necho "${WAYLAND_DISPLAY-unset}"\n'); os.chmod(t + '/real', 0o755)
+        kw = kw.replace('/run/q2frameid/kwinreal/kwin_wayland', t + '/real').replace('/var/log/q2', t).replace('/tmp/q2kwin', t + '/n')
+        for e, want in (({'WAYLAND_DISPLAY': ''}, 'unset'), ({}, 'unset'), ({'WAYLAND_DISPLAY': 'w-1'}, 'w-1')):
+            got = subprocess.run([b, '-c', kw], capture_output=True, text=True, env={'PATH': os.environ['PATH'], **e}).stdout.strip(); assert got == want, (e, got)
+    print('ok: desktop')
     # desk-442: SteamVR's shaders are replaced only if they are the ones we know, and come back
     fn = init.split('pcshader() {', 1)[1].split('\n}\n', 1)[0]
     with tempfile.TemporaryDirectory() as t:

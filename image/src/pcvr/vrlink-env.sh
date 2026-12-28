@@ -14,4 +14,6 @@ if ip neigh show 10.86.200.234 dev usb0 2>/dev/null | grep -q lladdr; then
   A=(-c 10.86.200.234); P=""
   for a in "$@"; do [ "$a" = "-c" ] || [ "$P" = "-c" ] || A+=("$a"); P="$a"; done
   set -- "${A[@]}"; echo "q2: streaming over the USB cable"
+  # vrlink also used Wi-Fi, and a part of every picture came that way, late.  It only sees the cable, and the PC only there.
+  export Q2NET=usb0 Q2PC=10.86.200.234
 else echo "q2: no PC on the USB cable, streaming over the network"; fi
