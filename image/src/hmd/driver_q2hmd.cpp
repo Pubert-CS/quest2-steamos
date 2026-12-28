@@ -160,7 +160,7 @@ public:
 		*h = OLDLENS ? *w : (uint32_t)((float)*w * (T_UP + T_DN) / (T_IN + T_OUT) + 0.5f) & ~1u;
 	}
 	void GetEyeOutputViewport(EVREye e, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) override
-	{   // Q2VR_EYESWAP=1: left eye on the lower panel half (which half each eye looks at is not verified yet)
+	{   // Quest 2: left eye on the lower panel half (Q2VR_EYESWAP=1, set by q2vrtest).
 		static int sw = envi("Q2VR_EYESWAP", 0);
 		*x = 0; *y = ((e == Eye_Left) != (sw != 0)) ? 0 : DH / 2; *w = DW; *h = DH / 2; }
 	void GetProjectionRaw(EVREye e, float *l, float *r, float *t, float *b) override

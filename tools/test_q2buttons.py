@@ -177,7 +177,10 @@ def vrdash(ver, menu_ok, opens_on, end=9.0, shows=False, refuse=0, stream=False,
             if press: buttons(clock[0])
             if not press and 1002 <= clock[0] < 1002 + n: Path(tmp + '/req/menu').write_text('2 dash\n')
             if clock[0] > 1000 + end: raise Done
-        code = dash.replace('prot=mmap.PROT_READ', 'access=mmap.ACCESS_READ').replace("'/run/q2req'", repr(tmp + '/req')).replace("'/tmp/", "'%s/tmp/" % tmp).replace("'/dev/", "'%s/dev/" % tmp).replace("'/proc", "'%s/proc" % tmp)
+        # Substitute only original paths. On Linux the replacement itself starts with /tmp/.
+        code = dash.replace('prot=mmap.PROT_READ', 'access=mmap.ACCESS_READ')
+        code = re.sub(r"'/(tmp/|dev/|proc|run/q2req')",
+                      lambda m: repr(tmp + '/req') if m[1] == "run/q2req'" else "'" + tmp + '/' + m[1], code)
         ct = types.ModuleType('ctypes'); ct.__dict__.update(C.__dict__); ct.CDLL = lambda n: lib
         tm = types.SimpleNamespace(time=lambda: clock[0], sleep=sleep, strftime=T.strftime)
         real = sys.modules['ctypes'], sys.modules['time'], sys.stdout; rsock = sys.modules.get('socket'); sys.modules['socket'] = sk; uid = getattr(os, 'getuid', None); os.environ['Q2VR_OPENVR_LIB'] = tmp + '/lib.so'

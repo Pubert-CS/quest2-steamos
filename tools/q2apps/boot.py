@@ -7,8 +7,12 @@ assert name in ('q2desktop','q2vrd')
 path=Path('/usr/bin')/name
 text=path.read_text()
 if name=='q2vrd':
-    old='while [ $n -lt 60 ] && ! { [ -f /dev/shm/q2warp ]'
-    new='while [ $n -lt 60 ] && ! { [ -S /run/q2kms-vr.sock ] && [ -f /run/q2kms.ready ] && [ -S /tmp/.X11-unix/X0 ] && [ -e /tmp/q2glenv.done ]; } && ! { [ -f /dev/shm/q2warp ]'
+    if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split():sys.exit(0)
+    if 'Direct KMS never creates' in text:sys.exit(0)
+    wait=300 if 'while [ $n -lt 300 ]' in text else 60
+    old=f'while [ $n -lt {wait} ] && ! {{ [ -f /dev/shm/q2warp ]'
+    ready='[ -S /run/q2kms-vr.sock ] && [ -f /run/q2kms.ready ] && [ -S /tmp/.X11-unix/X0 ] && [ -e /tmp/q2glenv.done ]'
+    new=old.replace('! {', '! { '+ready+'; } && ! {')
 else:
     old='fails=0\nwhile [ $fails -lt 4 ]; do'
     new="""# Keep the desktop available for recovery without showing xterm during VR startup.

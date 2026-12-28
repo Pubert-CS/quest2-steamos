@@ -32,6 +32,8 @@ class Overlay:
         if not addr or err.value:raise RuntimeError('No overlay interface 028')
         tbl=c.cast(addr,c.POINTER(ptr))
         def fn(i,ret,*args):return c.CFUNCTYPE(ret,*args)(tbl[i])
+        self.fn=fn
+        self.test_handle=None
         self.main=u()
         self.thumb=u()
         self.check(fn(67,integer,c.c_char_p,c.c_char_p,ptr,ptr)(key,b'Quest 2',c.byref(self.main),c.byref(self.thumb)))
@@ -56,6 +58,41 @@ class Overlay:
         data=bytearray(surf.get_data())
         data[0::4],data[2::4]=data[2::4],data[0::4]
         self.check(self.raw(handle,(c.c_ubyte*len(data)).from_buffer(data),surf.get_width(),surf.get_height(),4))
+    def end_eye_test(self):
+        if self.test_handle is not None:
+            self.fn(44,integer,u)(self.test_handle)
+            self.fn(3,integer,u)(self.test_handle)
+            self.test_handle=None
+    def eye_test(self):
+        # IVROverlay_028 SideBySide_Parallel. Do not change the dashboard's own texture flags.
+        self.end_eye_test()
+        h=u()
+        self.check(self.fn(1,integer,c.c_char_p,c.c_char_p,ptr)(b'local.quest.eyes',b'Eye order',c.byref(h)))
+        self.test_handle=h
+        try:
+            self.check(self.fn(11,integer,u,integer,c.c_bool)(h,1<<10,True))
+            self.check(self.fn(22,integer,u,c.c_float)(h,.46))
+            pose=(c.c_float*12)(1,0,0,0, 0,1,0,0, 0,0,1,-1)
+            self.check(self.fn(35,integer,u,integer,ptr)(h,0,pose))
+            surf=cairo.ImageSurface(cairo.FORMAT_ARGB32,1024,512)
+            g=cairo.Context(surf)
+            for i,letter in enumerate(('L','R')):
+                x=512*i
+                rect(g,x+8,8,496,496,'172330',32)
+                g.select_font_face('Noto Sans',0,1)
+                g.set_font_size(196)
+                paint(g,'edf5ff')
+                g.move_to(x+256-g.text_extents(letter)[4]/2,300)
+                g.show_text(letter)
+                g.set_font_size(27)
+                g.move_to(x+56,402)
+                g.show_text('Close one eye at a time')
+            self.submit(h,surf)
+            self.check(self.fn(43,integer,u)(h))
+            self.test_until=time.monotonic()+10
+        except Exception:
+            self.end_eye_test()
+            raise
     def confirm(self):
         x,y=integer(),integer()
         time.sleep(.8);print("texture query",self.scale(self.main,c.byref(x),c.byref(y)),self.main.value,flush=True)
@@ -141,6 +178,10 @@ class Panel:
         tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key=='restart' else ''))
         tmp.replace(runtime/'q2-set')
     def activate(self,action):
+        if action=='eyes':
+            try:self.eye_test();self.message='Check each eye separately. B ends the test.'
+            except Exception as e:self.message='Eye test unavailable: '+str(e)[:38]
+            return
         if isinstance(action,tuple) and action[0]=='set':
             try:self.setting(action[1])
             except OSError as e:self.message=str(e)[:58]
@@ -343,7 +384,8 @@ class Panel:
                 c=DARK if on else SOFT;stroke(c,3,(X+CW-56,y+38),(X+CW-48,y+46),(X+CW-40,y+38))
             y=120+94*len(SETTINGS)
             button(X,y+2,300,58,'Restart SteamVR',('set','restart'))
-            if set(self.asked)-{'ledlevel'}:label(X+324,y+39,'Restart SteamVR to see the picture changes',22,'ffc82c')
+            button(X+324,y+2,250,58,'Test eye order','eyes')
+            if set(self.asked)-{'ledlevel'}:label(X+594,y+39,'Restart to apply picture changes',22,'ffc82c')
             pos=stat('/run/q2ipdpos');mode=hz='Unknown'
             for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
                 if 'vr display connected: ' in ln:mode=ln.split('connected: ')[1].split()[0]
@@ -387,6 +429,7 @@ class Panel:
 
 def main():
     api=Overlay();ui=Panel();ui.hide=lambda:api.hide(api.main)
+    ui.eye_test=api.eye_test
     ui.focus=4
     api.submit(api.main,cairo.ImageSurface(cairo.FORMAT_ARGB32,W,H));api.confirm()
     oldvis=None;oldrec=None;minute=None;was_open=False;manual_until=0
@@ -394,6 +437,9 @@ def main():
     while Path('/tmp/q2vr/pid').exists():
         opened=api.dashboard()
         visible=opened and api.selected(api.main)
+        if api.test_handle is not None and (not visible or time.monotonic()>=api.test_until):
+            api.end_eye_test();ui.message=''
+            oldvis=None
         if opened and not was_open and visible and time.monotonic()>manual_until:
             h=u()
             if api.find(api.steam,c.byref(h))==0 and h.value:
@@ -410,11 +456,15 @@ def main():
             print("Dashboard active",visible,flush=True)
         for x,y,click in api.events():
             if click and time.monotonic()-selected<.35:continue
-            if visible:
+            if visible and api.test_handle is None:
                 dirty|=ui.point(x,y,click)
                 if click:clicked=time.monotonic()
         try:action=request.read_text().strip();request.unlink()
         except OSError:action=''
+        if api.test_handle is not None and action:
+            if action=='close':
+                api.end_eye_test();ui.message='';dirty=True
+            action=''
         if action=='Hands':action='Display'   # its page went; the Headset page shows the hand tracking state
         if action:
             if action in ('Camera','Gallery','Files','Display'):
@@ -443,6 +493,7 @@ def main():
                 api.submit(api.main,ui.draw())
             oldrec=rec
         time.sleep(.06 if visible else .12)
+    api.end_eye_test()
 if __name__=='__main__':
     try:main()
     finally:(runtime/'quest-visible').unlink(missing_ok=True)

@@ -18,6 +18,7 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | ---------------------------------- | ----------------------------------------------------------------- |
 | `noautostart`                    | Don't start SteamVR and Steam at boot (you get the flat desktop)  |
 | `ipdpos` (`1`, `2` or `3`) | IPD slider position by hand (default: read from the slider's sensor when VR starts; 2 if it can't be read) |
+| `eyeswap` (`0` or `1`) | Quest 2 defaults to `1` (left eye on the lower panel half). Ctrl+Alt+E toggles the mapping. With the Quest 2 add-on installed, use Settings → Test eye order and check each eye separately. The left eye should see L and the right eye R. |
 | `meta_ctl_offset`                | Controller angle and position in SteamVR: `<rx> <ry> <rz degrees> <x> <y> <z metres>`, for the left hand (the right one is mirrored). Default `39.4 0 0 -0.007 0.035 -0.04`; `0` = Meta's pose unchanged |
 | `ownbroker`                      | Q1-style build only: use the port's own memory broker instead of Meta's (if head and controllers read as zero) |
 | `nombroker`                      | Q1-style build only: start no memory broker at all (head and controllers then read as zero) |

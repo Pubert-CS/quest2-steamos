@@ -10,6 +10,22 @@ for f in ('image/src/hmd/driver_q2hmd.cpp', 'q1_on_q2/src/driver_q2hmd_q1.cpp', 
     px = [(centre - d) / 2 / (0.06018085 / 1832) for d in iad]
     assert all(abs(a - b) < 1 for a, b in zip(px, (82, 6, -70))), (f, px)      # vendor.display.cac_ipd_adjust_0..2
 init = open('image/src/init/init', encoding='utf-8').read()
+if os.name == 'posix':
+    fragment = init[init.index('LEFT_LOWER=0'):init.index('L "speed: render scale')]
+    for path in ('/proc/cmdline', '/proc/device-tree/model', '/run/q2-left-lower', '/var/lib/q2/eyeswap'):
+        fragment = fragment.replace(path, './' + os.path.basename(path))
+    with tempfile.TemporaryDirectory() as tmp:
+        for hw, model, override, expected in [
+            ('hollywood', 'Hollywood (DVT)', '', '1'),
+            ('hollywood', 'Hollywood', '0', '0'),
+            ('hollywood', 'Hollywood', '1', '1'),
+            ('hollywood', 'Other', '', '0'),
+            ('hollywood2', 'Hollywood', '', '0'),
+        ]:
+            with open(tmp + '/cmdline', 'w') as f: f.write('androidboot.hardware=' + hw)
+            with open(tmp + '/model', 'wb') as f: f.write(model.encode() + b'\0')
+            with open(tmp + '/eyeswap', 'w') as f: f.write(override)
+            assert subprocess.check_output(['sh', '-c', fragment + 'echo "$EYESWAP"'], cwd=tmp, text=True).strip() == expected
 prog = re.search(r"IPDAUTO=.*?awk -v r=\"\$IPDRAW\" '(.*?)' IPD_MIN_ADC", init, re.S).group(1)
 awk = shutil.which('awk') or r'C:\Program Files\Git\usr\bin\awk.exe'
 def pos(raw, *cal):

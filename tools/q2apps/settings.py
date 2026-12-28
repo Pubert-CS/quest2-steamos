@@ -19,7 +19,15 @@ def restart():
     for _ in range(90):   # q2vr start does nothing while it still runs
         time.sleep(1)
         if state()=='stopped':break
-    time.sleep(2);sp.run(['q2vr','start']);print('SteamVR restarted',flush=True)
+    else:raise RuntimeError('SteamVR did not stop')
+    time.sleep(2)
+    sp.run(['q2vr','start'],check=True)
+    for _ in range(120):
+        time.sleep(1)
+        if state()=='running':
+            print('SteamVR restarted',flush=True)
+            return
+    raise RuntimeError('SteamVR did not reach running state')
 def main(request='/run/user/1000/q2-set',folder='/var/lib/q2'):
     fd=os.open(request,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     try:text=os.read(fd,400).decode('ascii','replace')
