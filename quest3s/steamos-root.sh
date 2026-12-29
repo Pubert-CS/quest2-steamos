@@ -28,10 +28,10 @@ cat > $W/q3s-klog.service.d/q3s.conf <<'CONF'
 ExecStartPre=-/bin/sh -c 'cd /var/log; [ -L q2 ] || [ ! -d q2 ] || [ -e q3s ] || mv q2 q3s; mkdir -p q3s; [ -e q2 ] || ln -s q3s q2'
 CONF
 
-# Only the services that work here. The rest drives Quest 2 hardware: cameras, SyncBoss, Meta's tracker, power button, CPU
+# Only the services that work here. The rest drives Quest 2 hardware: cameras, SyncBoss, Meta's tracker, CPU
 # numbers of an 8-core chip.
 for l in $W/*.wants/q3s-*; do
-  case "${l##*/}" in q3s-kmsd.service|q3s-desktop.service|q3s-klog.service|q3s-shmclean.service) ;; *) rm -f "$l" ;; esac
+  case "${l##*/}" in q3s-kmsd.service|q3s-desktop.service|q3s-klog.service|q3s-shmclean.service|q3s-buttons.service) ;; *) rm -f "$l" ;; esac
 done
 # The first two give the USB port a new function, and SteamOS's disk hangs on that cable. The desktop starts the others: they
 # load Quest 2 drivers and firmware and set up its Bluetooth chip.

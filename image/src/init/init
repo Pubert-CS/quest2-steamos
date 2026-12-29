@@ -353,7 +353,7 @@ NR=/mnt/newroot
 # The marker goes first, so any restart from here boots normally.
 if [ -e "$NR/var/lib/q2/off-marker" ]; then
   rm -f "$NR/var/lib/q2/off-marker"; sync
-  if [ -z "$_Q2P_DONE" ]; then case "$why" in charger*) charge_only "$why" ;; *KPD*|*"|") ;; *) charge_only "$why" ;; esac; fi
+  if [ -z "$_Q2P_DONE" ] && [ ! -e /etc/q3s ]; then case "$why" in charger*) charge_only "$why" ;; *KPD*|*"|") ;; *) charge_only "$why" ;; esac; fi
 fi
 
 # desk-196: install the read-only camera/SyncBoss inventory tool into the running SteamOS rootfs.
@@ -9858,7 +9858,7 @@ def devices():
         if line.startswith('N: Name='): name = line.split('=', 1)[1].strip().strip('"')
         if line.startswith('H: Handlers=') and name:
             for h in line.split('=', 1)[1].split():
-                if h.startswith('event') and (name in ('qpnp_pon', 'gpio-keys') or 'pon' in name): out['/dev/input/' + h] = name
+                if h.startswith('event') and (name in ('gpio-keys', 'pmic_pwrkey', 'pmic_resin') or 'pon' in name): out['/dev/input/' + h] = name   # pmic_*: Quest 3S
     return out
 
 def as_user(cmd):

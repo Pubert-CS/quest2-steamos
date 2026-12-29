@@ -36,6 +36,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Cameras (6) | Loads only | Four `og0ve1b` for tracking, two `imx471` in colour. No picture taken. The SyncBoss starts them, not Linux (`hw_no_io_ops` in the device tree), so the driver's own check always passes and proves nothing; pictures need Meta's tracking services | `camera` |
 | Video decoder | Works | H.264 1280x720: 60 of 60 pictures, bit for bit the same as in software (`quest3s/q3video.c`). It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are. HEVC, VP9 and AV1 are listed, not tried | `msm_video`, `vpu33_4v` |
 | Video encoder | Loads only | Nothing encoded | same |
+| Buttons | Not tested | Power, volume up, volume down and the 3S's extra button are there. The port's button program now knows their names and starts on the 3S: volume, Steam's power menu, switching off after 8 s. Nobody has pressed one yet; the extra button does nothing | `pmic_pwrkey`, `pmic_resin`, `gpio-keys` |
 | Light sensor | Partly | It answers 50 of 50 reads and says it is a VD6283 (0x70, 0xBD). `quest3s/light.py` measures the light, not run yet | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
