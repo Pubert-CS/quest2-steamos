@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Makes image/prebuilt/q2logo.gz, the picture shown while SteamOS starts:  python tools/make_bootlogo.py [picture.png]
-Without a picture it draws the headset and "SteamOS on Quest 2".  Needs Pillow and, for the text, any sans-serif .ttf (FONT)."""
-import gzip, struct, sys
+"""Makes image/prebuilt/q2logo.gz, what is shown while SteamOS starts:  python tools/make_bootlogo.py [picture]
+A GIF or WebP that moves is played over and over; anything else Pillow can read stands still.  See-through parts are black.
+Without a picture it takes image/prebuilt/q2logo.gif.  Every frame gets the time of the first one.  Needs Pillow.
+The format is described in image/src/bootlogo/q2logo.c."""
+import gzip, re, struct, sys
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
-FONT, BIG, S = 'C:/Windows/Fonts/segoeui.ttf', 900, 4   # BIG = longest side: about half the view; S = supersampling
+from PIL import Image, ImageChops, ImageFilter, ImageSequence
+BIG, SOFT = 900, 0.7   # longest side in pixels (about half the view); how much hard edges are softened (0 = not at all)
 
-def ours():
-    im = Image.new('RGB', (900 * S, 560 * S)); d = ImageDraw.Draw(im); fg = (220, 222, 223)
-    sc = lambda *v: [x * S for x in v]; f = lambda px: ImageFont.truetype(FONT, px * S)
-    d.arc(sc(250, 20, 650, 320), 180, 360, fg, 14 * S)                                                      # strap
-    d.rounded_rectangle(sc(230, 150, 670, 340), 70 * S, fill=(0, 0, 0), outline=fg, width=14 * S)              # visor
-    for x in (290, 610): d.ellipse(sc(x - 12, 290, x + 12, 314), fill=(102, 192, 244))                       # cameras
-    d.text(sc(450, 430), 'SteamOS', font=f(92), fill=fg, anchor='mm'); d.text(sc(450, 515), 'on Quest 2', font=f(40), fill=(139, 146, 154), anchor='mm')
-    return im.resize((900, 560), Image.LANCZOS)
+def pack(src):
+    im = Image.open(src); fr = []
+    for f in ImageSequence.Iterator(im):
+        f = f.convert('RGBA'); f = Image.alpha_composite(Image.new('RGBA', f.size, (0, 0, 0, 255)), f).convert('RGB'); f.thumbnail((BIG, BIG))
+        fr.append(f.filter(ImageFilter.GaussianBlur(SOFT)) if SOFT else f)
+    w, h = fr[0].size; out = []; n = len(fr) if len(fr) > 1 else 0
+    for a, b in zip(fr, fr[1:] + fr[:1]) if n else ():
+        r, g, bl = ImageChops.difference(a, b).split(); d = ImageChops.lighter(ImageChops.lighter(r, g), bl).tobytes(); px = b.tobytes()
+        for y in range(h):
+            for m in re.finditer(rb'[^\0]+(?:\0{1,2}[^\0]+)*', d[y * w:y * w + w]):
+                at = y * w + m.start(); c = m.end() - m.start(); out += struct.pack('<II', at, c), px[at * 3:(at + c) * 3]
+        out.append(bytes(8))
+    out = b''.join(out); im.seek(0); ms = int(im.info.get('duration') or 100) if n else 0
+    return struct.pack('<4HI', w, h, n, ms, len(out)) + fr[0].tobytes() + out, (w, h), len(fr), ms
 
-im = Image.open(sys.argv[1]).convert('RGBA') if len(sys.argv) > 1 else ours().convert('RGBA')
-im = Image.alpha_composite(Image.new('RGBA', im.size, (0, 0, 0, 255)), im).convert('RGB'); im.thumbnail((BIG, BIG))
-out = Path(__file__).resolve().parent.parent / 'image/prebuilt/q2logo.gz'
-out.write_bytes(gzip.compress(struct.pack('<HH', *im.size) + im.tobytes(), 9, mtime=0)); print(out, im.size, out.stat().st_size, 'bytes')
+if __name__ == '__main__':
+    P = Path(__file__).resolve().parent.parent / 'image/prebuilt'; raw, size, n, ms = pack(sys.argv[1] if len(sys.argv) > 1 else P / 'q2logo.gif')
+    (P / 'q2logo.gz').write_bytes(gzip.compress(raw, 9, mtime=0)); print(size, n, 'frames', ms, 'ms each,', len(raw), 'bytes in memory,', (P / 'q2logo.gz').stat().st_size, 'in the image')

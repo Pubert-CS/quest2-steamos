@@ -18,11 +18,13 @@ The short version: a small boot script prepares the hardware, starts Valve's unm
 
 The boot image holds Meta's kernel, Meta's device tree and a small Alpine Linux ramdisk with the boot script, `image/src/init/init`. The script runs as the first process (PID 1) and:
 
-1. Shows a logo on the panels (`q2logo`, drawing into the bootloader's splash framebuffer; the kernel log of `qscreen` waits underneath and comes back after 90 seconds or when something fails) and switches the USB-C port to host mode.
+1. Plays the loading animation on the panels (`q2logo`, drawing into the bootloader's splash framebuffer; the kernel log of `qscreen` waits underneath and comes back after 90 seconds or when something fails) and switches the USB-C port to host mode.
 2. Finds SteamOS. With `q2_rootdev=userdata` on the kernel command line, that's the internal `userdata` partition. Otherwise it waits up to two minutes (`q2_wait`) for a USB drive whose MBR disk signature is `0x20262026`.
 3. Mounts Valve's btrfs root filesystem **read-only** and puts a RAM overlay on top (`q2_ovsize`, default 2 GB). Settings and logs that need to survive a restart live in `/var/lib/q2` and `/var/log/q2`.
 4. Writes the port's services and helpers into the new root (display daemon, tracking, SteamVR driver, Steam launcher, buttons, log export), unpacks the GPU driver into `/opt/q2gpu` and the kernel modules (only when the image brings new ones) and loads the Wi-Fi module.
-5. Hands over to systemd. SteamVR and then Steam start by themselves.
+5. Hands over to systemd. SteamVR and then Steam start by themselves. When `q2kmsd` takes over the display, the animation goes on in a display buffer of its own until SteamVR shows its first picture. The desktop appears instead if SteamVR doesn't start, on a key press or mouse click, or after 3 minutes.
+
+The animation is `image/prebuilt/q2logo.gif`. For another one: `python tools/make_bootlogo.py picture.gif` (GIF, WebP or a still picture), then build the image.
 
 If anything goes wrong before systemd, the USB-C port switches back to device mode, and a serial console shows up on the PC (115200 baud, any terminal program).
 

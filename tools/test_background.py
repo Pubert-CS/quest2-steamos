@@ -213,6 +213,49 @@ if shutil.which('sh') and shutil.which('cmp'):
     print('ok: gamescope copy')
 assert init.count('/sys/class/bdi/btrfs-*/read_ahead_kb') == 1 and init.index('/sys/class/bdi/btrfs-') < init.index('env _Q=1 $GLENV Xvfb :0'), 'read-ahead is set before the desktop, Steam and SteamVR start'
 
+# desk-458: SteamVR's and Steam's files are read in while the desktop starts
+pre = init.split("<<'Q2PRELOAD_EOF'\n", 1)[1].split('\nQ2PRELOAD_EOF\n', 1)[0]; g = {'__name__': 'x'}; exec(pre, g)
+with tempfile.TemporaryDirectory() as t:
+    ST = '/home/steamos/.local/share/Steam/'
+    def maps(pid, *paths):
+        os.mkdir(os.path.join(t, str(pid)))
+        with open(os.path.join(t, str(pid), 'maps'), 'w', newline='') as f:
+            f.write('7f00-7f01 rw-p 00000000 00:00 0 \n7f01-7f02 rw-p 00000000 00:00 0                  [heap]\n')
+            for p in paths: f.write('7f02-7f03 r-xp 00000000 00:1e 4242                       %s\n' % p)
+    maps(10, ST + 'steamrtarm64/steam', '/usr/lib/libc.so.6', ST + 'with a space.so', '/memfd:x (deleted)', '/dev/kgsl-3d0', '/opt/steamvr/bin/vrclient.so')
+    maps(20, '/opt/steamvr/bin/vrserver', '/usr/lib/libc.so.6', '/usr/lib/libc.so.6', '/usr/lib/old.so (deleted)', '/tmp/q2x', ST + 'steamapps/common/Game/game.exe')
+    maps(30, '/usr/bin/bash', '/usr/lib/libreadline.so'); os.mkdir(os.path.join(t, '40'))
+    big = {ST + 'steamrtarm64/steam': 90}; g['size'] = lambda p: 0 if 'deleted' in p else big.get(p, 5)
+    assert g['wanted'](t) == ['/opt/steamvr/bin/vrserver', '/usr/lib/libc.so.6', ST + 'steamrtarm64/steam', ST + 'with a space.so', '/opt/steamvr/bin/vrclient.so'], g['wanted'](t)
+    assert g['wanted'](t, 40) == ['/opt/steamvr/bin/vrserver', '/usr/lib/libc.so.6', ST + 'with a space.so', '/opt/steamvr/bin/vrclient.so'], 'never more than fits'
+line = init[init.index('PL=/var/lib/q2/preload\n'):]; line = line[:line.index(' ) &\n') + 5]
+assert init.index('/sys/class/bdi/btrfs-') < init.index(line) < init.index('\n/usr/bin/q2fw >/dev/null'), 'before the firmware is copied, with the small read-ahead set'
+assert re.search(r'Steam attached to SteamVR after .*sleep 30; nice -n 10 python3 /usr/bin/q2preload; exit 0', init)
+# ... and Steam is not closed for a test that cannot succeed when SteamVR starts by itself
+mode = init[init.index('MODE=$(cat /var/lib/q2/cefmode'):]; mode = mode[:mode.index('\necho "$MODE" > /var/lib/q2/cefmode') + 1]
+if shutil.which('sh') and shutil.which('xargs') and shutil.which('nice'):
+    with tempfile.TemporaryDirectory() as t:
+        t = t.replace(os.sep, '/')
+        def go(text, *a):
+            open(t + '/s', 'w', newline='').write(text.replace('/var/lib/q2', '.').replace('/proc/cmdline', './cmdline').replace('/proc/uptime', './uptime'))
+            r = subprocess.run(['sh', './s', *a], cwd=t, capture_output=True, text=True); assert not r.stderr, r.stderr; return r.stdout.strip()
+        def test_runs(*a, have=(), cmdline=''):
+            for f in ('cefmode', 'cefflags.ok9', 'noautostart', 'probe80.done'):
+                if os.path.exists(t + '/' + f): os.remove(t + '/' + f)
+            for f, v in dict(have).items(): open(t + '/' + f, 'w').write(v)
+            open(t + '/cmdline', 'w').write(cmdline); return go(mode + '[ "$MODE" = gpu ] && [ ! -f /var/lib/q2/cefflags.ok9 ] && echo test || echo "$MODE"\n', *a)
+        done = ('probe80.done', '')
+        assert test_runs() == 'cpu' and test_runs(have=[done, ('cefmode', 'gpu')]) == 'cpu', 'new install; a test that was cut short'
+        assert test_runs(have=[done, ('cefmode', 'cpu')]) == 'cpu' and test_runs(have=[done, ('cefmode', 'gpu'), ('cefflags.ok9', 'x')]) == 'gpu', 'as before'
+        assert test_runs('start', have=[done, ('cefmode', 'gpu')]) == 'cpu' and test_runs('gpu', have=[done]) == test_runs('toggle', have=[done, ('cefmode', 'cpu')]) == test_runs('reprobe', have=[done]) == 'test', 'by hand'
+        assert test_runs(have=[('noautostart', '')]) == test_runs(cmdline='a q2_vrauto=0') == test_runs(cmdline='q2_cefgpu=1 b') == 'test', 'no VR, or asked for'
+        open(t + '/uptime', 'w').write('12.34 1\n'); L = 'L() { echo "$*"; }\n'
+        assert go(L + line + 'wait\n') == '', 'no list yet'
+        for n in 'one', 'a b': open(t + '/' + n, 'w').write(n)
+        open(t + '/preload', 'w', newline='').write('./one\n./gone\n./a b\n'); assert go(L + line + 'wait\n') == 'preload: read 3 files, done 12 s after the start'
+        open(t + '/nopreload', 'w').close(); assert go(L + line + 'wait\n') == ''
+print('ok: SteamVR and Steam are read in early, no graphics test in VR')
+
 for unit in ('q2shmclean', 'q2klog', 'q2leptonlog', 'q2vraffinity', 'q2pcvr run'):
     assert re.search(r'ExecStart=.*/usr/bin/%s.*\nCPUAffinity=0-3\n' % unit, init), unit + ': not on the small cores'
 assert 'taskset -c 0-7 /usr/bin/q2vrrelay' in init, 'the relay of Android games may use every core'

@@ -51,7 +51,7 @@ serial_shell() {
   done
 }
 
-boot_text() { pkill -CONT -x qscreen 2>/dev/null; }   # desk-455: the text is back in place of the logo
+boot_text() { pkill -x q2logo 2>/dev/null; pkill -CONT -x qscreen 2>/dev/null; }   # desk-455: the text is back in place of the logo
 fail() { log "ERROR: $*"; dmesg | tail -n 25 > /dev/kmsg 2>/dev/null; sleep 5; serial_shell; }
 
 # desk-430, desk-432: charging without booting (charge_only below, the Q1-style build's charger park):
@@ -115,8 +115,9 @@ if [ -x /usr/bin/qscreen ]; then
   while read -r l; do log "qscreen: $l"; done < /run/qscreen.log
   # desk-455: a picture instead of the scrolling text (tools/make_bootlogo.py).  qscreen waits underneath and shows the whole text again when
   # something fails, when the desktop is not there after 90 s, or with /var/lib/q2/bootlog (q2_bootlog=1 on the kernel command line: at once)
+  # desk-457: the picture moves: q2logo plays it for those 90 s, or until q2kmsd takes the display over and goes on with it
   if [ -n "$QSMODE" ] && [ -x /usr/bin/q2logo ] && [ "$(getarg q2_bootlog)" != 1 ] && [ "$(getarg q2_install)" != 1 ] && pkill -STOP -x qscreen; then
-    if gzip -dc /usr/share/q2logo.gz | /usr/bin/q2logo "$ROT"; then QP=$(pgrep -x qscreen); ( sleep 90; kill -CONT $QP ) & else boot_text; fi   # by number: after switch_root there is no pkill for it any more
+    if gzip -dc /usr/share/q2logo.gz | /usr/bin/q2logo "$ROT" 90; then QP=$(pgrep -x qscreen); ( sleep 91; kill -CONT $QP ) & else boot_text; fi   # by number: after switch_root there is no pkill for it any more
   fi
 else
   log "no qscreen binary; display log disabled"
@@ -836,6 +837,7 @@ fi
 if [ "$ROOTMODE" = "rw" ] && [ "$(getarg q2_desktop)" != "0" ]; then
   mkdir -p $NR/etc/systemd/system/multi-user.target.wants
   cp /usr/bin/q2blit $NR/usr/bin/q2blit && chmod 755 $NR/usr/bin/q2blit
+  cp /usr/bin/q2logo $NR/usr/bin/ 2>/dev/null; cp /usr/share/q2logo.gz $NR/usr/share/ 2>/dev/null   # desk-457: q2kmsd goes on with the picture
   [ -d /usr/share/q2fw ] && { mkdir -p $NR/usr/share/q2fw; cp /usr/share/q2fw/* $NR/usr/share/q2fw/; }   # Adreno 650 firmware supplied by the user
   [ -f /usr/lib/q2/q2msm.ko ] && { mkdir -p $NR/usr/lib/q2; cp /usr/lib/q2/q2msm.ko $NR/usr/lib/q2/; }   # mainline drm/msm GPU driver (loaded by q2desktop when KGSL is blacklisted)
   [ -f /usr/share/q2vr/driver_q2hmd.so ] && mkdir -p $NR/usr/share/q2vr && cp /usr/share/q2vr/driver_q2hmd.so /usr/share/q2vr/libq2vrdisplay.so $NR/usr/share/q2vr/ 2>/dev/null; cp /usr/share/q2vr/libq2gltrace.so /usr/share/q2vr/libq2gltrace_dlsym.so $NR/usr/share/q2vr/ 2>/dev/null; [ -f /usr/share/q2vr/q2vsync ] && cp /usr/share/q2vr/q2vsync $NR/usr/bin/q2vsync && chmod 755 $NR/usr/bin/q2vsync   # SteamVR test driver + display layer
@@ -1097,6 +1099,7 @@ while True:
         for off in range(0, len(data) - EVSZ + 1, EVSZ):
             _s, _u, typ, code, val = struct.unpack_from('<qqHHi', data, off)
             if not vr and typ == 1:
+                if val == 1 and code not in (114, 115, 116) and not os.path.exists('/run/q2loaded'): trig('/run/q2loaded')   # desk-457: a key or click (not volume, power) shows the desktop instead of the loading picture
                 if val == 1: held.add(code)
                 elif val == 0: held.discard(code)
                 if val == 1 and mods() and code in DESK:
@@ -1293,6 +1296,11 @@ fi
 # Large files may load a little slower.  /var/lib/q2/readahead = KB (4096 = as before)
 RA=$(cat /var/lib/q2/readahead 2>/dev/null | tr -cd 0-9 | head -c 5); RA=${RA:-128}
 for f in /sys/class/bdi/btrfs-*/read_ahead_kb; do [ -e "$f" ] && { O=$(cat $f); echo $RA > $f; L "read-ahead: $O -> $(cat $f) KB ($f)"; }; done 2>/dev/null
+# desk-458: read SteamVR's and Steam's programs into memory now, while the desktop starts: four files at a time and from front to back,
+# instead of 128 KB for every missing page, one after the other, once they run.  Not with a bigger read-ahead for the start: a file
+# keeps the one it was opened with (fs/open.c), so both would have kept the 4 MB for good.  The list: q2preload.  Off: /var/lib/q2/nopreload
+PL=/var/lib/q2/preload
+[ -s $PL ] && [ ! -e /var/lib/q2/nopreload ] && ( nice -n 10 xargs -d '\n' -n 4 -P 4 cat < $PL >/dev/null 2>&1; L "preload: read $(wc -l < $PL) files, done $(cut -d. -f1 /proc/uptime) s after the start" ) &
 # desk-450: the kernel's own helpers (disk checksums, writing back, freeing memory) stay off 6-7, the compositor's cores; the ones that
 # tell programs "the GPU is done" run on fast cores (4-5), not wherever there is room.  Off: /var/lib/q2/noworkerpin
 if [ ! -e /var/lib/q2/noworkerpin ]; then
@@ -1401,6 +1409,7 @@ elif [ "$(cat /var/lib/q2/kms 2>/dev/null)" != 0 ] && ! grep -q q2_kms=0 /proc/c
   if [ -e /run/q2kms.ready ]; then KMSARG=$(cat /run/q2kms.ready); L "KMS: $(grep '^kmsd:' /var/log/q2/kmsd.txt | tr '\n' ' ' | cut -c1-400)"
   else L "KMS: not used ($(cat /run/q2kms.failed 2>/dev/null | head -c 200)) - splash framebuffer path"; fi
 fi
+[ -n "$KMSARG" ] || pkill -x q2logo 2>/dev/null   # desk-457: with KMS it is q2kmsd's, in a buffer of its own
 pkill -x qscreen 2>/dev/null; pkill -CONT -x qscreen 2>/dev/null   # (it may wait under the boot logo) stop the kernel-log console; the desktop owns the display now
 rm -f /tmp/q2glenv.done
 echo "-m $MODE $BLITARGS $KMSARG -f $SWAP" > /tmp/q2blitargs
@@ -1600,6 +1609,10 @@ grep -q q2_cefgpu=0 /proc/cmdline && MODE=cpu
 [ -z "$1" ] && [ ! -f /var/lib/q2/probe80.done ] && { touch /var/lib/q2/probe80.done; MODE=gpu; rm -f /var/lib/q2/cefflags.ok9; }   # one Steam GPU probe with the desk-79 variants   # one-time: ANGLE path test, then one Steam GPU probe   # one-time ANGLE path test (before Steam starts)   # one automatic retry with the desk-73 fix
 case "$1" in gpu|cpu) MODE=$1;; toggle) [ "$MODE" = gpu ] && MODE=cpu || MODE=gpu;; esac
 [ "$1" = reprobe ] && { MODE=gpu; rm -f /var/lib/q2/cefflags.ok9; }
+# desk-458: when SteamVR starts by itself, the search for a GPU path below cannot succeed: it looks for Steam on the desktop, but Steam
+# draws in gamescope.  It closed Steam twice (over 2 minutes), and did so again in every start until it once got to its end.
+# So: at once what it ended with.  By hand it still runs (q2steam gpu)
+case "$1" in gpu|toggle|reprobe) ;; *) [ "$MODE" != gpu ] || [ -f /var/lib/q2/cefflags.ok9 ] || [ -e /var/lib/q2/noautostart ] || grep -qE 'q2_(vrauto=0|cefgpu=1)' /proc/cmdline || MODE=cpu;; esac
 echo "$MODE" > /var/lib/q2/cefmode
 grep -q disable-gpu-compositing /var/lib/q2/steamargs 2>/dev/null && : > /var/lib/q2/steamargs   # desk-81 probe result: that switch turns the GPU off
 DBG=""; { grep -q q2_diag=1 /proc/cmdline || [ ! -f /var/lib/q2/cefflags.ok9 ]; } && DBG="-cef-enable-debugging"   # DevTools only while probing / with q2_diag=1
@@ -4382,6 +4395,7 @@ AUTO=1; WHY="default"
 grep -q 'q2_vrauto=0' /proc/cmdline && { AUTO=0; WHY="q2_vrauto=0 on the kernel cmdline"; }
 [ -e /var/lib/q2/kmstest ] && { AUTO=0; WHY="KMS test image"; }
 L "autostart: $([ $AUTO = 1 ] && echo on || echo off) ($WHY; old vrautostart file: $(cat /var/lib/q2/vrautostart 2>/dev/null || echo none), novr: $([ -e /var/lib/q2/novr ] && echo yes || echo no))"
+[ "$AUTO" = 1 ] && [ ! -e /var/lib/q2/vrwaitsteam ] || : > /run/q2loaded   # desk-457: SteamVR does not come by itself: q2kmsd ends the loading picture, the desktop is what there is
 CL="$SD/logs/console_log.txt"
 CL0=$(wc -l < "$CL" 2>/dev/null || echo 0)
 newlog() { [ -f "$CL" ] || return 1; n=$(wc -l < "$CL"); [ "$n" -lt "$CL0" ] && CL0=0; tail -n +$((CL0 + 1)) "$CL" 2>/dev/null; }
@@ -4413,13 +4427,13 @@ while :; do
     ( k=0   # did Steam attach to this SteamVR?  (it can take ~1.5 min after Steam starts, desk-179)
       while [ $k -lt 30 ]; do sleep 5; k=$((k+1))
         [ "$(cat $S/state 2>/dev/null)" = running ] || [ $k -lt 4 ] || exit 0
-        tail -n +$((N0 + 1)) "$CL" 2>/dev/null | grep -q 'Exchange capabilities.*SteamVR' && { L "Steam attached to SteamVR after $((k*5)) s"; exit 0; }
+        tail -n +$((N0 + 1)) "$CL" 2>/dev/null | grep -q 'Exchange capabilities.*SteamVR' && { L "Steam attached to SteamVR after $((k*5)) s"; sleep 30; nice -n 10 python3 /usr/bin/q2preload; exit 0; }
       done
       steam_logged_on || { L "Steam is not logged on - its VR dashboard page asks to sign in"; exit 0; }
       if [ ! -e $S/attach-retried ]; then L "Steam did not attach to SteamVR - restarting SteamVR once"; touch $S/attach-retry $S/attach-retried $S/stop
       else L "Steam did not attach to SteamVR (already retried once)"; fi ) &
     /usr/bin/q2vrtest 0 >/dev/null 2>&1
-    L "SteamVR stopped"
+    : > /run/q2loaded; L "SteamVR stopped"
     rm -f $S/start
     if [ -e $S/attach-retry ]; then rm -f $S/attach-retry; sleep 3; touch $S/start; fi
   fi
@@ -4468,6 +4482,36 @@ fi
 ln -sfn "$C" "$1"
 Q2GSCOPY_EOF
   chmod 755 $NR/usr/bin/q2gscopy
+  cat > $NR/usr/bin/q2preload <<'Q2PRELOAD_EOF'
+#!/usr/bin/python3
+"""q2preload (desk-458) - which files SteamVR and Steam have loaded, into /var/lib/q2/preload: q2desktop reads them in at the next start.
+Run by q2vrd 30 s after Steam has connected to SteamVR, so the list follows every update by itself."""
+# ponytail: only files that are still mapped.  What is read and closed again (Steam's web pages) is missing; add its folders if it matters
+import glob, os
+OUT = '/var/lib/q2/preload'
+def size(p): return os.path.getsize(p) if os.path.isfile(p) else 0
+def wanted(proc='/proc', most=1 << 30):
+    vr, steam = {}, {}                                    # dicts: each file once, in the order it was found
+    for m in sorted(glob.glob(proc + '/[0-9]*/maps')):
+        try:
+            with open(m, encoding='utf-8', errors='surrogateescape') as f: ps = [l.rstrip('\n').split(None, 5)[5] for l in f if ' /' in l]
+        except OSError: continue                           # ended meanwhile
+        to = steam if any('/steamrtarm64/' in p for p in ps) else vr if any(p.startswith('/opt/steamvr/') for p in ps) else {}
+        to.update(dict.fromkeys(p for p in ps if not p.startswith(('/dev/', '/proc/', '/sys/', '/run/', '/tmp/', '/memfd:')) and '/steamapps/' not in p))
+    out = []
+    for p in {**vr, **steam}:                              # SteamVR starts first
+        n = size(p)
+        if 0 < n <= most: out.append(p); most -= n
+    return out
+if __name__ == '__main__':
+    t = ''.join(p + '\n' for p in wanted())
+    try: old = open(OUT, encoding='utf-8', errors='surrogateescape').read()
+    except OSError: old = ''
+    if t and t != old:
+        with open(OUT + '.new', 'w', encoding='utf-8', errors='surrogateescape') as f: f.write(t)
+        os.replace(OUT + '.new', OUT)
+Q2PRELOAD_EOF
+  chmod 755 $NR/usr/bin/q2preload
   cat > $NR/usr/bin/q2vrdash <<'Q2VRDASH_EOF'
 #!/usr/bin/python3
 # q2vrdash - the Quest 2 Oculus button (right) / Menu button (left) opens and closes the SteamVR dashboard.
@@ -5649,22 +5693,51 @@ def serve(fd, info):
     fmt = struct.unpack('<I', b'XR24')[0]
     fbcmd = struct.pack('<IIIII', 0, W, H, fmt, 0) + struct.pack('<4I', handle, 0, 0, 0) + struct.pack('<4I', pitch, 0, 0, 0) + bytes(16) + bytes(4) + bytes(32)
     fb = struct.unpack_from('<I', ioctl(fd, IOWR(0xB8, len(fbcmd)), fbcmd), 0)[0]
-    # nothing may write the splash memory once the driver takes it back: the kernel-log console and the old blitter stop
+    def mkfb(w, h):
+        b = ioctl(fd, IOWR(0xB2, 32), struct.pack('<IIIIIIQ', h, w, 32, 0, 0, 0, 0))
+        h_, p_, s_ = struct.unpack_from('<IIQ', b, 16)
+        c_ = struct.pack('<IIIII', 0, w, h, fmt, 0) + struct.pack('<4I', h_, 0, 0, 0) + struct.pack('<4I', p_, 0, 0, 0) + bytes(16) + bytes(4) + bytes(32)
+        fbk = struct.unpack_from('<I', ioctl(fd, IOWR(0xB8, len(c_)), c_), 0)[0]
+        return h_, p_, s_, fbk
+    def drop_fbs(made):   # [handle, fb id, dma-buf fd or -1]; the memory goes once the other side has let go of it too
+        for h_, fbk, pf in made:
+            if pf >= 0: os.close(pf)
+            for nr, v in ((0xAF, fbk), (0xB4, h_)):   # RMFB, DESTROY_DUMB
+                try: ioctl(fd, IOWR(nr, 4), struct.pack('<I', v))
+                except OSError as e: P('kmsd: freeing a scanout buffer: %s' % e)
+    # nothing may write the splash memory once the driver takes it back: the kernel-log console, the boot logo and the old blitter stop
     if os.path.exists('/run/q2kms.giveup'): fail('the desktop stopped waiting')
     open('/run/q2kms.taken', 'w').write('%d\n' % os.getpid())
     subprocess.run(['pkill', '-9', '-x', 'qscreen'], capture_output=True)
     subprocess.run(['pkill', '-9', '-x', 'q2blit'], capture_output=True)
+    moving = subprocess.run(['pkill', '-9', '-x', 'q2logo'], capture_output=True).returncode == 0
     for _ in range(20):
-        if not subprocess.run(['pgrep', '-x', 'q2blit'], capture_output=True).stdout.strip() and \
-           not subprocess.run(['pgrep', '-x', 'qscreen'], capture_output=True).stdout.strip(): break
+        if not any(subprocess.run(['pgrep', '-x', n_], capture_output=True).stdout.strip() for n_ in ('q2blit', 'qscreen', 'q2logo')): break
         time.sleep(0.1)
     else:
-        os.unlink('/run/q2kms.taken'); fail('q2blit / qscreen would not stop')
+        os.unlink('/run/q2kms.taken'); fail('q2blit / qscreen / q2logo would not stop')
+    # desk-457: the loading picture was still moving: it goes on in a buffer of its own until SteamVR's first picture (load_end); the
+    # desktop gets ready behind it.  load = [handle, fb id, -1], as drop_fbs wants it
+    load = None
+    if moving and not os.path.exists('/run/q2loaded'):
+        try:
+            import gzip, re
+            h_, _, _, f_ = mkfb(W, H); load = [h_, f_, -1]
+            at_ = struct.unpack_from('<Q', ioctl(fd, IOWR(0xB3, 16), struct.pack('<IIQ', h_, 0, 0)), 8)[0]
+            rot_ = re.search(r'\bqs_rot=(\d+)', open('/proc/cmdline').read())
+            with gzip.open('/usr/share/q2logo.gz') as f: pic_ = f.read()
+            subprocess.run(['/usr/bin/q2logo', rot_[1] if rot_ else '0', '200', str(fd), str(at_)], input=pic_, pass_fds=[fd], check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            del pic_
+        except Exception as e:
+            P('kmsd: no loading picture: %s' % e)
+            if load: drop_fbs([load])
+            load = None
     conarr = (ctypes.c_uint32 * 1)(con['id'])
     t0 = time.time()
     try:
         ioctl(fd, IOWR(0xA2, 104), struct.pack('<QIIIIIII', ctypes.addressof(conarr), 1, crtc, fb, 0, 0, 0, 1) + mraw)
     except OSError as e:
+        subprocess.run(['pkill', '-9', '-x', 'q2logo'], capture_output=True)
         os.unlink('/run/q2kms.taken'); fail('hand-over refused: %s' % e)
     P('kmsd: hand-over in %.0f ms (same mode as the bootloader: %s)' % (1000 * (time.time() - t0), m['name']))
     pls = {p['id']: p for p in info['planes']}
@@ -5674,7 +5747,7 @@ def serve(fd, info):
         req = {}
         for pid, x in ((l, 0), (r, W // 2)):
             pp = pls[pid]['props']
-            req[pid] = [(pp['FB_ID'][0], fb), (pp['CRTC_ID'][0], crtc), (pp['SRC_X'][0], x << 16), (pp['SRC_Y'][0], 0),
+            req[pid] = [(pp['FB_ID'][0], load[1] if load else fb), (pp['CRTC_ID'][0], crtc), (pp['SRC_X'][0], x << 16), (pp['SRC_Y'][0], 0),
                         (pp['SRC_W'][0], (W // 2) << 16), (pp['SRC_H'][0], H << 16), (pp['CRTC_X'][0], x), (pp['CRTC_Y'][0], 0),
                         (pp['CRTC_W'][0], W // 2), (pp['CRTC_H'][0], H)]
             if 'zpos' in pp: req[pid].append((pp['zpos'][0], 0))
@@ -5728,18 +5801,6 @@ def serve(fd, info):
     # desk-161: the VR buffers can be SMALLER than the panel and the display engine scales them up (its plane scalers,
     # free for the GPU).  The compositor then draws its final (lens-distorted) image with fewer pixels - that pass was
     # 7 million pixels per frame.  Which planes can scale is tested here (TEST_ONLY commits: nothing is changed).
-    def mkfb(w, h):
-        b = ioctl(fd, IOWR(0xB2, 32), struct.pack('<IIIIIIQ', h, w, 32, 0, 0, 0, 0))
-        h_, p_, s_ = struct.unpack_from('<IIQ', b, 16)
-        c_ = struct.pack('<IIIII', 0, w, h, fmt, 0) + struct.pack('<4I', h_, 0, 0, 0) + struct.pack('<4I', p_, 0, 0, 0) + bytes(16) + bytes(4) + bytes(32)
-        fbk = struct.unpack_from('<I', ioctl(fd, IOWR(0xB8, len(c_)), c_), 0)[0]
-        return h_, p_, s_, fbk
-    def drop_fbs(made):   # [handle, fb id, dma-buf fd or -1]; the memory goes once the other side has let go of it too
-        for h_, fbk, pf in made:
-            if pf >= 0: os.close(pf)
-            for nr, v in ((0xAF, fbk), (0xB4, h_)):   # RMFB, DESTROY_DUMB
-                try: ioctl(fd, IOWR(nr, 4), struct.pack('<I', v))
-                except OSError as e: P('kmsd: freeing a scanout buffer: %s' % e)
     def pair_req(pair, fbid, sw, sh):
         l, r = pair; d = {}
         for pid, sx, dx in ((l, 0, 0), (r, sw // 2, W // 2)):
@@ -5827,6 +5888,7 @@ def serve(fd, info):
     vcl = None; vbuf = b''; pending = None; queued = None; onscreen = None
     vr = None   # dict(pair, w, h, fbs, first)
     stuck = False   # the panel may still show a VR buffer (going back to the desktop buffer failed)
+    load_until = time.monotonic() + 180 if split else 0   # desk-457: the loading picture stays no longer than this
     nflip = 0; nskip = 0; tstat = time.time(); scan = []
     # desk-450: what this program uses stays in memory (only that, MCL_ONFAULT): short of memory, a page flip waited until a piece of
     # it had been read back.  And Python's search for unused objects no longer goes through everything made until here.
@@ -5863,14 +5925,28 @@ def serve(fd, info):
         vr = None; onscreen = None
         P('kmsd: VR display ended (%s) - %s' % (why, 'standby blank preserved' if blanked else 'desktop shown again')); save()
     def flip(k):
-        nonlocal pending
+        nonlocal pending, queued
+        if load and vr['kind'] == 'desktop':   # desk-457: the desktop's newest picture waits behind the loading picture
+            if queued is not None: vcl.sendall(('S %d\n' % queued).encode())
+            queued = k; return True
         try:
             vr_commit(k, 0x0201)   # NONBLOCK | PAGE_FLIP_EVENT
             pending = k; return True
         except OSError as e:
             P('kmsd: flip %d: %s' % (k, e)); save(False); return False
+    def load_end(show):   # desk-457: SteamVR's first picture is on the panel, or (show) the desktop is wanted
+        nonlocal load, load_until, queued
+        if show and split and not blanked:
+            try: atomic(fd, pair_req(split, fb, W, H), 0)
+            except OSError as e: P('kmsd: the loading picture stays: %s' % e); load_until = time.monotonic() + 5; return
+        subprocess.run(['pkill', '-9', '-x', 'q2logo'], capture_output=True)
+        drop_fbs([load]); load = None
+        if show and queued is not None and not blanked:
+            k = queued; queued = None
+            if not flip(k): vcl.sendall(('S %d\n' % k).encode())
+        P('kmsd: loading picture ended - %s' % ('desktop' if show else 'SteamVR')); save()
     def vr_connect(c):
-        nonlocal vcl, vr
+        nonlocal vcl, vr, load_until
         # the layer says which size it renders: "SIZE w h"
         c.settimeout(2.0); w, h = W, H; kind = 'vr'
         try:
@@ -5888,6 +5964,7 @@ def serve(fd, info):
         # desk-169: SteamVR's display always wins; the desktop only gets the panel while no VR display is connected
         if kind == 'desktop' and vcl and vr and vr.get('kind') == 'vr':
             c.sendall(b'BUSY\n'); c.close(); return
+        if load and kind == 'vr': load_until = min(load_until, time.monotonic() + 20)   # its first picture ends the loading picture
         if not split or w < 64 or h < 64 or w > W or h > H or w % 4 or h % 2:
             c.sendall(b'NOVR\n'); c.close(); P('kmsd: VR display %dx%d refused' % (w, h)); return
         pair = split if (w, h) == (W, H) else scale_pair
@@ -5961,7 +6038,9 @@ def serve(fd, info):
     while True:   # never exit: the buffers (and the picture) live as long as this process holds them
         try:
             rl = [srv, vsrv, csrv, fd] + ([vcl] if vcl else [])
-            rd, _, _ = select.select(rl, [], [], 0.05 if hz_req else 5.0)
+            if load and vr and vr['kind'] == 'vr' and onscreen is not None: load_end(False)
+            elif load and (blanked or time.monotonic() > load_until or os.path.exists('/run/q2loaded')): load_end(True)
+            rd, _, _ = select.select(rl, [], [], 0.05 if hz_req else 0.2 if load else 5.0)
             if csrv in rd:
                 c, _ = csrv.accept(); c.settimeout(1.0)
                 try:
