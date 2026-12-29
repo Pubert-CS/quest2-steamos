@@ -4,13 +4,13 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## State
 
-- **Nothing has run on the headset yet.** Nothing has been flashed.
+- **Nothing has been flashed.** One RAM test so far (2026-12-29): the bootloader accepted the image, but the headset hung without USB and needed the power button. Cause: our gzip ramdisk came straight after the LZ4 one of `vendor_boot`, so the kernel never found our `init`. Fixed and reproduced offline; the fixed image has not run yet.
 - RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`. Built and checked offline (`tools/test_quest3s.py`).
 - Kernel build: `.github/workflows/build-quest3s-kernel.yml`. Starts when `3S` is pushed; not known to finish yet.
 
 ## Next steps
 
-1. RAM test: `fastboot boot quest3s/boot_q3s_ramtest.img`. Expect a blue, then a green LED and a serial port on the PC (115200). Get `/tmp/report.tgz` (`base64 /tmp/report.tgz`): merged device tree, bootconfig, display modes, kernel log. It restarts into Quest OS after 15 minutes unless `/tmp/stay` exists.
+1. RAM test: `fastboot boot quest3s/boot_q3s_ramtest.img`. Expect a blue, then a green LED and a serial port on the PC (115200). Get `/tmp/report.tgz` (`base64 /tmp/report.tgz`): merged device tree, bootconfig, display modes, kernel log. It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
 2. Run the kernel workflow and fix what doesn't build. Then the same RAM test with the new `Image` and `q3smodules.tar.gz`.
 3. SteamOS from a USB drive, with `q2_rootdev` unset, before anything touches `userdata`.
 4. Display (`q2kmsd`), then GPU, SteamVR, tracking, sound, Wi-Fi and Bluetooth.
@@ -35,6 +35,12 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 - If something has to be flashed: `boot_b` only. Slot A is marked unbootable and holds other firmware; never switch to it.
 - Never write `persist`, `keystore`, `spunvm`, `xbl`, `abl`, `tz`, `vbmeta` or `super`, and never relock. Mount `persist` read-only: it holds factory keys that can't be made again.
 - Installing to `userdata` erases Quest OS data. The way back, proven on 2026-12-27: stock `boot_b`, then "Factory data reset" in stock recovery. Never `fastboot erase` or `format` on `userdata`, `metadata` or `vision`.
+
+## Good to know
+
+- Anything put behind `vendor_boot`'s ramdisk has to start with 4 zero bytes (or be LZ4 "legacy" itself).
+- `panic=10` did not bring the headset back after that hang: hold the power button.
+- `fastboot boot` ends with "Status read failed (Too many links)" even when the image was accepted.
 
 ## Inputs
 

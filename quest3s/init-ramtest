@@ -1,17 +1,19 @@
 #!/bin/sh
 # First program of the Quest 3S RAM test image (quest3s/pack_ramtest.py).
 # Stock 3S kernel + stock drivers + this: a root shell on a USB serial port. Mounts no partition of the headset.
-# LED: blue = started, green = USB console up, red = no USB controller. Restarts into Quest OS after 15 minutes
-# unless /tmp/stay exists.
+# LED: blue = started, green = USB console up, red = no USB controller. Restarts into Quest OS after 2 minutes if no PC
+# sees it, else after 15 minutes unless /tmp/stay exists.
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 mount -t proc proc /proc; mount -t sysfs sys /sys
 mount -t tmpfs -o mode=755 dev /dev; mount -t tmpfs tmp /tmp; mount -t tmpfs run /run
 mkdir -p /dev/pts; mount -t devpts devpts /dev/pts
-mdev -s                                     # the stock kernel has no devtmpfs
+mknod -m 666 /dev/null c 1 3; mknod /dev/kmsg c 1 11   # the stock kernel has no devtmpfs
+mdev -s
 exec </dev/null >/dev/kmsg 2>&1
 L() { echo "q3s: $*"; }
 led() { for c in red green blue; do echo $([ $c = "$1" ] && echo 60 || echo 0) > /sys/class/leds/$c/brightness; done 2>/dev/null; }
-( sleep 900; [ -e /tmp/stay ] || { L "15 minutes over, restarting"; reboot -f; } ) &
+( sleep 120; grep -q configured /sys/class/udc/*/state || { L "no PC after 2 minutes, restarting"; reboot -f; }
+  sleep 780; [ -e /tmp/stay ] || { L "15 minutes over, restarting"; reboot -f; } ) &
 
 # The list stock recovery uses. It is not in dependency order, so go round until a pass loads nothing new.
 cd /lib/modules; left=$(cat modules.load.recovery); n=-1
