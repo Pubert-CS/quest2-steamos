@@ -111,8 +111,8 @@ Restart=on-failure
 RestartSec=5
 UNIT
 ln -sf ../q3s-hardware.service ../q3s-remote.service $W/multi-user.target.wants/
-if grep -q q3s_storage=run /proc/cmdline; then   # else the disk is on the cable, and adb would interrupt it
-  cp /etc/q3s-adb $Q/adb
+cp /etc/q3s-adb $Q/adb
+if grep -q q3s_storage=run /proc/cmdline; then
   cat > $W/q3s-adb.service <<'UNIT'
 [Unit]
 Description=Quest 3S: adb over the USB cable
@@ -125,8 +125,19 @@ ExecStopPost=-/opt/q3s/adb off
 Restart=always
 RestartSec=1
 UNIT
-  ln -sf ../q3s-adb.service $W/multi-user.target.wants/
-else rm -f $W/multi-user.target.wants/q3s-adb.service; fi
+else   # the disk is on the cable, and a new USB device would interrupt it
+  cat > $W/q3s-adb.service <<'UNIT'
+[Unit]
+Description=Quest 3S: adb over the network of the USB cable
+[Service]
+Environment=ADB_USER=steamos ADB_ALLOW_ROOT=true ADBD_PORT=5555
+ExecStartPre=/opt/q3s/adb net
+ExecStart=/usr/lib/android-sdk/platform-tools/adbd
+Restart=always
+RestartSec=1
+UNIT
+fi
+ln -sf ../q3s-adb.service $W/multi-user.target.wants/
 
 mkdir -p $W/sysinit.target.wants; ln -sf ../q3s-console.service ../q3s-watch.service $W/sysinit.target.wants/
 # Sound: the DSP plays only for Qualcomm's Android libraries, so a small Android root (--add, /android) holds them.

@@ -32,8 +32,8 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Speakers | Works | SteamOS's sound comes out: two tones through PipeWire, 6 s each, no buffer refused, and heard by ear. At most 10 % loud on purpose: the stream that measures the speakers' heat is not set up | ADSP; a small Android root with `libagm`, `audioadsprpcd`, `pd-mapper`; `quest3s/q3stone.c`, `quest3s/sound.sh` |
 | Microphones | Not supported | Their power switch belongs to the TrustZone app `sensorlock`, which does not load outside Quest OS. Left alone on purpose | |
 | Head motion sensor | Works | 792 of 800 samples a second in Meta's tracker; 490 a second and 1.003 g at rest with our own reader. Closed by Meta's service, the SyncBoss goes to sleep in 67 ms | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
-| Controllers | Works | Both connect by themselves. Motion: 500 samples a second in Meta's tracker, all on time, 3.3 ms old. Vibration felt in both, measured in the right one (0.002 g at rest, 0.096 g during the second that was asked for). All buttons, triggers, grips and sticks of both tried by a person. Position: a person moved both in front of the cameras (2026-12-29): left 25 cm, right 26 cm. SteamVR shows its own model of the 3S's controllers (`oculus_quest_plus_controller_`, swapped in by `pack_ramtest.py` for the 3S only; it has the same grip and aim points as the Quest 2's) | see "Meta's tracking" |
-| Cameras (6) | Partly | The four tracking cameras (`og0ve1b`) deliver pictures: 46 a second each, no picture lost, brightness controlled, judged "good" by Meta's tracker. The two colour cameras (`imx471`, 2328x1748) deliver 60 a second for a minute with `quest3s/q3camera.c`, next to the tracking: all 18 buffers filled, two different views, colour, changing. Judged by numbers only, nobody has looked at a picture. Missing: ordinary Linux programs see no camera, everything goes through Meta's services; the SyncBoss starts the cameras, not Linux | `camera`, Meta's services |
+| Controllers | Works | Both connect by themselves. Motion: 500 samples a second in Meta's tracker, all on time, 3.3 ms old. Vibration felt in both, measured in the right one (0.002 g at rest, 0.096 g during the second that was asked for). All buttons, triggers, grips and sticks of both tried by a person. Position: a person moved both in front of the cameras (2026-12-29): left 25 cm, right 26 cm. SteamVR shows its own model of the 3S's controllers (`oculus_quest_plus_controller_`, swapped in by `pack_ramtest.py` for the 3S only; it has the same grip and aim points as the Quest 2's): seen in both hands in a picture read from the panel's memory, with made-up positions, 2026-12-29 | see "Meta's tracking" |
+| Cameras (6) | Partly, **with sudden restarts** (below) | The four tracking cameras (`og0ve1b`) deliver pictures: 46 a second each, no picture lost, brightness controlled, judged "good" by Meta's tracker. The two colour cameras (`imx471`, 2328x1748) deliver 60 a second for a minute with `quest3s/q3camera.c`, next to the tracking: all 18 buffers filled, two different views, colour, changing. Judged by numbers only, nobody has looked at a picture. Missing: ordinary Linux programs see no camera, everything goes through Meta's services; the SyncBoss starts the cameras, not Linux | `camera`, Meta's services |
 | Video decoder | Works | H.264, HEVC, VP9 and AV1, 1280x720: 60 of 60 pictures each, bit for bit the same as in software (`quest3s/q3video.c`). The same with 3840x2160 in H.264, HEVC and VP9, and in 10 bit in HEVC, VP9 and AV1. Speed not measured. It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are | `msm_video`, `vpu33_4v` |
 | Video encoder | Works | H.264 and HEVC, 1280x720: 60 pictures in, 60 out, 48.6 and 48.7 dB from the original (`quest3s/q3video.c`). Its output has to run before the first picture, or its firmware crashes (the driver recovers) | same |
 | Buttons | Works | Power, volume up, volume down and the extra button (key 227), all pressed by a person in `/opt/q3s/check` (`quest3s/check.py`). Volume changes, a tap on power is standby. Not tried: holding power for 8 s. The extra button does nothing yet | `pmic_pwrkey`, `pmic_resin`, `gpio-keys` |
@@ -55,6 +55,19 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Wayland programs | Works | `vkcube-wayland` in gamescope (off screen): 3 starts of 3 drew all 600 pictures, 90.2 a second, longest gap 43 ms at the start. SteamOS's own Vulkan layer for gamescope (3.16.30) let it hang or crash after 5 to 8 pictures; the image brings the layer of gamescope 3.17.4 (`docs/BUILDING.md`). X11 programs still work with it: 900 pictures with 8 changes of resolution, and Steam's desktop goes straight to the lens warp as before |
 | SteamVR | Partly | Starts from the desktop (`q3svr start`, Ctrl+Alt+V, or Steam), shows Steam's VR pages and the 3S's controllers, and stops cleanly. 90 Hz, 1536x2928 scaled to the panel: 19693 pictures in 220 s took one refresh, 31 took two, none longer; 58 to 60 °C, about -1.8 A. **Each eye has its own picture** (read from the panel's memory): a test board red for the left and blue for the right eye was red only in the left half and blue only in the right, and a board at 0.5 m is 33.5 px further towards the nose in both eyes than one at 1 m (32 expected at the slider's 68 mm). `hello_xr` (OpenXR, Vulkan) draws its cubes in it at 88 to 89 a second. Not tested: signed in, a Steam game, and nobody looked through the lenses at it |
 
+## adb
+
+Works since 2026-12-29 while SteamOS runs from the PC: SteamOS's own `adbd` (`q3s-adb.service`), over the network of the USB cable. From the PC, with `tools/q3s_serve.py` running:
+
+    python tools/q3s_adb.py shell
+    python tools/q3s_adb.py push FILE /home/steamos/
+    python tools/q3s_adb.py screen picture.png
+
+- Tried: a shell as `steamos` and, after `root`, as root; exit codes; 60 MB there and back, identical, 34 and 37 MB/s; a picture of the desktop with and without the window on the PC.
+- **It asks nobody for a key**, and the headset can have a public IPv6 address on Wi-Fi. So `adb.sh net` closes port 5555 in both firewalls to everything but `usb0` first, and `adbd` does not start if that fails. Tried from the PC over Wi-Fi: no answer on IPv4 and IPv6.
+- `screen` shows the desktop, not SteamVR's picture.
+- `adb devices` may forget the headset when another program (Unity, SideQuest) restarts adb's server. `q3s_adb.py` connects again every time.
+
 ## SteamOS without a PC
 
 Prepared on 2026-12-29 and **not installed yet**. Installing erases Quest OS's apps and data (the partition `userdata`, 109 GB). `quest3s/storage.sh` does all the writing, and only to `userdata` and the active boot partition; Linux has every other one locked.
@@ -71,7 +84,7 @@ Prepared on 2026-12-29 and **not installed yet**. Installing erases Quest OS's a
 - The image has to fit into 96 MB: its last archive is packed with zstd (94 MB). The kernel has no xz.
 - Without a PC, heat (the limits above) and an empty battery (2 %) switch the headset off instead of restarting it.
 - **Way back:** `fastboot flash boot_b` with the stock `boot.img` of the installed firmware, then "Factory data reset" in recovery.
-- **adb** (`quest3s/adb.sh`): SteamOS's own `adbd`, over the cable only. It asks nobody for a key, so it must never listen on Wi-Fi. Not tried yet.
+- **adb** as a normal USB device (`quest3s/adb.sh pre` and `on`): not tried yet. With the PC's disk it works another way, see "adb".
 
 ## Names
 
@@ -99,6 +112,11 @@ What it took on a 3S, in the order it failed:
 - Nothing a controller sent reached the tracker: `libsyncboss.so` drops it until it has compared the controller's firmware with Meta's update file, and that file is left out on purpose. The preload library now lets it through (`syncboss_init` in `shim.c`), but only after the headset's own firmware check has passed. The controller has exactly the version of this Quest OS build (210.21.65535); `run.txt` warns about any other. The sensors service still lists it as "update-required"; all update blocks stay.
 - A controller packet's parts start at byte 20 (Quest 2: 24), their length has 6 bits and their type a sixth bit. The driver puts 12 bytes before each packet, and one `read()` can return several.
 
+- **Sudden restarts, not solved (2026-12-29).** The last three runs with the live tracking ended by themselves after 504, 965 and 2172 s; the 13 longer runs that did not have the colour cameras on were all ended on purpose. What is known:
+  - Since the colour cameras work (`5022a6d`), one of Meta's programs switches both on for 1.3 s every 21 s. Nothing in SteamOS uses that. This is a match in time, not a proof.
+  - The headset sent data until 0.8 and 1.5 s before two of the ends. A Linux panic waits 10 s (`panic=10`), so it was not that. Not the power button and not the battery: the power chip logs "Reset Trigger: PS_HOLD", a reset by software or firmware.
+  - No message was left: a restart clears the memory where the kernel keeps them (`pstore` is always empty).
+  - Next: find who asks for the colour cameras and refuse it, then let the tracking run for an hour.
 - The colour cameras ended the sensors service: `libqmcl.so` (exposure, white balance) and `libcamxtintlessalgo.so` (lens shading) were missing.
 - The second controller had no position when it woke up later than the first: `check_late()` in `island_fix_2_10_rev2/v14/host.c` stopped after the first one. And whichever has just woken up can be left out ("Could not load factory calibration"): the tracker asks for its calibration only once. `again()` in `island-inner.sh` announces it again every 8 s until the tracker has it.
 - `q3camera` stopped with "Failed to clone native_handle": our own `native_handle_clone()` in `shim.c` looked for libcutils where it was not.

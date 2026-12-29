@@ -201,6 +201,27 @@ dd() { case "$*" in *of=./dev/$BAD*) [ -z "$BAD" ] || { BAD=; echo junk | comman
     assert code and "the old one is back" in said and boot == stock, said
 
 
+def test_adb():
+    """quest3s/adb.sh: adbd asks for no key, so it may only start when both firewalls close its port to everything but the cable."""
+    with tempfile.TemporaryDirectory() as d:
+        body = open(os.path.join(R, "quest3s", "adb.sh"), encoding="utf-8").read()
+        fake = """iptables() { :; }
+f() { n=$1; shift 3; op=$1; shift; echo "$op $*" >> $n
+  case "$op $n $BAD" in "-C "*) [ -n "$HAVE" ];; "-I $BAD $BAD") return 1;; esac; }
+"""
+        body = body.replace("$t-legacy", "f $t")
+        for have, bad, code, rules in (("", "", 0, 2), ("1", "", 0, 0), ("", "iptables", 1, 1), ("", "ip6tables", 1, 2)):
+            for n in ("iptables", "ip6tables"):
+                open(os.path.join(d, n), "w").close()
+            r = subprocess.run(["sh", "-c", fake + body, "adb", "net"], cwd=d, env={**os.environ, "HAVE": have, "BAD": bad}, capture_output=True, text=True)
+            got = [x for n in ("iptables", "ip6tables") for x in open(os.path.join(d, n)).read().split("\n") if x.startswith("-I")]
+            assert (r.returncode, len(got)) == (code, rules), (have, bad, r, got)
+            assert all(x == "-I INPUT -p tcp --dport 5555 ! -i usb0 -j DROP" for x in got), got
+    root = open(os.path.join(R, "quest3s", "steamos-root.sh"), encoding="utf-8").read()
+    unit = root[root.index("adb over the network"):]
+    assert unit.index("ExecStartPre=/opt/q3s/adb net") < unit.index("ExecStart=/usr"), "adbd would start without the rule"
+
+
 def test_again():
     """quest3s/island-inner.sh: a controller that the tracker has not taken is announced again every 8 s, one that it has is not."""
     inner = open(os.path.join(R, "quest3s", "island-inner.sh"), encoding="utf-8").read()

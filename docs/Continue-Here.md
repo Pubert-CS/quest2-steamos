@@ -21,13 +21,15 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | `quest3s/q3sdirect.c` | Vulkan layer for gamescope: its pictures go to the lens warp (`q2gpuwarp` in `image/src/init/init`) without the CPU |
 | `quest3s/q3camera.c` | Asks Meta's sensors service for the colour cameras' pictures and counts them |
 | `quest3s/check.py` | The guided check of everything that needs hands |
-| `quest3s/storage.sh`, `quest3s/adb.sh` | SteamOS on the headset's own storage; adb over the cable there |
+| `quest3s/storage.sh` | SteamOS on the headset's own storage |
+| `quest3s/adb.sh`, `tools/q3s_adb.py` | adb over the cable: shell, files, a picture of the desktop ("adb" in the driver table) |
 | `tools/q3s_rates.py`, `tools/q3s_gpucompare.py` | Measure all refresh rates; compare what the GPU draws with a PC graphics card |
 | `tools/test_quest3s.py` | Checks all of it without a headset |
 
 ## Next steps
 
-1. **The guided check** (`/opt/q3s/check`, needs a person, SteamVR off) went through on 2026-12-29, all 27 (the left controller's position after two repairs: `check_late()` in `v14/host.c`, `again()` in `island-inner.sh`). New and not answered yet: three questions about the lenses with a grid over the whole screen: `DISPLAY=:0 xterm -fa Monospace -fs 24 -geometry 82x40+0+0 -e /opt/q3s/check sharp single straight`. Answers: `/var/log/q3s/check.txt` and the log on the PC.
+0. **SteamOS restarts by itself while Meta's tracking runs** (three runs of three): "Sudden restarts" in the driver table. The user stopped the search on 2026-12-29 at the point where the logs are searched for the program that asks for the colour cameras.
+1. **The guided check** (`/opt/q3s/check`, needs a person, SteamVR off) went through on 2026-12-29, all 27 (the left controller's position after two repairs: `check_late()` in `v14/host.c`, `again()` in `island-inner.sh`). New and not answered yet: three questions about the lenses. The first version could not be read, the text is now big and in the middle: `DISPLAY=:0 xterm -fa Monospace -fs 48 -geometry 41x20+0+0 -e /opt/q3s/check sharp single straight`, or only a grid with one word: `check grid`. Answers: `/var/log/q3s/check.txt` and the log on the PC.
 2. If a position is missing there: `/var/log/q3s/metapose.txt` shows `p=(...)`, `ctlinput.txt` the raw buttons.
 3. By hand: look at the picture while the lens slider moves, sign in to Steam, start a game. Then measure the frame rate again.
 4. SteamVR by eye: `q3svr start`, wait 30 s, look and turn the head. Then a VR game.
