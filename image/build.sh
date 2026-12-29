@@ -72,6 +72,7 @@ if [ -f art/q2audio.tar.gz ]; then
   echo "== including art/q2audio.tar.gz (sound)"
 else echo "== art/q2audio.tar.gz missing - the image will have no sound"; fi
 echo "== image"
+python3 ../tools/q2apps_bundle.py out/q2apps.tar.gz
 python3 tools/inject_boot.py --in "$BASE" --out out/layered.img --kernel art/boot_steamos.img \
   --file art/q2msm.ko:usr/lib/q2/q2msm.ko:644 --file prebuilt/q2btattach:usr/share/q2vr/q2btattach:755 \
   --file src/q2gpucheck.sh:usr/share/q2vr/q2gpucheck:755 --file src/q2vrpaneltest.sh:usr/share/q2vr/q2vrpaneltest:755 \
@@ -88,6 +89,7 @@ python3 tools/inject_boot.py --in "$BASE" --out out/layered.img --kernel art/boo
   --file src/island/q2island-wait.sh:usr/share/q2vr/island/q2island-wait.sh:755 --file src/island/q2logd.py:usr/share/q2vr/island/q2logd.py:755 \
   --file src/island/q2vintf.py:usr/share/q2vr/island/q2vintf.py:755 --file out/island/q2metapose:usr/share/q2vr/island/q2metapose:755 \
   --file src/island/q2ctlinput.py:usr/share/q2vr/island/q2ctlinput:755 \
+  --file out/q2apps.tar.gz:usr/share/q2vr/q2apps.tar.gz:644 \
   $OPT
 # one ramdisk layer instead of the base's seven + ours (smaller, and newest file wins)
 python3 tools/flatten_boot.py --in out/layered.img --out out/flat.img

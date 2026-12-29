@@ -3530,6 +3530,7 @@ if ! pgrep -u $U -x vrcompositor >/dev/null; then
   ( eval "$VRNS" /tmp/q2vr-comp.sh > $LOGD/vrcompositor-stdout.txt 2>&1 & )
 fi
 echo running > $S/state; L "SteamVR running ($([ "$T" = 0 ] && echo 'until stopped: Ctrl+Alt+V, Stop in Steam, or q2vr stop' || echo "for ${T}s"))"
+[ -f /etc/systemd/system/q2-panel.service ] && [ ! -e /opt/q2apps/panel.py ] && systemctl start --no-block q2-panel.service 2>/dev/null
 n=0; while :; do
   sleep 1; n=$((n+1))
   [ -f $S/stop ] && { L "stop requested"; STOPREQ=1; break; }
@@ -3540,6 +3541,7 @@ T=$n; echo stopping > $S/state
 L "processes: $(pgrep -a -u $U -f '/opt/steamvr|vrserver|vrcompositor|vrmonitor|vrwebhelper|vrdashboard' | cut -c1-90 | tr '\n' '|' | cut -c1-600)"
 L "gpu busy: $(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>/dev/null)"
 pkill -f "q2vrdas[h]" 2>/dev/null
+[ -f /etc/systemd/system/q2-panel.service ] && [ ! -e /opt/q2apps/panel.py ] && systemctl stop --no-block q2-panel.service 2>/dev/null
 tail -n 12 /var/log/q2/vr-headtrack.txt 2>/dev/null | cut -c1-200 | while IFS= read -r l; do L "head: $l"; done
 pkill -u $U -f "^/tmp/q2gamescope-web" 2>/dev/null; pkill -u $U -f "$B/vr" 2>/dev/null; pkill -u $U -x vrserver 2>/dev/null; pkill -u $U -x vrcompositor 2>/dev/null
 sleep 3; pkill -9 -u $U -f "^/tmp/q2gamescope-web" 2>/dev/null; pkill -9 -u $U -x vrwebhelper; pkill -9 -u $U -f "$B/vr" 2>/dev/null; pkill -9 -u $U -x vrserver; pkill -9 -u $U -x vrcompositor
@@ -11673,6 +11675,32 @@ Nice=15
 WantedBy=multi-user.target
 Q2VRPROF_UNIT
 ln -sf ../q2-vrprof.service "$NR/etc/systemd/system/multi-user.target.wants/q2-vrprof.service"
+# PBR capture controls: the Quest panel/camera bundle packed by tools/q2apps_bundle.py -> /usr/lib/q2apps.
+# Install only the capture services here (panel, Touch shortcuts, scanout frame server); the settings and APK
+# request handlers belong to newer image features and are not enabled.  A hand-installed /opt/q2apps keeps its own.
+if [ -f /usr/share/q2vr/q2apps.tar.gz ]; then
+  A=$NR/usr/lib/q2apps; W=$NR/etc/systemd/system
+  if ! cmp -s /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz 2>/dev/null; then
+    rm -rf $A
+    if tar -xzf /usr/share/q2vr/q2apps.tar.gz -C $NR/usr/lib && cp /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz; then
+      log "installed /usr/lib/q2apps"
+    else
+      log "unpacking q2apps.tar.gz FAILED"
+    fi
+  fi
+  if [ -f $A/panel.py ] && [ -f $A/camera.py ] && [ -f $A/capture_bindings.py ] && [ ! -e $NR/opt/q2apps/panel.py ]; then
+    mkdir -p "$W/multi-user.target.wants"
+    for u in q2-panel.service q2-touch-tools.service q2-scanout.service; do
+      sed 's#/opt/q2apps#/usr/lib/q2apps#g' "$A/$u" > "$W/$u" || log "q2apps unit $u FAILED"
+    done
+    for u in q2-touch-tools.service q2-scanout.service; do
+      ln -sf "../$u" "$W/multi-user.target.wants/$u"
+    done
+    log "installed PBR capture services (q2-touch-tools, q2-scanout; q2-panel started by q2vrtest)"
+  elif [ -e $NR/opt/q2apps/panel.py ]; then
+    log "q2apps capture services skipped (/opt/q2apps custom install present)"
+  fi
+fi
 # old test outputs that are no longer written
 ( cd "$NR/var/log/q2" 2>/dev/null && rm -f camd.txt camd-dmesg.txt camd_snapshot_pgm.bin ctltrack.txt blobs*.txt blobs_*.bin camtpg* camlive* camframe2.txt \
     stockcam*.txt stockcam*_files.bin island-probe*.txt island*_files.bin tracking-bootdiag.txt perf.txt perf-prev.txt chrome-gpu*.txt \

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Quest-style menu (tools/q2apps) and our newer small programs as one file for the boot image; src/init/init unpacks it to
+"""PBR: the Quest panel/camera helpers (tools/q2apps) as one file for the boot image; src/init/init unpacks it to
 /usr/lib/q2apps.  The packers in Python take adds(); for the others:  python3 tools/q2apps_bundle.py OUT.tar.gz"""
 import gzip, io, sys, tarfile
 from pathlib import Path

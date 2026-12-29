@@ -7,6 +7,7 @@ R = Path(__file__).resolve().parent.parent
 s = importlib.util.spec_from_file_location('q2apps_bundle', R / 'tools/q2apps_bundle.py')
 B = importlib.util.module_from_spec(s); s.loader.exec_module(B)
 raw = B.bundle(); assert raw == B.bundle(), 'bundle is not deterministic'
+assert B.adds()['usr/share/q2vr/q2apps.tar.gz'] == (raw, 0o100644)
 
 names = {}
 with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as t:
@@ -29,6 +30,35 @@ for name, data in names.items():
         for f in re.findall(r'/usr/lib/q2apps/([A-Za-z0-9_.-]+)', text):
             assert 'q2apps/' + f in names, (name, f)
 
+# PBR wiring: build.sh packs the bundle into the boot image, repack-init does the same for release images,
+# package_main_210 adds it via adds(), and init unpacks it to /usr/lib/q2apps and enables only capture services.
+build = (R / 'image/build.sh').read_text(encoding='utf-8')
+assert 'python3 ../tools/q2apps_bundle.py out/q2apps.tar.gz' in build
+assert '--file out/q2apps.tar.gz:usr/share/q2vr/q2apps.tar.gz:644' in build
+
+workflow = (R / '.github/workflows/repack-init.yml').read_text(encoding='utf-8')
+for required_line in ('tools/q2apps/**', 'tools/q2apps_bundle.py', 'tools/test_q2apps_bundle.py',
+                      'python3 tools/q2apps_bundle.py base/q2apps.tar.gz',
+                      'python3 -B tools/test_q2apps_bundle.py',
+                      '--add "usr/share/q2vr/q2apps.tar.gz=base/q2apps.tar.gz"'):
+    assert required_line in workflow, required_line
+
+packer = (R / 'tools/package_main_210.py').read_text(encoding='utf-8')
+assert 'import q2apps_bundle' in packer and '**q2apps_bundle.adds()' in packer
+
+init = (R / 'image/src/init/init').read_text(encoding='utf-8')
+assert 'A=$NR/usr/lib/q2apps' in init
+assert 'tar -xzf /usr/share/q2vr/q2apps.tar.gz -C $NR/usr/lib' in init
+assert "sed 's#/opt/q2apps#/usr/lib/q2apps#g'" in init
+assert '[ ! -e $NR/opt/q2apps/panel.py ]' in init
+capture_units = ('q2-panel.service', 'q2-touch-tools.service', 'q2-scanout.service')
+assert 'for u in %s; do' % ' '.join(capture_units) in init
+assert 'for u in q2-touch-tools.service q2-scanout.service; do' in init   # q2-panel starts with SteamVR
+assert 'systemctl start --no-block q2-panel.service' in init
+assert 'systemctl stop --no-block q2-panel.service' in init
+for privileged in ('q2-settings.path', 'q2-settings.service', 'q2-apk.path', 'q2-apk.service', 'q2update', 'q2haptics'):
+    assert privileged not in init, privileged
+
 # Clean staging: unpack outside the repository and import the consumers with only the staged files.
 with tempfile.TemporaryDirectory() as td:
     td = Path(td)
@@ -38,7 +68,16 @@ with tempfile.TemporaryDirectory() as td:
             if m.isdir(): p.mkdir(parents=True, exist_ok=True)
             elif m.isfile():
                 p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(t.extractfile(m).read())
-    stage = td / 'q2apps'
+    # The init-installed service rewrite leaves no /opt/q2apps paths and every referenced /usr/lib/q2apps file staged.
+    for unit in capture_units:
+        text = (td / 'q2apps' / unit).read_text(encoding='utf-8').replace('/opt/q2apps', '/usr/lib/q2apps')
+        assert '/opt/q2apps' not in text, unit
+        for target in re.findall(r'/usr/lib/q2apps/([A-Za-z0-9_.-]+)', text):
+            assert (td / 'q2apps' / target).is_file(), (unit, target)
+    (td / 'usr/lib').mkdir(parents=True)
+    (td / 'q2apps').rename(td / 'usr/lib/q2apps')
+    td = td / 'usr/lib/q2apps'
+    stage = td
     script = r'''
 import os, sys, types
 stage = os.path.realpath(os.getcwd())

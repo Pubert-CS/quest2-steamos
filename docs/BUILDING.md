@@ -37,7 +37,7 @@ USB=1 sh build.sh      # out/boot_steamos_usb.img  (SteamOS on the USB drive)
 
 What it does:
 
-1. Adds the kernel, the boot script (`image/src/init/init`), the GPU driver and the port's programs to the base image (`tools/inject_boot.py`).
+1. Adds the kernel, the boot script (`image/src/init/init`), the GPU driver and the port's programs to the base image (`tools/inject_boot.py`). It also builds the Quest panel/camera bundle with `tools/q2apps_bundle.py` (`out/q2apps.tar.gz` -> `usr/share/q2vr/q2apps.tar.gz`); the boot script unpacks it to `/usr/lib/q2apps`, enables `q2-touch-tools` and `q2-scanout`, and starts `q2-panel` with SteamVR from `q2vrtest`, unless a hand install in `/opt/q2apps` is present. The settings and APK request services in the bundle are not enabled.
 2. Merges all ramdisk layers into one (`tools/flatten_boot.py`); the boot partition is only 80 MiB.
 3. Patches Meta's device tree for the stock 587 MHz GPU level (`tools/patch_dtb.py`, two values; it refuses any other device tree).
 4. Sets the kernel command line (`tools/rebase_boot.py`): the GPU runs on Qualcomm's KGSL driver (with `Q2GPU_MSM=1` it adds `initcall_blacklist=kgsl_3d_init` and the GPU runs on q2msm instead), `loglevel=4`, SteamVR starts by itself, and for `USB=1` no `q2_rootdev=userdata`.
@@ -80,6 +80,7 @@ Its kernel and `init` are replaced during the build.
 | SteamVR driver | `image/src/hmd/driver_q2hmd.cpp` | `build-q2tools`, or `REBUILD=1 sh build.sh` |
 | SteamVR display layer | `image/src/layer/q2vrdisplay.c` + the compute shader `q2warp.comp` | `build-q2layer`; copy the result to `image/prebuilt/` |
 | PC VR decoder library | `image/src/pcvr/q2vdec.c` | on the headset: `gcc -O2 -fPIC -shared -o libq2vdec.so q2vdec.c -ldl -lpthread && strip libq2vdec.so`; copy to `image/prebuilt/` |
+| Quest panel/camera bundle | `tools/q2apps/`, prebuilt `image/prebuilt/libq2tex.so` and `libXrApiLayer_Q2_quest.so`, `image/src/questapk/XrApiLayer_Q2_quest.json` | `python3 tools/q2apps_bundle.py OUT.tar.gz`; `build.sh` and `repack-init` add it as `usr/share/q2vr/q2apps.tar.gz`, `init` unpacks it to `/usr/lib/q2apps`, enables `q2-touch-tools`, `q2-scanout`, and `q2vrtest` starts `q2-panel` with SteamVR (not for `/opt/q2apps` custom installs). Settings/APK request services in the bundle are not enabled |
 | Tracking helpers | `image/src/island/` | `metapose.c` and `host.c` with `build-q2tools` / `REBUILD=1`; `shim.c` needs the Android NDK |
 | Ruby/Proton fix | `image/src/prof/q2rubyfix` (Python) | nothing to build |
 | cabextract | [libmspack](https://github.com/kyz/libmspack) + musl, static aarch64 | prebuilt; see below |
