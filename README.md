@@ -1,10 +1,36 @@
-# SteamOS on the Meta Quest 2
+# SteamOS on Meta Quest headsets
+
+> **Based on [URFAVF3MBOY/quest2-steamos](https://github.com/URFAVF3MBOY/quest2-steamos)**, the original port of SteamOS to the Quest 2. This project continues from it with many additions, fixes and quality-of-life improvements, and its goal is to support more headsets than just the Quest 2.
 
 This project runs the Steam Frame's ARM version of SteamOS (Valve's 0.3.0 image) natively on a Meta Quest 2. It is not an emulator and not a streaming setup. The headset boots straight into SteamOS, starts SteamVR and opens Steam's VR interface. Head and controller tracking come from Meta's own tracking software, which is run from the headset's stock partitions.
 
 Everything added lives in a single Android boot image that goes on the **boot partition only**. SteamOS itself is installed on the internal storage. Flash the stock boot image back and the headset is a normal Quest again.
 
 > **Right now an unlocked bootloader is required.** Support for locked headsets through kexec is planned (see [Roadmap](#roadmap)).
+
+## Supported headsets
+
+| Headset  | Status |
+| -------- | ------ |
+| Quest 2  | Supported. Everything below is about this headset unless it says otherwise |
+| Quest 3S | In development on the [`3S` branch](https://github.com/Pubert-CS/quest2-steamos/tree/3S). SteamOS starts from memory for testing; there is nothing to install yet |
+
+**The boot images here are for the Quest 2 only.** Do not flash them on another headset.
+
+## What this project adds
+
+On top of the original port:
+
+- **PC VR** from a Windows PC over the USB cable
+- **Sleep mode**, a power menu, and a battery screen when the headset is charged while off
+- **Smoother and faster:** steadier head tracking, less memory use, faster VR games through Proton, and a resolution measured for each game
+- **A Quest 2 page in SteamVR's settings:** refresh rate (60, 72 or 90 Hz), menu style, play area, battery and temperature
+- **An optional Quest-style menu**, and Quest apps (APKs) started from it (experimental)
+- **Controller vibration and the microphone**
+- **Many fixes**, for example to the SteamVR menu, desktop mode, the Discover app store, picture colours and the boot slot
+- **Smaller things:** an animated loading screen, a dimmer charging light, and boot image updates from the headset itself (`q2update`)
+
+Some of this is new and not fully tested on a headset yet; the table below and [docs/HISTORY.md](docs/HISTORY.md) say what is.
 
 ## What works and what doesn't
 
@@ -87,7 +113,7 @@ Read these before flashing anything.
 
 ## Roadmap
 
-The short version:
+The short version. Besides these, support for more headsets, starting with the Quest 3S.
 
 1. **Locked headsets through kexec.** Kexec lets a running kernel start another kernel without the bootloader.
 2. **Less GPU work per frame**, so heavy scenes such as 2D games on the theater screen hold 90 fps.
@@ -99,6 +125,7 @@ More detail is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Credits
 
+- [URFAVF3MBOY/quest2-steamos](https://github.com/URFAVF3MBOY/quest2-steamos), the original Quest 2 port that this project is based on.
 - Meta's [Quest 2 kernel source](https://github.com/facebookincubator/oculus-linux-kernel) (GPL-2.0).
 - The Linux kernel's [drm/msm](https://gitlab.freedesktop.org/drm/msm) GPU driver (GPL-2.0), the base of `kernel/q2msm`.
 - [Mesa](https://mesa3d.org) (Turnip, freedreno and zink; MIT), built for the boot image.
