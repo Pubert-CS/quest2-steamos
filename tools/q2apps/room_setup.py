@@ -15,8 +15,10 @@ raw controller/headset devices.  It only talks to an already-running SteamVR thr
   launch while a scene application is active so Room Setup cannot close a running game.  Never calls
   PerformApplicationPrelaunchCheck (its documentation says that call itself causes the current scene application
   to quit) or any Chaperone/ChaperoneSetup mutator.
-- Treats the PBR q2hmd driver-provided chaperone JSON/path and its exact 2 x 2 m placeholder play area as NOT a real
-  Room Setup calibration.  Chaperone status is informational only and is not a claim of physical safety.
+- Reports a driver-provided chaperone JSON/path as unverified rather than automatically real or fake: status fails
+  closed (``calibrated`` is False) with a ``driver_provided_chaperone`` blocker.  Play-area dimensions alone,
+  including an exact 2 x 2 m origin-centred square, do not prove provenance.  Chaperone status is informational only
+  and is not a claim of physical safety.
 """
 import ctypes as C
 import json
@@ -93,7 +95,7 @@ APP_ERROR_NAMES = {
     300: 'VRApplicationError_NotImplemented',
 }
 
-# ETrackedDeviceProperty (Valve openvr.h): HMD driver-provided chaperone properties, not user calibration.
+# ETrackedDeviceProperty (Valve openvr.h): HMD driver-provided chaperone properties (unverified provenance).
 PROP_DRIVER_CHAPERONE_PATH = 2048
 PROP_DRIVER_CHAPERONE_JSON = 2095
 
@@ -509,22 +511,6 @@ def _valid_play_area(size, rect):
     return True
 
 
-def _close(a, b, tolerance=1e-4):
-    return abs(float(a) - float(b)) <= tolerance
-
-
-def _looks_like_pbr_placeholder(size, rect):
-    """The q2hmd driver uses play_area [2,2] and a square axis-aligned placeholder centred on the origin."""
-    if not (_close(size[0], 2.0) and _close(size[1], 2.0)):
-        return False
-    xs = [corner[0] for corner in rect]
-    ys = [corner[1] for corner in rect]
-    zs = [corner[2] for corner in rect]
-    return (all(_close(y, 0.0) for y in ys) and
-            _close(min(xs), -1.0) and _close(max(xs), 1.0) and
-            _close(min(zs), -1.0) and _close(max(zs), 1.0))
-
-
 def _result(vr_root):
     return {
         'supported': False,
@@ -686,11 +672,8 @@ def _inspect(vr_root, platform_name, steamvr_running, openvr_factory):
                 elif provided:
                     _add(status_blockers, 'driver_provided_chaperone',
                          'HMD reports a driver-provided Chaperone JSON/path (OpenVR props 2095/2048); '
-                         'this is a placeholder/streaming chaperone, not real Room Setup calibration')
-                elif _looks_like_pbr_placeholder(size, rect):
-                    _add(status_blockers, 'placeholder_play_area',
-                         'Chaperone geometry matches the PBR q2hmd placeholder (exact 2.0 x 2.0 m origin-centred '
-                         'square); not accepted as real Room Setup calibration')
+                         'driver-supplied boundaries are unverified by this read-only helper and not accepted '
+                         'as confirmed Room Setup calibration')
 
     return finish(session)
 

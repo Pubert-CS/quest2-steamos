@@ -3,6 +3,7 @@
 fail-closed unsupported/missing paths, no game/service launches, and bundle inclusion.  No headset,
 no SteamVR, no OpenVR call is made here."""
 import ast
+import ctypes as C
 import importlib.util
 import json
 import struct
@@ -199,6 +200,23 @@ with mock.patch.object(rs, '_is_executable', lambda p: p.is_file()):
         assert not any(c[0] == 'launch_application' for c in s.calls)
 
     with tempfile.TemporaryDirectory() as td:
+        # Empty/whitespace/non-string ARM path also fails closed as missing ARM.
+        for index, bad_arm in enumerate(('', '   ', None, 123)):
+            entry = {'app_key': rs.APP_KEY, 'launch_type': 'binary',
+                     'binary_path_linux': 'steamvr_room_setup/linux64/steamvr_room_setup.sh',
+                     'arguments': '-popupwindow'}
+            if bad_arm is not None:
+                entry['binary_path_linux_arm'] = bad_arm
+            root = make_tree(Path(td) / str(index), entry=entry, create_tool=False)
+            s = FakeSession()
+            res = run_status(root, s)
+            assert 'room_setup_arm_path_missing' in codes(res['setup_blockers'])
+            assert not res['setup_available'] and not res['launch_available']
+            out = run_launch(root, s)
+            assert not out['launched'] and 'room_setup_arm_path_missing' in codes(out['blockers'])
+            assert not any(c[0] == 'launch_application' for c in s.calls)
+
+    with tempfile.TemporaryDirectory() as td:
         # 3. Missing/outside/non-executable/wrong-ABI ARM tools fail closed.
         root = make_tree(td, create_tool=False)
         res = run_status(root, FakeSession())
@@ -289,19 +307,57 @@ with mock.patch.object(rs, '_is_executable', lambda p: p.is_file()):
 
     with tempfile.TemporaryDirectory() as td:
         root = make_tree(td)
-        # 8. Driver-provided placeholder/streaming chaperone and exact 2x2 PBR placeholder are not real calibration.
-        s = FakeSession(driver=True, size=(2.0, 2.0), rect=[
-            [1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [-1.0, 0.0, 1.0]])
+        # 8. Driver-provided Chaperone is reported as unverified (not fake or calibrated), whatever the geometry.
+        square_2m = [[1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [-1.0, 0.0, 1.0]]
+        for size, rect in (((2.0, 2.0), square_2m),
+                           ((3.4, 2.7), [[1.7, 0.0, 1.35], [1.7, 0.0, -1.35],
+                                         [-1.7, 0.0, -1.35], [-1.7, 0.0, 1.35]])):
+            s = FakeSession(driver=True, size=size, rect=rect)
+            res = run_status(root, s)
+            assert res['calibrated'] is False and 'driver_provided_chaperone' in codes(res['blockers'])
+            assert res['play_area'] == {'x': float(size[0]), 'z': float(size[1])}
+            detail = next(b['detail'] for b in res['blockers'] if b['code'] == 'driver_provided_chaperone')
+            assert 'unverified' in detail.lower()
+            for word in ('placeholder', 'fake', 'streaming', 'not real'):
+                assert word not in detail.lower(), (word, detail)
+            # Unverified status does not block launching Room Setup itself when nothing else blocks it.
+            assert res['launch_available'] is True
+        # Exact 2x2 dimensions alone do not prove the old PBR placeholder provenance; native Chaperone is accepted.
+        s = FakeSession(driver=False, size=(2.0, 2.0), rect=square_2m)
         res = run_status(root, s)
-        assert res['calibrated'] is False and 'driver_provided_chaperone' in codes(res['blockers'])
-        s = FakeSession(driver=False, size=(2.0, 2.0), rect=[
-            [1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [-1.0, 0.0, 1.0]])
-        res = run_status(root, s)
-        assert res['calibrated'] is False and 'placeholder_play_area' in codes(res['blockers'])
-        # Provider could not be checked: fail closed too.
-        s = FakeSession(driver=None)
-        res = run_status(root, s)
-        assert res['calibrated'] is False and 'chaperone_provenance_unavailable' in codes(res['blockers'])
+        assert res['calibrated'] is True and res['blockers'] == []
+        assert 'placeholder_play_area' not in codes(res['blockers'])
+        # Unknown/ambiguous provenance defaults fail closed, including for an exact 2x2 area.
+        for size, rect in (((3.4, 2.7), None), ((2.0, 2.0), square_2m)):
+            s = FakeSession(driver=None, size=size, rect=rect)
+            res = run_status(root, s)
+            assert res['calibrated'] is False
+            assert 'chaperone_provenance_unavailable' in codes(res['blockers'])
+            assert res['launch_available'] is True
+
+        # Low-level driver-property classification: absent is known absent; unknown errors fail closed.
+        def prop_session(values):
+            session = object.__new__(rs._OpenVRSession)
+            def get_prop(device, prop, buf, size, err):
+                value, code = values.get(prop, (None, rs.TRACKED_PROP_UNKNOWN_PROPERTY))
+                C.cast(err, C.POINTER(C.c_int))[0] = code
+                if value is None:
+                    return 0
+                raw = value.encode('utf-8')
+                C.memmove(buf, raw, min(len(raw), size - 1))
+                return len(raw) + 1
+            session._get_string_property = get_prop
+            return session
+        assert prop_session({}).driver_provided_chaperone() is False
+        assert prop_session({rs.PROP_DRIVER_CHAPERONE_JSON: ('', 0),
+                             rs.PROP_DRIVER_CHAPERONE_PATH: ('', 0)}).driver_provided_chaperone() is False
+        assert prop_session({rs.PROP_DRIVER_CHAPERONE_JSON: ('{"a":1}', 0)}).driver_provided_chaperone() is True
+        assert prop_session({rs.PROP_DRIVER_CHAPERONE_PATH: ('/x', rs.TRACKED_PROP_BUFFER_TOO_SMALL)}).driver_provided_chaperone() is True
+        # PermissionDenied or an unrecognized property error is ambiguous -> None, never default False.
+        assert prop_session({rs.PROP_DRIVER_CHAPERONE_JSON: ('x', 10)}).driver_provided_chaperone() is None
+        assert prop_session({rs.PROP_DRIVER_CHAPERONE_JSON: ('x', 999)}).driver_provided_chaperone() is None
+        assert prop_session({rs.PROP_DRIVER_CHAPERONE_JSON: ('x', 0),
+                             rs.PROP_DRIVER_CHAPERONE_PATH: ('y', 10)}).driver_provided_chaperone() is True
 
     with tempfile.TemporaryDirectory() as td:
         root = make_tree(td)
@@ -331,7 +387,7 @@ with mock.patch.object(rs, '_is_executable', lambda p: p.is_file()):
     with tempfile.TemporaryDirectory() as td:
         root = make_tree(td)
         # 11. Launch is refused while any scene application is active (game would exit/close).
-        for state, pid in ((3, 1234), (1, 1234), (4, 1234), (0, 4321)):
+        for state, pid in ((3, 1234), (1, 1234), (2, 1234), (4, 1234), (99, 1234), (0, 4321), (3, 0)):
             s = FakeSession(scene_state=state, scene_pid=pid)
             res = run_status(root, s)
             assert res['scene_active'] is True and res['scene_state'] == state
@@ -340,6 +396,16 @@ with mock.patch.object(rs, '_is_executable', lambda p: p.is_file()):
             out = run_launch(root, s)
             assert not out['ok'] and not out['launched']
             assert 'scene_application_active' in codes(out['blockers'])
+            assert not any(c[0] == 'launch_application' for c in s.calls)
+        # Unknown scene state/PID also fails closed instead of assuming no game is active.
+        for bad_state, bad_pid in ((None, 0), (0, None), (None, None)):
+            s = FakeSession(scene_state=bad_state, scene_pid=bad_pid)
+            res = run_status(root, s)
+            assert res['scene_active'] is None and res['launch_available'] is False
+            assert 'scene_state_unavailable' in codes(res['launch_blockers'])
+            out = run_launch(root, s)
+            assert not out['ok'] and not out['launched']
+            assert 'scene_state_unavailable' in codes(out['blockers'])
             assert not any(c[0] == 'launch_application' for c in s.calls)
         s = FakeSession(installed=False, scene_state=0, scene_pid=0)
         res = run_status(root, s)
