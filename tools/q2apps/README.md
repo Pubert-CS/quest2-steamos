@@ -63,3 +63,7 @@ What makes games start faster and take input:
 - `driver_q2hmd.so` tells SteamVR whether the headset is worn (moved within the last 60 s). Without that a head held still cost the game its focus and with it the controllers. `Q2VR_WORN=0` turns it off. A headset lying on a table counts as not worn, so a game waits there
 - `driver_q2hmd.so` also gives SteamVR a room calibration (floor 0, seated eyes at 1.6 m, walls 10 m away). Without one SteamVR's OpenXR LOCAL and LOCAL_FLOOR spaces were rolled by 180 degrees, so Quest games had their world upside down
 - `runtime.py` keeps SteamVR from blocking the headset driver for good after one crash (`blocked_by_safe_mode`)
+
+## Quest 2 tracker recovery on the older image
+
+Install q2-tracking-recover.service under /etc/systemd/system and tracking-recovery.conf under /etc/systemd/system/q2-island.service.d, both mode 0644. Run systemctl daemon-reload. The older launcher returns success after cleanup even when the tracker died. The OnSuccess handler checks the crash markers, live log, fallback service and VR state before allowing one new start per boot. A manual stop, a healthy tracker and a kernel hang do not trigger recovery. The recovery can take tens of seconds while the old service releases the cameras. To disable it, remove the drop-in and reload systemd.
