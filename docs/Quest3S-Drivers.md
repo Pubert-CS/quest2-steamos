@@ -22,7 +22,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load in the RAM test, 55 °C at most. SteamOS stopped at 545 MHz (the Quest 2's limit); now it may use 690 MHz too, the top of Meta's own table for the 3S, not measured yet | `q3s_gpudcvs=1`; without it the port pins one speed and the GPU never sleeps |
 | CPU clock | Works | `schedutil` changes the speed (691 MHz to 2.05 and 2.36 GHz). The kernel starts with `performance`: 74 °C with Steam open | `quest3s/hardware.sh` |
 | Fan | Works | Levels 0-5, 3000-4400 rpm. It speeds up by 150 rpm a second. The kernel sets the level by itself: from 35 °C on the outside or at the battery, 60 °C at the GPU | `pwm-tach-fan` |
-| Heat protection | Partly | The kernel slows the chip down from 89 °C. Quest OS also shuts down at 60 °C outside, 65 °C at the battery, 115 °C at the chip, with a program SteamOS does not have; `quest3s/disk-watch.sh` now restarts the headset at the same values. Tested on the PC with made-up values, not on the headset yet | thermal zones `surf-virt-usr`, `batt-virt-usr`, `soc-usr` |
+| Heat protection | Partly | The kernel slows the chip down from 89 °C. Quest OS also shuts down at 60 °C outside, 65 °C at the battery, 115 °C at the chip, with a program SteamOS does not have; `quest3s/disk-watch.sh` now restarts the headset at the same values. The three sensors answer (41, 38 and 66 °C with Steam running); the restart was tested on the PC only | thermal zones `surf-virt-usr`, `batt-virt-usr`, `soc-usr` |
 | Battery level | Works | Level, temperature, current, charge cycles | `bq27z561` |
 | Charging | Partly | With the 500 mA a PC gives, a quiet desktop almost holds the level (-58 mA), Steam loses about 1.4 A. A stronger charger was not tried | `qti_battery_charger_main`, `adsp.*`, `quest3s/hardware.sh` |
 | USB-C, device mode | Works | Serial console and network to the PC at once: 14 MB/s on a USB 2 cable, checksum right | `dwc3-msm` |
@@ -35,9 +35,9 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Controllers, vibration | Not tested | The radio is in the SyncBoss | |
 | Cameras (6) | Loads only | Four `og0ve1b` for tracking, two `imx471` in colour. No picture taken. The SyncBoss starts them, not Linux (`hw_no_io_ops` in the device tree), so the driver's own check always passes and proves nothing; pictures need Meta's tracking services | `camera` |
 | Video decoder | Works | H.264 1280x720: 60 of 60 pictures, bit for bit the same as in software (`quest3s/q3video.c`). It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are. HEVC, VP9 and AV1 are listed, not tried | `msm_video`, `vpu33_4v` |
-| Video encoder | Loads only | Nothing encoded | same |
+| Video encoder | Works | H.264 1280x720: 60 pictures in, 60 out, 48.6 dB from the original in brightness and colour (`quest3s/q3video.c`). Its output has to run before the first picture, or its firmware crashes (the driver recovers). HEVC not tried | same |
 | Buttons | Not tested | Power, volume up, volume down and the 3S's extra button are there. The port's button program now knows their names and starts on the 3S: volume, Steam's power menu, switching off after 8 s. Nobody has pressed one yet; the extra button does nothing | `pmic_pwrkey`, `pmic_resin`, `gpio-keys` |
-| Light sensor | Partly | It answers 50 of 50 reads and says it is a VD6283 (0x70, 0xBD). `quest3s/light.py` measures the light, not run yet | `vd6281_adapter` |
+| Light sensor | Works | `quest3s/light.py` reads all six colour channels, two readings within 2 %. Not compared with a light meter; nothing uses it yet | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
 | Head tracking (6DoF) | Not tested | Meta's tracking services, as on the Quest 2; the test is written, see "Meta's tracking" | `quest3s/island-inner.sh`, `quest3s/pack_island.py` |
@@ -83,7 +83,7 @@ It runs for 75 s, stops everything and leaves its logs in `/var/log/q3s/island-<
 | `hotplugd`, `fw_init`, `board_init`, `flashswap.sh`, charger and maintenance updaters | not packed, not in the HAL lists; the test refuses to start when one is on the disk |
 | `updateFirmware` for controllers (the sensors service calls `syncboss_input_update_firmware`) | preload library: function refused, packets refused; images not there |
 | `syncboss_update_firmware`, `reset_to_spl`, `fwupdate_unlock`, the three forced controller updates, FPGA flash, display bridge | the same |
-| Packets written to `/dev/syncboss0` directly: unlock, prepare, write, restart into the updater, controller registers 0x21 and 0x23, FPGA writes, debug shell, provisioning, pairing keys | **preload library only** (`mcu_change()`). The kernel passes every packet on, so a program outside the test is not stopped |
+| Packets written to `/dev/syncboss0` directly: unlock, prepare, write, restart into the updater, controller registers 0x21 and 0x23, FPGA writes, debug shell, provisioning, pairing keys | preload library (`mcu_change()`) and, in kernels built after 2026-12-29 13:40 UTC, the kernel for every program |
 | `vendor.syncbosshal.fw_update_complete`, `persist.vendor.syncbosshal.disable_fw_version_check` | set to "nothing to update" and "check"; with a wrong version the service stops, it does not update |
 | `/dev/ttyACM0` (second way to a SyncBoss), backlight chip (`bootload`) | not among the sandbox's device files; `/sys` read-only |
 
@@ -106,7 +106,7 @@ It runs for 75 s, stops everything and leaves its logs in `/var/log/q3s/island-<
 | --- | --- | --- |
 | `config/quest3s.fragment` | What systemd and SteamOS need; no LTO; network block device; game controllers | Boots; the disk from the PC works, game controllers not tried |
 | `q3s-dmabuf-sync-file.patch` | Linux 6.0's sync-file calls, which gamescope and Vulkan windows use | Yes |
-| `q3s-no-mcu-flashing.patch` | Refuses firmware updates of the SyncBoss over its debug wires (SWD). It does not stop updates sent as packets through `/dev/syncboss0`: see "Meta's tracking" | No |
+| `q3s-no-mcu-flashing.patch` | Refuses firmware updates of the SyncBoss, the camera FPGA and the controllers, over the debug wires (SWD) and as packets through `/dev/syncboss0` | The packet part gives the same answer as the preload library on 20 million random packets; not run in the kernel yet |
 | `q3s-bluetooth-qca6490.patch` | Bluetooth setup in the newer chips' format | Yes |
 | `q3s-ncm-lost-timer.patch` | The USB network lost its last packets under load, and SteamOS's disk hung | No, `qmult` 50 avoids it until then |
 

@@ -152,6 +152,18 @@ def test_hot():
         assert got == want, (zones, got)
 
 
+def test_mcu_block():
+    """The packets that change a chip's firmware: the kernel patch and the preload library of Meta's programs refuse the same ones."""
+    def refused(path, name, end):
+        text = open(os.path.join(R, path), encoding="utf-8").read()
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", text[text.index(name):], flags=re.S)
+        body = re.sub(r"\n\+", "\n", body)
+        return re.findall(r"0x[0-9a-f]{2}\b|n (?:<|>) \d+|p\[\d+\] .= 0x..", body[:body.index(end)])
+    kernel = refused("patches/q3s-no-mcu-flashing.patch", "static bool syncboss_packet_refused", "if (n < 3 ||")
+    library = refused("image/src/island/shim.c", "int mcu_change(", "return 0;")
+    assert len(kernel) > 25 and kernel == library, (kernel, library)
+
+
 def test_log():
     """tools/q3s_serve.py: a record of /dev/kmsg becomes a line of dmesg, its extra fields are left out."""
     assert q3s_serve.log_line(b"6,1234,5678901,-;usb0: up; ready") == b"[    5.678901] usb0: up; ready\n"
@@ -247,7 +259,7 @@ def test_island():
     assert kernel.search("meta_swd spi0.0:swd@0: x") and not kernel.search("CAM swdog bark")
 
 
-test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_log(); test_remote(); test_loop(); test_island()
+test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_mcu_block(); test_log(); test_remote(); test_loop(); test_island()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}
