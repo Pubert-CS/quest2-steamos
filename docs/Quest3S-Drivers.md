@@ -21,7 +21,8 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | 72/80/96/100/120 Hz | Not tested | The modes are listed | |
 | GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load in the RAM test, 55 °C at most. SteamOS stops at 545 MHz (a limit of the port) | `q3s_gpudcvs=1`; without it the port pins one speed and the GPU never sleeps |
 | CPU clock | Works | `schedutil` changes the speed (691 MHz to 2.05 and 2.36 GHz). The kernel starts with `performance`: 74 °C with Steam open | `quest3s/hardware.sh` |
-| Fan | Works | Levels 0-5, 3000-4400 rpm. It speeds up by 150 rpm a second | `pwm-tach-fan` |
+| Fan | Works | Levels 0-5, 3000-4400 rpm. It speeds up by 150 rpm a second. The kernel sets the level by itself: from 35 °C on the outside or at the battery, 60 °C at the GPU | `pwm-tach-fan` |
+| Heat protection | Partly | The kernel slows the chip down from 89 °C. Quest OS also shuts down at 60 °C outside, 65 °C at the battery, 115 °C at the chip, with a program SteamOS does not have; `quest3s/disk-watch.sh` now restarts the headset at the same values. Tested on the PC with made-up values, not on the headset yet | thermal zones `surf-virt-usr`, `batt-virt-usr`, `soc-usr` |
 | Battery level | Works | Level, temperature, current, charge cycles | `bq27z561` |
 | Charging | Partly | With the 500 mA a PC gives, a quiet desktop almost holds the level (-58 mA), Steam loses about 1.4 A. A stronger charger was not tried | `qti_battery_charger_main`, `adsp.*`, `quest3s/hardware.sh` |
 | USB-C, device mode | Works | Serial console and network to the PC at once: 14 MB/s on a USB 2 cable, checksum right | `dwc3-msm` |

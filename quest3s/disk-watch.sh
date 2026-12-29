@@ -1,5 +1,6 @@
 # /run/q3s/q3s-watch (q3s-watch.service): when requests to SteamOS's disk stay unanswered for 10 s, writes to the serial port
 # what the headset is doing. Everything it uses is in /run, which is RAM. q3nbd restarts the headset after 40 s.
+# It also restarts the headset when it gets too hot: Quest OS has a program for that, the kernel alone stops at 145 degrees.
 bb() { /run/q3s/ld-musl-aarch64.so.1 /run/q3s/busybox "$@"; }
 # only the ones that move while it hangs are interesting: twice, 4 s apart
 count() { bb cat /proc/net/snmp /proc/net/netstat /proc/net/softnet_stat; bb grep -vE ' 0$' /proc/net/snmp6; bb grep usb0 /proc/net/dev; bb cat /proc/net/tcp6; }
@@ -15,8 +16,18 @@ dump() {
   echo "-- kernel"; bb dmesg | bb grep -A 60 'sysrq: Show Blocked' 
   echo "=== end"
 }
-n=0; old=
+hot() {   # the limits at which Quest OS shuts down (vendor/etc/thermal_info_config.json): outside, battery, chip
+  for z in /sys/class/thermal/thermal_zone*; do
+    read -r name < $z/type
+    case $name in surf-virt-usr) max=60000;; batt-virt-usr) max=65000;; soc-usr) max=115000;; *) continue;; esac
+    read -r temp < $z/temp && [ "$temp" -ge $max ] && return
+  done
+  return 1
+}
+n=0; old=; h=0
 while bb sleep 2; do
+  if hot; then h=$((h + 1)); else h=0; fi
+  [ $h = 3 ] && { echo "q3s-watch: too hot, $name is at $temp, restarting" > /dev/kmsg; echo s > /proc/sysrq-trigger; bb sleep 1; bb reboot -n -f; }
   read -r r _ _ _ w _ _ _ open _ < /sys/block/nbd0/stat
   if [ "$open" != 0 ] && [ "$r $w" = "$old" ]; then n=$((n + 1)); else n=0; fi
   old="$r $w"

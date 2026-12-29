@@ -137,6 +137,21 @@ def test_old_names():
         assert left == {"etc/q3s-a.service", "etc/x/90-q3s-b.conf", "etc/q2-mine.service", "usr/bin/q3ssteam", "usr/bin/q2mine", "usr/lib/q3s/q2msm.ko"}, left
 
 
+def test_hot():
+    """quest3s/disk-watch.sh: too hot is what Quest OS calls too hot, and a sensor without a value is not."""
+    watch = open(os.path.join(R, "quest3s", "disk-watch.sh"), encoding="utf-8").read()
+    fn = watch[watch.index("hot() {"):watch.index("n=0; old=")].replace("/sys/class/thermal", ".")
+    for zones, want in ((("gpuss-0 90000", "surf-virt-usr 41000", "batt-virt-usr 35000"), "no"), (("surf-virt-usr 59999", "batt-virt-usr 65000"), "batt-virt-usr 65000"),
+                        (("surf-virt-usr 60000",), "surf-virt-usr 60000"), (("soc-usr 115000",), "soc-usr 115000"), (("surf-virt-usr ",), "no"), ((), "no")):
+        with tempfile.TemporaryDirectory() as d:
+            for i, z in enumerate(zones):
+                os.mkdir(os.path.join(d, f"thermal_zone{i}"))
+                for f, v in zip(("type", "temp"), z.split(" ")):
+                    open(os.path.join(d, f"thermal_zone{i}", f), "w", newline="\n").write(v + "\n")
+            got = subprocess.run(["sh", "-c", fn + 'if hot; then echo "$name $temp"; else echo no; fi'], cwd=d, capture_output=True, text=True).stdout.strip()
+        assert got == want, (zones, got)
+
+
 def test_log():
     """tools/q3s_serve.py: a record of /dev/kmsg becomes a line of dmesg, its extra fields are left out."""
     assert q3s_serve.log_line(b"6,1234,5678901,-;usb0: up; ready") == b"[    5.678901] usb0: up; ready\n"
@@ -209,7 +224,7 @@ def test_loop():
     assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
-test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_log(); test_remote(); test_loop()
+test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_log(); test_remote(); test_loop()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}
