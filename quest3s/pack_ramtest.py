@@ -34,7 +34,9 @@ def pack(stock, base, init):
     ksz = struct.unpack_from("<I", stock, 8)[0]
     kernel = stock[PAGE:PAGE + ksz]
     assert len(kernel) == ksz and kernel[56:60] == b"ARMd", "--stock: no arm64 kernel in it"
-    rd = alpine(base) + gzip.compress(newc("init", init, 0o100755, 0x7001) + newc("TRAILER!!!", b"", 0, 0), 9, mtime=0)
+    # The bootloader puts this right behind vendor_boot's LZ4 ramdisk, and the kernel reads on into it as if it were the
+    # next LZ4 block. A zero length ends that stream; the kernel then skips the zeros and finds the gzip archives.
+    rd = b"\0" * 4 + alpine(base) + gzip.compress(newc("init", init, 0o100755, 0x7001) + newc("TRAILER!!!", b"", 0, 0), 9, mtime=0)
     hdr = bytearray(stock[:PAGE])
     struct.pack_into("<I", hdr, 12, len(rd))
     cmd = b"panic=10 loglevel=7"

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Quest 3S RAM test image: the packer writes a boot image that reads back right, and the driver loop in
 quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load.
-usage: test_quest3s.py [modules.load modules.dep]   (with files of a firmware: also runs the loop on the real list)"""
+usage: test_quest3s.py [modules.load modules.dep [vendor_boot.img boot_q3s_ramtest.img]]
+With files of a firmware it also checks the real driver list and the ramdisk as the bootloader joins it."""
 import gzip, os, struct, subprocess, sys, tempfile, zlib
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -9,6 +10,32 @@ sys.path.insert(0, os.path.join(R, "quest3s"))
 import pack_ramtest as p
 
 INIT = open(os.path.join(R, "quest3s", "init-ramtest"), encoding="utf-8").read()
+
+
+def archives(d):
+    """Walk joined ramdisks as init/initramfs.c and lib/decompress_unlz4.c (5.10) do; returns the kinds it finds."""
+    out, i = [], 0
+    while i < len(d):
+        if d[i] == 0:
+            i += 1
+        elif d[i:i + 4] == b"\x02\x21\x4c\x18":
+            out.append("lz4"); i += 4
+            while len(d) - i >= 4:
+                n = struct.unpack_from("<I", d, i)[0]
+                if n == 0:
+                    break
+                i += 4
+                if n != 0x184C2102:
+                    assert n <= 0x810000 and i + n <= len(d), f"LZ4 block of {n} bytes at {i}: the kernel stops here"
+                    i += n
+                    if i == len(d):
+                        break
+        elif d[i:i + 2] == b"\x1f\x8b":
+            z = zlib.decompressobj(31); x = z.decompress(d[i:]); i = len(d) - len(z.unused_data)
+            out.append("init" if b"\0init\0" in x[100:120] or x[110:115] == b"init\0" else "gzip")
+        else:
+            raise AssertionError(f"no archive at {i}")
+    return out
 
 
 def test_pack():
@@ -23,6 +50,12 @@ def test_pack():
     ksz, rsz = struct.unpack_from("<II", img, 8)
     assert img[4096:4096 + ksz] == kernel
     r = img[4096 + p.up(ksz):][:rsz]
+    lz4 = b"\x02\x21\x4c\x18" + struct.pack("<I", 8) + b"x" * 4 + b"\0" * 4   # ends in zeros that belong to the block
+    assert archives(lz4 + r) == ["lz4", "gzip", "init"]
+    try: archives(lz4 + r.lstrip(b"\0"))
+    except AssertionError: pass
+    else: raise AssertionError("gzip straight behind LZ4 has to fail, as on the headset")
+    r = r.lstrip(b"\0")
     assert r.startswith(first) and b"quest 2 tools" not in gzip.decompress(r)
     ours = zlib.decompress(r[len(first):], 31)
     assert ours[:6] == b"070701" and b"init\0" in ours and b"#!/bin/sh\n" in ours and b"TRAILER!!!" in ours
@@ -54,4 +87,9 @@ if len(sys.argv) > 2:
     ok, left = load(order, {m: deps[m] for m in order})
     print(f"firmware list: {len(ok)} of {len(order)} load, left: {left}")
     assert not left
+if len(sys.argv) > 4:
+    v, b = open(sys.argv[3], "rb").read(), open(sys.argv[4], "rb").read()
+    ksz, rsz = struct.unpack_from("<II", b, 8)
+    joined = v[4096:4096 + struct.unpack_from("<I", v, 24)[0]] + b[4096 + p.up(ksz):][:rsz]
+    print("joined ramdisk:", archives(joined)); assert archives(joined)[-1] == "init"
 print("quest3s: ok")
