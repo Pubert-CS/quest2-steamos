@@ -365,3 +365,206 @@ try:
 finally:
     time.monotonic = real_monotonic
 print('panel live style: ok')
+
+# ---- SteamVR Room Setup page in Settings/Headset: mocked CLI only, separate bounded helper, both live styles.
+ROOM_BASE = {
+    'supported': True, 'calibrated': True, 'calibration_state': 1,
+    'calibration_state_name': 'ChaperoneCalibrationState_OK',
+    'play_area': {'x': 3.4, 'z': 2.7},
+    'play_area_rect': [[1.7, 0.0, 1.35], [1.7, 0.0, -1.35], [-1.7, 0.0, -1.35], [-1.7, 0.0, 1.35]],
+    'bounds_visible': False, 'setup_app_key': 'openvr.tool.steamvr_room_setup',
+    'setup_app_name': 'SteamVR Room Setup', 'setup_tool': 'steamvr_room_setup/linuxarm64/steamvr_room_setup',
+    'setup_arguments': '-popupwindow', 'setup_available': True, 'launch_available': True,
+    'scene_active': False, 'scene_state': 0, 'scene_state_name': 'EVRSceneApplicationState_None',
+    'scene_process_id': 0, 'setup_process_id': 0, 'vr_root': '/opt/steamvr',
+    'blockers': [], 'setup_blockers': [], 'launch_blockers': [], 'warnings': [],
+    'safety_notice': 'Read-only SteamVR Chaperone status only; it does not prove that the real room is safe, that the boundary matches physical walls, or that Chaperone is visible.',
+    'launch_closes_game': True,
+    'launch_closes_game_note': 'SteamVR LaunchApplication exits the current scene application before starting the new application; launching during gameplay can close the game.',
+}
+def room_status(**changes):
+    data = json.loads(json.dumps(ROOM_BASE)); data.update(changes)
+    return {'error': None, 'returncode': 0, 'data': data}
+def room_launch(ok=True, **changes):
+    data = {
+        'ok': ok, 'launched': ok, 'app_key': 'openvr.tool.steamvr_room_setup',
+        'error_code': None if ok else 109,
+        'error_name': None if ok else 'VRApplicationError_LaunchFailed',
+        'blockers': [] if ok else [{'code': 'steamvr_rejected_launch', 'detail': 'SteamVR LaunchApplication returned 109 (VRApplicationError_LaunchFailed)'}],
+        'warnings': ['SteamVR accepted the LaunchApplication request; cannot verify the window opened.'] if ok else [],
+        'safety_notice': ROOM_BASE['safety_notice'],
+    }
+    data.update(changes)
+    return {'error': None, 'returncode': 0 if ok else 1, 'data': data}
+def install_room_cli(handler):
+    calls = []
+    def fake(action):
+        calls.append(action)
+        return handler(action)
+    q.room_setup_cli = fake
+    return calls
+def wait_room(panel, timeout=3.0):
+    end = time.monotonic() + timeout
+    while panel.room_pending is not None and time.monotonic() < end: time.sleep(.005)
+    assert panel.room_pending is None, 'Room Setup helper did not finish'
+    if panel.room_thread: panel.room_thread.join(timeout=1)
+def page_texts(panel):
+    texts.clear(); panel.draw(); return list(texts)
+def room_click(panel, action):
+    panel.draw(); t = next(t for t in panel.targets if t[4] == action)
+    panel.point(t[0] + t[2] / 2, t[1] + t[3] / 2, True); panel.draw()
+def open_room_page(panel):
+    panel.activate('Display'); panel.draw(); assert panel.page == 0
+    panel.activate('next'); panel.draw(); assert panel.page == 1
+    panel.activate('next'); panel.draw(); assert panel.page == 2
+
+orig_room_cli = q.room_setup_cli
+# Runner itself is bounded, uses its own python process and never raises on timeout/bad JSON.
+class FakeProc:
+    def __init__(s, rc, out, err=''): s.returncode, s.stdout, s.stderr = rc, out, err
+real_run = q.sp.run
+try:
+    seen = {}
+    def fake_run(cmd, **kw):
+        seen['cmd'], seen['kw'] = cmd, kw
+        return FakeProc(0, json.dumps(ROOM_BASE))
+    q.sp.run = fake_run
+    r = q.room_setup_cli('status')
+    assert r['error'] is None and r['data']['supported'] is True
+    assert seen['cmd'][0] and seen['cmd'][-2].endswith('room_setup.py') and seen['cmd'][-1] == 'status', seen['cmd']
+    assert seen['kw']['timeout'] == q.ROOM_CLI_TIMEOUT and seen['kw']['stdin'] == q.sp.DEVNULL
+    assert seen['kw']['stdout'] == q.sp.PIPE and seen['kw']['stderr'] == q.sp.PIPE
+    seen.clear(); r = q.room_setup_cli('launch', timeout=1.5)
+    assert seen['cmd'][-1] == 'launch' and seen['kw']['timeout'] == 1.5
+    q.sp.run = lambda *a, **k: (_ for _ in ()).throw(q.sp.TimeoutExpired('x', q.ROOM_CLI_TIMEOUT))
+    r = q.room_setup_cli('status'); assert r['error'] == 'timeout' and 'timed out' in r['detail']
+    q.sp.run = lambda *a, **k: FakeProc(0, 'not json', 'stderr detail')
+    r = q.room_setup_cli('status'); assert r['error'] == 'invalid_response' and 'stderr detail' in r['detail']
+    q.sp.run = lambda *a, **k: FakeProc(0, '[]')
+    r = q.room_setup_cli('status'); assert r['error'] == 'invalid_response'
+    assert q.room_setup_cli('bogus')['error'] == 'invalid_action'
+finally:
+    q.sp.run = real_run
+
+# Source stays in-process-clean: room_setup is invoked only as a CLI, never imported into the panel process.
+qsrc = (Path(__file__).parent / 'q2apps/questui.py').read_text(encoding='utf-8')
+assert 'import room_setup' not in qsrc and 'from room_setup' not in qsrc and 'room_setup.py' in qsrc
+
+# Failure/timeout: unverified ARM state, no launch offer, and asking/confirming does nothing.
+q.save_style('quest', q.STYLE_PATH); ui = q.Panel()
+calls = install_room_cli(lambda a: {'error': 'timeout', 'detail': 'Room Setup helper timed out after 8 s'})
+open_room_page(ui); wait_room(ui); page = page_texts(ui)
+assert 'Status unavailable' in page and 'ARM64: unverified' in page, page
+assert any('timed out' in t for t in page) and any('No walls are assumed' in t for t in page), page
+assert not any(t[4] in (('room', 'ask'), ('room', 'confirm')) for t in ui.targets)
+assert calls == ['status']
+ui.activate(('room', 'ask')); assert ui.room_confirm is False and calls == ['status']
+ui.activate(('room', 'confirm')); assert ui.room_confirm is False and calls == ['status']
+# Invalid status JSON shape is also unverified, not a stale success.
+calls = install_room_cli(lambda a: {'error': None, 'returncode': 0, 'data': {'supported': True}})
+ui.activate(('room', 'refresh')); wait_room(ui); page = page_texts(ui)
+assert 'Status unavailable' in page and 'ARM64: unverified' in page and calls == ['status'], page
+
+# Absent ARM tool: explicitly unsupported, unavailable and never launcher-reachable.
+arm = {'code': 'room_setup_arm_path_missing',
+       'detail': 'openvr.tool.steamvr_room_setup manifest has no binary_path_linux_arm for Linux ARM64; it only declares binary_path_linux'}
+arm_status = dict(supported=True, setup_available=False, launch_available=False, setup_tool=None,
+                  setup_blockers=[arm], launch_blockers=[arm], calibrated=False)
+q.save_style('quest', q.STYLE_PATH); ui = q.Panel()
+calls = install_room_cli(lambda a: room_status(**arm_status))
+open_room_page(ui); wait_room(ui); page = page_texts(ui)
+assert 'ARM64: unsupported' in page and 'Room Setup tool: unavailable' in page, page
+assert 'Launch: blocked' in page and any('binary_path_linux_arm' in t for t in page), page
+assert not any(t[4] in (('room', 'ask'), ('room', 'confirm')) for t in ui.targets)
+ui.activate(('room', 'ask')); ui.activate(('room', 'confirm')); assert ui.room_confirm is False and calls == ['status']
+assert q.room_arm_state(room_status()['data']) == 'verified'
+assert q.room_arm_state(room_status(**arm_status)['data']) == 'unsupported'
+assert q.room_arm_state(room_status(supported=False)['data']) == 'unsupported'
+assert q.room_arm_state(room_status(setup_available=False, setup_blockers=[{'code': 'room_setup_tool_missing', 'detail': 'missing'}])['data']) == 'unverified'
+assert q.room_arm_state(None, error='failed') == 'unverified'
+
+# Active game: launch blocked, scene shown, no launch target, no launch CLI call in either style.
+active = {'code': 'scene_application_active',
+          'detail': 'SteamVR reports scene application state EVRSceneApplicationState_Running (3), process 1234; LaunchApplication would exit it first and could close the game.'}
+active_status = dict(launch_available=False, scene_active=True, scene_state=3,
+                     scene_state_name='EVRSceneApplicationState_Running', scene_process_id=1234,
+                     launch_blockers=[active])
+for style in ('quest', 'steam'):
+    q.save_style(style, q.STYLE_PATH); ui = q.Panel()
+    calls = install_room_cli(lambda a: room_status(**active_status))
+    open_room_page(ui); wait_room(ui); page = page_texts(ui)
+    assert any('Scene: active (Running, pid 1234)' in t for t in page), (style, page)
+    assert 'Launch: blocked' in page and any('Launch blocker:' in t for t in page), (style, page)
+    assert not any(t[4] in (('room', 'ask'), ('room', 'confirm')) for t in ui.targets)
+    ui.activate(('room', 'ask')); ui.activate(('room', 'confirm'))
+    assert ui.room_confirm is False and calls == ['status'], (style, calls)
+
+# Both live interface modes: status on demand, explicit two-step launch, no auto-launch, clean bounds.
+for style in ('quest', 'steam'):
+    q.save_style(style, q.STYLE_PATH); ui = q.Panel(); assert ui.style == style
+    calls = install_room_cli(lambda a: room_status() if a == 'status' else room_launch(True))
+    open_room_page(ui); wait_room(ui); page = page_texts(ui)
+    assert 'Status checked' in page and 'ARM64: verified' in page, (style, page)
+    assert 'Room Setup tool: available' in page and 'Launch: available' in page, (style, page)
+    assert 'Scene: none active' in page and any('does not prove' in t for t in page), (style, page)
+    assert any('No walls are assumed' in t and 'not Meta Guardian or passthrough' in t for t in page), (style, page)
+    assert calls == ['status'], (style, calls)   # opening the page only checks status; never launches
+    ui.draw()
+    for i, (x, y, w, h, a) in enumerate(ui.targets):
+        assert 0 <= x and 0 <= y and x + w <= q.W and y + h <= q.H, (style, a)
+        ui.point(x + w / 2, y + h / 2, False); assert ui.focus == i, ('covered Room Setup target', style, a)
+    ui.point(-1, -1, False)
+    room_click(ui, ('room', 'ask'))
+    assert ui.room_confirm is True and calls == ['status'], (style, calls)
+    page = page_texts(ui)
+    assert 'Confirm launch' in page, (style, page)
+    assert any(t[4] == ('room', 'confirm') for t in ui.targets)
+    room_click(ui, ('room', 'confirm')); wait_room(ui); page = page_texts(ui)
+    assert calls == ['status', 'launch'], (style, calls)
+    assert 'Launch requested (unverified)' in page, (style, page)
+    assert any('opening is unverified' in t for t in page), (style, page)
+    assert ui.room_status is None and not any(t[4] == ('room', 'ask') for t in ui.targets), (style, page)
+    assert ui.message == 'Room Setup launch requested (not verified)'
+
+# Cancelling confirmation and live style switches clear confirmation; stale status cannot launch.
+q.save_style('quest', q.STYLE_PATH); ui = q.Panel()
+calls = install_room_cli(lambda a: room_status() if a == 'status' else room_launch(False))
+open_room_page(ui); wait_room(ui)
+room_click(ui, ('room', 'ask')); assert ui.room_confirm is True
+room_click(ui, ('room', 'cancel')); assert ui.room_confirm is False and calls == ['status']
+room_click(ui, ('room', 'ask')); assert ui.room_confirm is True
+assert ui.set_style('steam') and ui.room_confirm is False
+page = page_texts(ui); assert 'Status checked' in page
+ui.set_style('quest'); ui.room_entered = True
+room_click(ui, ('room', 'refresh')); wait_room(ui)
+assert calls == ['status', 'status']
+ui.room_checked -= q.ROOM_STATUS_TTL + 1
+page = page_texts(ui)
+assert 'Status out of date' in page and 'ARM64: unverified' in page, page
+assert not any(t[4] == ('room', 'ask') for t in ui.targets)
+ui.activate(('room', 'ask')); assert ui.room_confirm is False and calls == ['status', 'status']
+ui.room_confirm = True; ui.activate(('room', 'confirm'))
+assert calls == ['status', 'status'], calls
+
+# Launch refusal and launch-helper timeout are handled and never retried automatically.
+q.save_style('steam', q.STYLE_PATH); ui = q.Panel()
+state = {'n': 0}
+def launch_outcomes(action):
+    if action == 'status': return room_status()
+    state['n'] += 1
+    if state['n'] == 1: return room_launch(False)
+    return {'error': 'timeout', 'detail': 'Room Setup helper timed out after 8 s'}
+calls = install_room_cli(launch_outcomes)
+open_room_page(ui); wait_room(ui)
+room_click(ui, ('room', 'ask')); room_click(ui, ('room', 'confirm')); wait_room(ui)
+page = page_texts(ui)
+assert 'Launch refused' in page and any('returned 109' in t for t in page), page
+assert ui.message == 'Room Setup launch refused' and calls == ['status', 'launch'], calls
+ui.activate(('room', 'refresh')); wait_room(ui); page = page_texts(ui)
+assert 'Status checked' in page and calls == ['status', 'launch', 'status'], calls
+room_click(ui, ('room', 'ask')); room_click(ui, ('room', 'confirm')); wait_room(ui)
+page = page_texts(ui)
+assert 'Launch failed' in page and any('timed out' in t for t in page), page
+assert ui.message == 'Room Setup launch failed' and calls == ['status', 'launch', 'status', 'launch'], calls
+q.room_setup_cli = orig_room_cli
+print('room setup panel: ok')

@@ -3,7 +3,7 @@ Steam's own is there).
 
 Everything is drawn here with cairo; nothing is copied from Meta.  panel.py shows the picture in SteamVR.
 """
-import io,json,math,os,queue,re,shutil,struct,subprocess as sp,tempfile,threading,time,zipfile
+import io,json,math,os,queue,re,shutil,struct,subprocess as sp,sys,tempfile,threading,time,zipfile
 from pathlib import Path
 import cairo
 import camera
@@ -25,6 +25,13 @@ THEMES={'quest':dict(BG='28353e',TILE='3a4852',TILE2='51606b',LOW='07161f',BLUE=
 RED,GREEN,AMBER='f0474c','35c26b','ffc24b'
 COLOURS={'steam':'2196d6','store':'e08a12','Gallery':'9a68d8','Camera':'e0579a','Files':'18a5a0','Display':'33a866'}   # the bar's icons
 FONT='Noto Sans'
+ROOM_SETUP=Path(__file__).resolve().with_name('room_setup.py')
+ROOM_CLI_TIMEOUT=8.0
+ROOM_STATUS_TTL=30.0
+ROOM_MAX_OUTPUT=65536
+ROOM_ARM_UNSUPPORTED={'unsupported_platform','room_setup_arm_path_missing','room_setup_tool_unsupported_abi','openvr_runtime_unsupported_abi'}
+ROOM_SAFETY=('Read-only Chaperone status; does not prove safe or match walls. No walls are assumed; '
+             'not Meta Guardian or passthrough.')
 TABS=(('Apps','App Library'),('Quick','Quick settings'),('Camera','Camera'),('Gallery','Gallery'),('Files','Files'),('Display','Settings'))
 PICTURES=('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov')
 # file in /var/lib/q2, name, note, choices, value when there is no file.  settings.py (root) writes them.
@@ -100,6 +107,57 @@ def png(args,data=None):
                ['ffmpeg','-loglevel','error','-threads','1',*args,'-frames:v','1','-vcodec','png','-f','image2pipe','-'],input=data,stdout=sp.PIPE,timeout=6,check=True,env=ENV).stdout
     return cairo.ImageSurface.create_from_png(io.BytesIO(out))
 def fill(w,h):return 'scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d'%(w,h,w,h)
+def _one_line(value,limit=320):
+    text=' '.join(str(value).split())
+    return text if len(text)<=limit else text[:limit-1]+'…'
+def _room_blockers(items):
+    out=[]
+    if isinstance(items,list):
+        for item in items:
+            if isinstance(item,dict):
+                code=item.get('code') if isinstance(item.get('code'),str) else ''
+                detail=item.get('detail') if isinstance(item.get('detail'),str) else ''
+                if code or detail:out.append((code,detail))
+            elif isinstance(item,str) and item:out.append(('',item))
+    return out
+def room_arm_state(status,error=None,stale=False):
+    """ARM64 helper state: verified, unsupported or unverified. Never a safety claim."""
+    if error or stale or not isinstance(status,dict):return 'unverified'
+    codes={code for key in ('blockers','setup_blockers','launch_blockers') for code,_ in _room_blockers(status.get(key))}
+    if status.get('supported') is not True:return 'unsupported'
+    if codes & ROOM_ARM_UNSUPPORTED:return 'unsupported'
+    if status.get('setup_available') is True:return 'verified'
+    return 'unverified'
+def _valid_room_status(data):
+    if not isinstance(data,dict):return False
+    if not all(isinstance(data.get(k),bool) for k in ('supported','calibrated','setup_available','launch_available')):return False
+    return all(isinstance(data.get(k,[]),list) for k in ('blockers','setup_blockers','launch_blockers','warnings'))
+def _valid_room_launch(data):
+    if not isinstance(data,dict):return False
+    return isinstance(data.get('ok'),bool) and isinstance(data.get('launched'),bool) and isinstance(data.get('blockers',[]),list)
+def room_setup_cli(action,timeout=None):
+    """Run room_setup.py in its own bounded process; the helper shuts down OpenVR, so never call it in-process."""
+    if action not in ('status','launch'):
+        return {'error':'invalid_action','detail':'Unknown Room Setup helper action %r'%action}
+    limit=ROOM_CLI_TIMEOUT if timeout is None else timeout
+    cmd=[sys.executable or 'python3','-B',str(ROOM_SETUP),action]
+    try:
+        proc=sp.run(cmd,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.PIPE,timeout=limit,env=ENV,
+                    text=True,encoding='utf-8',errors='replace')
+    except sp.TimeoutExpired:
+        return {'error':'timeout','detail':'Room Setup helper timed out after %g s'%limit}
+    except (OSError,sp.SubprocessError,ValueError) as e:
+        return {'error':'subprocess','detail':_one_line('Could not run Room Setup helper: %s'%e)}
+    out=proc.stdout or ''
+    if len(out)>ROOM_MAX_OUTPUT:
+        return {'error':'output_too_large','detail':'Room Setup helper output exceeded %d bytes'%ROOM_MAX_OUTPUT}
+    try:data=json.loads(out)
+    except ValueError:
+        err=_one_line((proc.stderr or '').strip(),180)
+        return {'error':'invalid_response','detail':'Room Setup helper returned unreadable output'+((': '+err) if err else '')}
+    if not isinstance(data,dict):
+        return {'error':'invalid_response','detail':'Room Setup helper returned non-object JSON'}
+    return {'error':None,'returncode':proc.returncode,'data':data}
 def apk_icon(path):
     """The biggest square picture among an APK's resources: their names are often scrambled."""
     best=None
@@ -137,6 +195,11 @@ class Panel:
         self.cache={}
         self.asked={}
         self.capture={};self.capture_sig=object()
+        self.room_lock=threading.Lock()
+        self.room_status=None;self.room_status_error=None
+        self.room_launch_result=None;self.room_launch_error=None
+        self.room_checked=0.0;self.room_pending=None;self.room_confirm=False
+        self.room_request=0;self.room_thread=None;self.room_entered=False
         self.awake=threading.Event()
         self.jobs=queue.Queue(maxsize=16)
         self.changed=threading.Event()
@@ -144,6 +207,98 @@ class Panel:
         threading.Thread(target=self.watch,daemon=True).start()
     def reset_bar(self):
         self.bar=[[],-1,{},False,time.monotonic()]   # the Quest bar's targets, focus, glow, moving, stamp
+    # ---- SteamVR Room Setup: always a separate, bounded, on-demand helper process
+    def room_snapshot(self):
+        with self.room_lock:
+            return {'status':self.room_status,'error':self.room_status_error,
+                    'launch':self.room_launch_result,'launch_error':self.room_launch_error,
+                    'checked':self.room_checked,'pending':self.room_pending,
+                    'confirm':self.room_confirm,'request':self.room_request}
+    def room_check(self):
+        with self.room_lock:
+            if self.room_pending is not None:return False
+            self.room_request+=1;gen=self.room_request
+            self.room_status=None;self.room_status_error=None
+            self.room_launch_result=None;self.room_launch_error=None
+            self.room_checked=0.0;self.room_confirm=False;self.room_pending='status'
+        self.changed.set()
+        self.room_thread=threading.Thread(target=self._room_work,args=(gen,'status'),daemon=True)
+        self.room_thread.start()
+        return True
+    def room_ask_launch(self):
+        with self.room_lock:
+            fresh=(self.room_pending is None and isinstance(self.room_status,dict) and
+                   self.room_status.get('launch_available') is True and
+                   time.monotonic()-self.room_checked<=ROOM_STATUS_TTL)
+            if self.room_pending is not None:
+                self.room_confirm=False;self.message='Room Setup helper is still running'
+            elif not fresh:
+                self.room_confirm=False;self.message='Check Room Setup status before launching'
+            else:
+                self.room_confirm=True
+            return self.room_confirm
+    def room_cancel_launch(self):
+        with self.room_lock:self.room_confirm=False
+        self.message=''
+        return True
+    def room_start_launch(self):
+        with self.room_lock:
+            if self.room_pending is not None:
+                self.message='Room Setup helper is still running';return False
+            fresh=(self.room_confirm and isinstance(self.room_status,dict) and
+                   self.room_status.get('launch_available') is True and
+                   time.monotonic()-self.room_checked<=ROOM_STATUS_TTL)
+            self.room_confirm=False
+            if not fresh:
+                self.message='Check Room Setup status again before launching';return False
+            self.room_request+=1;gen=self.room_request
+            self.room_pending='launch';self.room_status=None;self.room_status_error=None
+            self.room_launch_result=None;self.room_launch_error=None;self.room_checked=0.0
+        self.changed.set()
+        self.room_thread=threading.Thread(target=self._room_work,args=(gen,'launch'),daemon=True)
+        self.room_thread.start()
+        return True
+    def _room_work(self,gen,action):
+        result=room_setup_cli(action)
+        self._room_finish(gen,action,result)
+    def _room_finish(self,gen,action,result):
+        message=''
+        with self.room_lock:
+            if gen!=self.room_request:return
+            self.room_pending=None
+            if action=='status':
+                if result.get('error'):
+                    self.room_status=None
+                    self.room_status_error=_one_line(result.get('detail') or 'Room Setup status failed',300)
+                    message='Room Setup status unavailable'
+                else:
+                    data=result.get('data')
+                    if not _valid_room_status(data):
+                        self.room_status=None
+                        self.room_status_error='Invalid Room Setup status response'
+                        message='Room Setup status unavailable'
+                    else:
+                        self.room_status=data;self.room_status_error=None
+                        self.room_checked=time.monotonic()
+            else:
+                if result.get('error'):
+                    self.room_launch_result=None
+                    self.room_launch_error=_one_line(result.get('detail') or 'Room Setup launch failed',300)
+                    message='Room Setup launch failed'
+                else:
+                    data=result.get('data')
+                    if not _valid_room_launch(data):
+                        self.room_launch_result=None
+                        self.room_launch_error='Invalid Room Setup launch response'
+                        message='Room Setup launch failed'
+                    else:
+                        self.room_launch_result=data;self.room_launch_error=None
+                        if data.get('ok') and data.get('launched'):
+                            message='Room Setup launch requested (not verified)'
+                        else:
+                            message='Room Setup launch refused'
+            if message:self.message=message
+        self.changed.set()
     # ---- what the panel shows about the headset, read beside the drawing
     def run(self,*args):
         try:return sp.run(args,stdout=sp.PIPE,stderr=sp.DEVNULL,timeout=4,env=ENV).stdout.decode('utf8','replace')
@@ -211,6 +366,7 @@ class Panel:
             self.message=('Could not save menu style: '+str(e))[:58];return False
         self.style=style
         self.shut=False;self.away=False;self.want=False
+        self.room_confirm=False;self.room_entered=False
         self.focus=-1;self.glow={};self.targets=[];self.reset_bar()
         self.asked.pop('uistyle',None)
         self.message='Menu style: '+dict(SETTINGS[0][3])[style]
@@ -246,6 +402,12 @@ class Panel:
             return
         kind=action[0] if isinstance(action,tuple) else ''
         try:
+            if kind=='room':
+                if action[1]=='refresh':self.room_check()
+                elif action[1]=='ask':self.room_ask_launch()
+                elif action[1]=='confirm':self.room_start_launch()
+                elif action[1]=='cancel':self.room_cancel_launch()
+                return
             if kind=='set':self.setting(action[1]);return
             if kind=='bind':self.bind_capture(action[1],action[2]);return
             if kind=='volume':
@@ -255,7 +417,7 @@ class Panel:
             if kind=='steam':self.steam(*action[1:]);return
             if kind=='apk':self.start_apk(action[1]);return
             if action in ('shut','mini'):
-                self.shut=True;self.focus=-1
+                self.shut=True;self.focus=-1;self.room_confirm=False
                 if action=='shut':self.tab='Apps';self.page=0;self.preview=None
                 return
             if action=='mic':
@@ -275,6 +437,7 @@ class Panel:
             elif action in ('Apps','Camera','Gallery','Files','Display','Quick','bindings','bindings_back'):
                 self.tab='Camera' if action in ('bindings','bindings_back') else action
                 self.page=1 if action=='bindings' else 0
+                self.room_confirm=False;self.room_entered=False
                 self.message='';self.preview=None;self.shut=False;self.want=True
             elif action in ('photo','record'):
                 camera.launch(action)
@@ -282,8 +445,12 @@ class Panel:
             elif action=='back':
                 if self.preview:self.preview=None;self.message=''
                 else:self.navigate(self.folder.parent)
-            elif action=='next':self.page=min(1,self.page+1) if self.tab=='Camera' else self.page+1
-            elif action=='prev':self.page=max(0,self.page-1)
+            elif action=='next':
+                self.page=min(1,self.page+1) if self.tab=='Camera' else min(2,self.page+1) if self.tab=='Display' else self.page+1
+                if self.tab=='Display' and self.page!=2:self.room_confirm=False;self.room_entered=False
+            elif action=='prev':
+                self.page=max(0,self.page-1)
+                if self.tab=='Display' and self.page!=2:self.room_confirm=False;self.room_entered=False
             elif action=='desktop':
                 sp.Popen(['dolphin',str(self.folder)],env=ENV)
                 self.message='Opened in Dolphin on desktop'
@@ -583,8 +750,17 @@ class Panel:
             if not entries:label(X,240,'This folder is empty.',24,SOFT)
             pager(len(entries),per)
         else:
-            title('Settings')
-            self.page=min(self.page,1);pager(2,1)
+            self.page=min(self.page,2)
+            if self.page!=2:
+                self.room_entered=False;self.room_confirm=False
+            elif not self.room_entered:
+                self.room_entered=True
+                snap=self.room_snapshot()
+                if (snap['pending'] is None and snap['status'] is None and snap['error'] is None
+                        and snap['launch'] is None and snap['launch_error'] is None):
+                    self.room_check()
+            title('Headset' if self.page==2 else 'Settings','SteamVR Room Setup' if self.page==2 else '')
+            pager(3,1)
             if not self.page:
                 for i,(key,name,note,choices,default) in enumerate(SETTINGS):
                     y=112+75*i;f=hit(X,y,CW,67,('set',key));tile(X,y,CW,67,f,TILE,22,3)
@@ -594,7 +770,7 @@ class Panel:
                 y=642
                 button(X,y,270,52,'Restart SteamVR',('set','restart'));button(X+290,y,230,52,'Test eye order','eyes')
                 if set(self.asked)-{'ledlevel','uistyle','xrmode','apkscale'}:label(X+548,y+34,'Restart SteamVR to apply',21,AMBER)
-            else:
+            elif self.page==1:
                 pos=stat('/run/q2ipdpos');mode=hz='Unknown'
                 for ln in stat('/var/log/q2/kmsd.txt').splitlines()[-180:]:
                     if 'vr display connected: ' in ln:mode=ln.split('connected: ')[1].split()[0]
@@ -604,6 +780,136 @@ class Panel:
                                           ('Free storage','%.1f GB'%(shutil.disk_usage(Path.home()).free/1e9)),('Hand tracking','Not available'),('Battery heat',temperature())) if row[1]!='Unknown'):
                     x=X+30+i%2*(CW/2);yy=y+92+i//2*44
                     label(x,yy,k,22,DIM);label(x+220,yy,v,22,TEXT,0,CW/2-260)
+            else:
+                snap=self.room_snapshot();pending=snap['pending'];status=snap['status']
+                error=snap['error'];launch=snap['launch'];launch_error=snap['launch_error'];confirm=snap['confirm']
+                fresh=(pending is None and isinstance(status,dict) and now-snap['checked']<=ROOM_STATUS_TTL)
+                stale=isinstance(status,dict) and not fresh
+                live=status if fresh else None
+                arm=room_arm_state(live,error=error,stale=stale)
+                arm_col=TEXT if arm=='verified' else AMBER if arm=='unsupported' else SOFT
+                tool_text=('available' if live.get('setup_available') else 'unavailable') if fresh else 'unknown'
+                launch_text=('available' if live.get('launch_available') else 'blocked') if fresh else 'unknown'
+                if fresh:
+                    scene=live.get('scene_active');pid=live.get('scene_process_id')
+                    if scene is True:
+                        st=live.get('scene_state_name') if isinstance(live.get('scene_state_name'),str) else 'active'
+                        if st.startswith('EVRSceneApplicationState_'):st=st[len('EVRSceneApplicationState_'):]
+                        scene_text='active (%s%s)'%(st,', pid %s'%pid if isinstance(pid,int) and not isinstance(pid,bool) else '')
+                    elif scene is False:scene_text='none active'
+                    else:scene_text='unknown'
+                    cal=live.get('calibrated') is True
+                    bounds=live.get('bounds_visible')
+                    btxt='bounds visible' if bounds is True else 'bounds hidden' if bounds is False else 'bounds unknown'
+                    if cal:chaperone_text='OK reported (read-only); '+btxt
+                    else:
+                        codes=[code for code,_ in _room_blockers(live.get('blockers')) if code]
+                        chaperone_text='not accepted'+((' ('+codes[0]+')') if codes else '')+'; '+btxt
+                    area=live.get('play_area')
+                    if (isinstance(area,dict) and all(isinstance(area.get(k),(int,float)) and not isinstance(area.get(k),bool)
+                                                     and math.isfinite(area.get(k)) for k in ('x','z'))):
+                        area_text='%.1f x %.1f m reported (not walls)'%(area['x'],area['z'])
+                    else:area_text='none accepted' if not cal else 'unknown'
+                else:
+                    scene_text=chaperone_text=area_text='unknown'
+                if pending=='status':head='Checking status...'
+                elif pending=='launch':head='Launching Room Setup...'
+                elif launch_error:head='Launch failed'
+                elif isinstance(launch,dict):
+                    head='Launch requested (unverified)' if launch.get('ok') and launch.get('launched') else 'Launch refused'
+                elif error:head='Status unavailable'
+                elif stale:head='Status out of date'
+                elif live is None:head='Status not checked'
+                else:head='Status checked'
+                bad=(bool(error) or bool(launch_error) or
+                     (isinstance(launch,dict) and not (launch.get('ok') and launch.get('launched'))))
+                head_col=AMBER if pending else RED if bad else SOFT
+                ry=112;rect(g,X,ry,CW,192,TILE,26)
+                label(X+30,ry+38,'SteamVR Room Setup',27,TEXT,2)
+                label(X+30,ry+70,head,21,head_col,1,CW-60)
+                label(X+30,ry+102,'ARM64: '+arm,22,arm_col,1,580)
+                label(X+30,ry+134,'Room Setup tool: '+tool_text,21,SOFT,0,580)
+                label(X+30,ry+166,'Launch: '+launch_text,21,SOFT,0,580)
+                label(X+640,ry+102,'Scene: '+scene_text,21,AMBER if fresh and live.get('scene_active') is True else SOFT,0,660)
+                label(X+640,ry+134,'Chaperone: '+chaperone_text,21,SOFT,0,660)
+                label(X+640,ry+166,'Play area: '+area_text,21,SOFT,0,660)
+
+                launch_blockers=_room_blockers(launch.get('blockers')) if isinstance(launch,dict) else []
+                live_launch_blockers=_room_blockers(live.get('launch_blockers')) if fresh else []
+                live_status_blockers=_room_blockers(live.get('blockers')) if fresh else []
+                if pending=='status':
+                    primary='Reading status in a separate bounded helper process.'
+                    secondary='Read-only check; no launch is started.'
+                elif pending=='launch':
+                    primary='Calling the bounded launch helper.'
+                    secondary='The helper rechecks the current scene before LaunchApplication.'
+                elif launch_error:
+                    primary='Launch helper failed: '+launch_error
+                    secondary='No Room Setup launch was confirmed.'
+                elif isinstance(launch,dict):
+                    if launch.get('ok') and launch.get('launched'):
+                        primary='SteamVR accepted the launch request; opening is unverified.'
+                        warnings=launch.get('warnings') if isinstance(launch.get('warnings'),list) else []
+                        secondary=_one_line(warnings[0],300) if warnings and isinstance(warnings[0],str) else 'The Room Setup window and saved calibration are not verified.'
+                    else:
+                        if launch_blockers:primary='Launch refused: '+(launch_blockers[0][1] or launch_blockers[0][0])
+                        else:
+                            errname=launch.get('error_name') if isinstance(launch.get('error_name'),str) else ''
+                            primary='Launch refused: '+(errname or 'no launch was started')
+                        secondary='The launch helper rechecks the active scene before every attempt.'
+                elif error:
+                    primary='Status check failed: '+error
+                    secondary='Room Setup availability and ARM support are unverified.'
+                elif stale:
+                    primary='The last Room Setup status is older than %d s.'%int(ROOM_STATUS_TTL)
+                    secondary='Press Check status to refresh before launching.'
+                elif fresh:
+                    if live_launch_blockers:
+                        primary='Launch blocker: '+(live_launch_blockers[0][1] or live_launch_blockers[0][0])
+                        extra=len(live_launch_blockers)-1
+                        secondary=(live_launch_blockers[1][1] or live_launch_blockers[1][0]) if extra>0 else 'Status is read-only and does not guarantee a safe play area.'
+                        if extra>1:secondary+=' (+%d more)'%(extra-1)
+                    elif live_status_blockers:
+                        primary='Status blocker: '+(live_status_blockers[0][1] or live_status_blockers[0][0])
+                        extra=len(live_status_blockers)-1
+                        secondary=('+%d more blocker(s)'%extra) if extra else live.get('launch_closes_game_note') if isinstance(live.get('launch_closes_game_note'),str) else 'Chaperone status is informational only.'
+                    else:
+                        primary='No blockers reported by the helper.'
+                        note=live.get('launch_closes_game_note') if isinstance(live.get('launch_closes_game_note'),str) else ''
+                        secondary=_one_line(note,300) if note else 'Launching Room Setup can exit the current scene application.'
+                else:
+                    primary='Room Setup status has not been checked.'
+                    secondary='Press Check status to ask the helper.'
+                ry=318;rect(g,X,ry,CW,150,TILE,26)
+                label(X+30,ry+42,_one_line(primary,300),23,TEXT,1,CW-60)
+                label(X+30,ry+82,_one_line(secondary,320),20,SOFT,0,CW-60)
+                label(X+30,ry+124,ROOM_SAFETY,19,SOFT,0,CW-60)
+
+                can_go=fresh and live.get('launch_available') is True
+                if pending:hint='Wait for the helper to finish before another action.'
+                elif confirm and can_go:hint='Confirm launch? The helper rechecks the active scene; it can exit the current scene app.'
+                elif can_go:hint='Eligible but not started. Tap Launch Room Setup..., then confirm.'
+                elif isinstance(launch,dict) or launch_error:hint='Check status again before any retry; launch is never automatic.'
+                elif stale:hint='Status expired. Refresh before launching; no automatic retry.'
+                else:hint='Launch is only offered when the helper reports launch_available.'
+                ry=484;rect(g,X,ry,CW,96,TILE,26)
+                label(X+30,ry+40,hint,23,TEXT if confirm and can_go else SOFT,1 if confirm and can_go else 0,CW-60)
+                note=live.get('launch_closes_game_note') if fresh and isinstance(live.get('launch_closes_game_note'),str) else 'SteamVR LaunchApplication exits the current scene application before starting Room Setup.'
+                label(X+30,ry+74,_one_line(note,340),19,DIM,0,CW-60)
+
+                bty=604
+                if pending is not None:
+                    tile(X,bty,280,56,0,TILE,28,3)
+                    label(X+140,bty+36,'Helper running...',22,DIM,1,250,.5)
+                else:button(X,bty,280,56,'Check status',('room','refresh'))
+                if pending is None and confirm and can_go:
+                    button(X+300,bty,300,56,'Confirm launch',('room','confirm'),BLUE,23)
+                    button(X+620,bty,200,56,'Cancel',('room','cancel'))
+                elif pending is None and can_go:
+                    button(X+300,bty,330,56,'Launch Room Setup...',('room','ask'),BLUE,23)
+                else:
+                    tile(X+300,bty,330,56,0,TILE,28,3)
+                    label(X+465,bty+36,'Launch unavailable',22,DIM,1,300,.5)
         # what just happened, for six seconds
         if self.message!=self.said[0]:self.said=(self.message,now)
         if self.message and not self.preview and now-self.said[1]<6:
