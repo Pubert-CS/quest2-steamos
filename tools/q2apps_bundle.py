@@ -4,7 +4,7 @@
 import gzip, io, sys, tarfile
 from pathlib import Path
 R = Path(__file__).resolve().parent.parent; A = R / 'tools/q2apps'; P = R / 'image/prebuilt'
-FILES = [A / n for n in ('panel.py', 'questui.py', 'camera.py', 'capture_bindings.py', 'settings.py', 'apk.py', 'scanout.py',
+FILES = [A / n for n in ('panel.py', 'questui.py', 'camera.py', 'capture_bindings.py', 'room_setup.py', 'settings.py', 'apk.py', 'scanout.py',
                          'lepton-patch.sh', 'q2-panel.service', 'q2-touch-tools.service',
                          'q2-scanout.service', 'q2-settings.path', 'q2-settings.service', 'q2-apk.path', 'q2-apk.service')] + [
     P / 'libq2tex.so', P / 'libXrApiLayer_Q2_quest.so', R / 'image/src/questapk/XrApiLayer_Q2_quest.json'] + [
