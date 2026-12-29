@@ -126,18 +126,36 @@ print('ok: vibration ends in time and follows the tracker')
 
 # --- the boot logo
 cc('logo', '-DTEST', 'image/src/bootlogo/q2logo.c'); W, H = 1920, 3664; mem = T / 'mem'
-pic = struct.pack('<HH', 4, 2) + bytes(range(1, 25))
+def drawing(*changes, w=4, h=2, ms=20, end=bytes(8)):      # a picture, and per change (place, colours) ...
+    b = b''.join(b''.join(struct.pack('<II', at, len(c) // 3) + c for at, c in ch) + end for ch in changes); return struct.pack('<4HI', w, h, len(changes), ms, len(b)) + bytes(i % 255 + 1 for i in range(w * h * 3)) + b
+def logo(raw, *a, **k): return subprocess.run([T / 'logo', *map(str, a)], input=raw, env=dict(os.environ, Q2LOGO_MEM=str(mem)), **k).returncode
+def dot(m, eye, dx, dy): o = ((H // 4 + dy + eye * H // 2) * W + W // 2 + dx) * 4; return m[o:o + 4]
+pic = drawing()
 for rot, (dx, dy) in ((0, (-2, -1)), (90, (0, -2)), (180, (1, 0)), (270, (-1, 1))):   # where the picture's first dot goes, from the middle of an eye
-    mem.write_bytes(b'\x55' * (W * H * 4)); assert subprocess.run([T / 'logo', str(rot)], input=pic, env=dict(os.environ, Q2LOGO_MEM=str(mem))).returncode == 0
+    mem.write_bytes(b'\x55' * (W * H * 4)); assert logo(pic, rot) == 0
     m = mem.read_bytes(); assert m.count(b'\0\0\0\xff') >= W * H - 16 - 2
-    for eye in (0, 1): o = ((H // 4 + dy + eye * H // 2) * W + W // 2 + dx) * 4; assert m[o:o + 4] == bytes((3, 2, 1, 255)), (rot, eye, m[o:o + 4])
-for wrong in (b'', pic[:9], struct.pack('<HH', 9000, 2), struct.pack('<HH', 0, 2)): assert subprocess.run([T / 'logo', '0'], input=wrong, env=dict(os.environ, Q2LOGO_MEM=str(mem))).returncode
-w, h = struct.unpack('<HH', gzip.decompress((R / 'image/prebuilt/q2logo.gz').read_bytes())[:4]); assert w <= H // 2 and h <= H // 2
+    for eye in (0, 1): assert dot(m, eye, dx, dy) == bytes((3, 2, 1, 255)), (rot, eye)
+A, B, C = b'\xaa' * 3, b'\xbb' * 3, b'\xcc' * 6; moving = drawing([(0, A)], [(5, C)], [(0, pic[12:15]), (5, pic[27:33])])      # the last change brings the first picture back
+mem.write_bytes(b'\x55' * (W * H * 4))
+for wrong in (b'', pic[:9], drawing(w=1900), drawing(w=0), moving[:-1], drawing([(8, A)]), drawing([(3, C)]), drawing([(0, A)], end=b''), drawing([(0, A)], ms=0), struct.pack('<4HI', 4, 2, 0, 0, 1 << 27) + pic[12:]):
+    assert logo(wrong, 0, 1) and mem.read_bytes() == b'\x55' * (W * H * 4), wrong[:12]      # nothing at all is drawn then
+def play(secs, *a):      # until the copy that stays behind has ended: it holds the pipe
+    r_, w_ = os.pipe(); t = time.monotonic(); assert logo(moving, 0, secs, *a, pass_fds=[w_, *a[:1]]) == 0; first = time.monotonic() - t; os.close(w_); os.read(r_, 1); os.close(r_); return first, time.monotonic() - t, mem.read_bytes()
+first, whole, m = play(1); assert first < .6 and .9 < whole < 2, (first, whole)                 # 50 changes of 20 ms: 16 rounds and 2 more
+for eye in (0, 1): assert [dot(m, eye, x, y)[:3] for x, y in ((-2, -1), (-1, -1), (-1, 0), (0, 0))] == [A, bytes((6, 5, 4)), C[:3], C[:3]], eye
+mem.write_bytes(b'\x55' * (W * H * 4 + 4096)); f = os.open(mem, os.O_RDWR); m = play(1, f, 4096)[2]; os.close(f)      # q2kmsd's way: a file and the place in it
+assert m[:4096] == b'\x55' * 4096 and dot(m[4096:], 1, -2, -1)[:3] == A
+raw = gzip.decompress((R / 'image/prebuilt/q2logo.gz').read_bytes()); w, h, n, ms, size = struct.unpack('<4HI', raw[:12]); p = 12 + w * h * 3; now_ = bytearray(raw[12:p]); assert n > 1 and 10 <= ms <= 100 and len(raw) == p + size < 1 << 25
+for _ in range(n):
+    while (c := struct.unpack_from('<II', raw, p))[1]: now_[c[0] * 3:(c[0] + c[1]) * 3] = raw[p + 8:p + 8 + c[1] * 3]; p += 8 + c[1] * 3
+    p += 8
+assert p == len(raw) and now_ == raw[12:12 + w * h * 3]      # the real one: a round of it ends where it began
+assert logo(raw, 270) == 0
 # and what the init does around it: the text waits, comes back after a while; at once when the picture fails; no picture at all when the text is wanted
 part_ = init[init.index("  # desk-455: a picture instead of the scrolling text"):]; part_ = part_[:part_.index('\n  fi\n') + 6].replace('/usr/bin/q2logo', str(T / 'fakelogo')).replace('/usr/share/q2logo.gz', str(R / 'image/prebuilt/q2logo.gz'))
 fn = re.search(r'^boot_text\(\).*$', init, re.M)[0]
-for arg, rc, want in (('none', 0, ['pkill -STOP -x qscreen', 'kill -CONT 42']), ('none', 1, ['pkill -STOP -x qscreen', 'pkill -CONT -x qscreen']), ('q2_bootlog', 0, []), ('q2_install', 0, [])):
-    put('fakelogo', '#!/bin/sh\ncat > /dev/null; exit %d\n' % rc).chmod(0o755)
+for arg, rc, want in (('none', 0, ['pkill -STOP -x qscreen', 'kill -CONT 42']), ('none', 1, ['pkill -STOP -x qscreen', 'pkill -x q2logo', 'pkill -CONT -x qscreen']), ('q2_bootlog', 0, []), ('q2_install', 0, [])):
+    put('fakelogo', '#!/bin/sh\n[ "$*" = "0 90" ] || echo "wrong: $*"; cat > /dev/null; exit %d\n' % rc).chmod(0o755)
     r = subprocess.run(['sh', '-c', 'QSMODE=-S; ROT=0; getarg() { [ "$1" != %s ] || echo 1; }; pkill() { echo "pkill $*"; }; kill() { echo "kill $*"; }; pgrep() { echo 42; }; sleep() { :; }\n%s\n%s\nwait' % (arg, fn, part_)], capture_output=True, text=True)
     assert r.stdout.split('\n')[:-1] == want and not r.stderr, (arg, rc, r.stdout, r.stderr)
-print('ok: the boot logo in both eyes')
+print('ok: the boot logo in both eyes, moving, and never outside of its picture')
