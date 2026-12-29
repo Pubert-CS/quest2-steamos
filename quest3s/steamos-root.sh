@@ -80,7 +80,7 @@ ExecStart=/usr/bin/agetty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color
 Restart=always
 RestartSec=1
 UNIT
-cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote
+cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check
 if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb
   mkdir -p $Q/vulkan; cp /lib/libq3sdirect.so $Q/vulkan/
   cat > $Q/vulkan/q3sdirect.json <<'JSON'

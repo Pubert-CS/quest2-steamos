@@ -182,6 +182,63 @@ def test_controller_packets():
     assert (left.name, left.btn) == ("left", 1)
 
 
+def test_check():
+    """quest3s/check.py with a made-up person: one who does as told, one who is not there, one with X and Y mixed up.
+    The buttons go through q2ctlinput.py's own writer, the positions are laid out as metapose.c does."""
+    import check, time
+    text = open(os.path.join(R, "image", "src", "island", "q2ctlinput.py"), encoding="utf-8").read()
+    ns = {"struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
+    exec(text[text.index("BTN = ["):text.index("try:\n    st = os.open")], ns)
+    assert check.presses(struct.pack("<qqHHi", 1, 2, 1, 115, 1) + struct.pack("<qqHHi", 1, 2, 1, 114, 0) + bytes(24)) == {115}
+    assert check.nodes('N: Name="gpio-keys"\nP: Phys=\nH: Handlers=kbd event2 \nB: EV=3\n\nN: Name="mouse"\nH: Handlers=event7\n') == ["event2"]
+
+    def go(kind):
+        now, told, notes, turn = [0.0], [""], [], [0]
+        ctl = [ns["Ctl"](hand, hand, 0) for hand in (0, 1)]
+        class Person(check.Headset):
+            def __init__(self): self.down = set(); self.at = 0.0
+            def keys(self): got, self.down = self.down, set(); return got
+            def lens(self): return self.at
+            def shake(self, hand): self.shook = hand
+        person = Person()
+        def sleep(seconds):   # what the person does between two looks
+            now[0] += seconds; turn[0] += 1
+            words, step = told[0], turn[0]
+            if kind == "away":
+                return
+            person.down = {115} if "VOLUME UP" in words else {114} if "VOLUME DOWN" in words else {116} if "POWER" in words else {172} if "extra" in words else set()
+            person.at = min(1, person.at + 0.05) if "lenses" in words else 0
+            for hand, c in enumerate(ctl):
+                mine = check.HANDS[hand].upper() + " controller" in words
+                c.btn = c.trig = c.grip = c.sx = c.sy = 0
+                for i, name in enumerate(check.BUTTONS[hand]):
+                    if mine and words.endswith("press " + name) and step % 4 > 1:
+                        c.btn = 1 << (i ^ 1 if kind == "mixed" and hand == 0 and i < 2 else i)
+                if mine and step % 4 > 1:
+                    c.trig, c.grip = "TRIGGER" in words or "shakes" in words and person.shook == hand, "GRIP" in words
+                    if "stick round" in words:
+                        c.sx, c.sy = ((1, 0), (0, 1), (-1, 0), (0, -1))[step // 4 % 4]
+                c.publish()
+            pose = bytearray(512)
+            t = time.monotonic(); x = 0.01 * (step % 200) if "30 cm" in words else 0
+            struct.pack_into("<4d", pose, 8, 1, 0, 0, 0); struct.pack_into("<3d", pose, 72, x, 1.6, 0); pose[96:100] = b"META"; struct.pack_into("<d", pose, 104, t)
+            for hand in (0, 1):
+                struct.pack_into("<4s4x8d", pose, 256 + hand * 128, b"MCTL", t, 1, 0, 0, 0, x, 1, 0)
+            open(check.POSE, "wb").write(pose); open(check.CTL, "wb").write(ns["cm"])
+        good, count = check.run(person, lambda words: told.__setitem__(0, words), notes.append, sleep, lambda: now[0])
+        return good, count, notes
+
+    with tempfile.TemporaryDirectory() as d:
+        check.CTL, check.POSE = os.path.join(d, "ctl"), os.path.join(d, "pose")
+        good, count, notes = go("away")
+        assert (good, count) == (0, 27) and sum(n.endswith("not tried") for n in notes) == 19, notes
+        good, count, notes = go("there")
+        assert (good, count) == (27, 27), notes
+        assert "extra button: yes, key 172" in notes and "left position: yes, 26 cm, turned 0 degrees" in notes, notes
+        good, _, notes = go("mixed")
+        assert good == 25 and "left X: NO, came instead: Y" in notes, notes
+
+
 def test_gpu_compare():
     """tools/q3s_gpucompare.py: rounding is no difference, a wrong pixel is."""
     from q3s_gpucompare import compare

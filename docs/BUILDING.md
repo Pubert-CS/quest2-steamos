@@ -69,6 +69,8 @@ clang $F -fPIE -pie -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now -Wl,--ha
 python -I quest3s/pack_island.py <firmware> libq2island.so q2islandhost q3s-meta.tar.gz
 ```
 
+After a change to `native_handle_clone()` in `shim.c`: build `tools/test_handle.c` (command at its top) and run it with the new library on a headset, as the plain adb user.
+
 What to do with it on the headset: "Meta's tracking" in `docs/Quest3S-Drivers.md`.
 
 ## Quest 3S: gamescope's pictures straight to the lens warp

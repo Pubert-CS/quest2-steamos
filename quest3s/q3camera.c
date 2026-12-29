@@ -33,7 +33,6 @@ int main(int argc, char **argv)
 	int seconds = argc > 1 ? atoi(argv[1]) : 10; const char *purpose = argc > 2 ? argv[2] : "cam2bridge", *system = argc > 3 ? argv[3] : "color";
 	if (seconds < 1 || strlen(purpose) > 22 || strlen(system) > 22) { printf("usage: q3camera [seconds] [purpose] [camera system]\n"); return 2; }
 	setvbuf(stdout, 0, _IOLBF, 0);
-	dlopen("libcutils.so", RTLD_NOW | RTLD_GLOBAL);   // native_handle_clone() of shim.c only finds global libraries, and fails without a word
 	void *hidl = dlopen("libhidlbase.so", RTLD_NOW), *lib = dlopen("libvrsensors-hidlwrapper.so", RTLD_NOW);
 	struct ptr (*self)(void) = sym(hidl, "_ZN7android8hardware12ProcessState4selfEv");
 	void (*threads)(void *) = sym(hidl, "_ZN7android8hardware12ProcessState15startThreadPoolEv");
