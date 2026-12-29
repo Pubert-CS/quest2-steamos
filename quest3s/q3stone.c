@@ -6,12 +6,14 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define SPEAKER "TDM-LPAIF_WSA-RX-PRIMARY"   /* resourcemanager_anorak_max98388.xml */
 #define SESSION 100
@@ -40,6 +42,8 @@ int main(int argc, char **argv)
 	if (!(level >= 0 && level <= 0.1)) level = 0.1;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	__android_log_set_logger(__android_log_stderr_logger);
+	struct pollfd more = { STDIN_FILENO, POLLIN, 0 };
+	if (in) poll(&more, 1, -1);   /* the DSP and the amplifiers sleep until there is something to play */
 	void *agm = dlopen("libagm.so", RTLD_NOW);
 	if (!agm) { printf("%s\n", dlerror()); return 1; }
 
@@ -61,12 +65,16 @@ int main(int argc, char **argv)
 	DO("agm_session_set_config", h, config, &stream, &buf);
 	DO("agm_session_prepare", h);
 	DO("agm_session_start", h);
-	int total = in ? INT32_MAX : seconds * 50, bad = 0, sent = 0;
+	int total = in ? INT32_MAX : seconds * 50, bad = 0, sent = 0, quiet = 0;
 	clock_gettime(CLOCK_MONOTONIC, &a);
 	for (int n = 0; n < total; n++) {
 		if (in) {
 			memset(pcm, 0, sizeof(pcm));
-			if (!fread(pcm, 4, 960, stdin)) break;
+			/* A stream that ran dry never plays again (each write waits 1 s), so gaps are filled with silence, for 3 s */
+			size_t got = 0; ssize_t c = 1;
+			while (got < sizeof(pcm) && poll(&more, 1, 10) > 0 && (c = read(STDIN_FILENO, (char *)pcm + got, sizeof(pcm) - got)) > 0) got += c;
+			quiet = got ? 0 : quiet + 1;
+			if (c <= 0 || quiet > 150) break;
 			for (int i = 0; i < 960 * 2; i++) pcm[i] *= level;
 		} else for (int i = 0; i < 960; i++) {
 			double at = n * 960 + i, end = total * 960.0, fade = fmin(1, fmin(at, end - at) / 2400);

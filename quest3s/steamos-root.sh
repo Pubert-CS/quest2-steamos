@@ -36,7 +36,7 @@ if [ "$(cat $Q/modules/version 2>/dev/null)" != "$(uname -r)" ]; then
   rm -f $Q/modules/*; cp /lib/modules/* $Q/modules/ && uname -r > $Q/modules/version
 fi
 cp -ru /lib/firmware/. $Q/firmware/
-echo /opt/q3s/firmware > /sys/module/firmware_class/parameters/path
+printf /opt/q3s/firmware > /sys/module/firmware_class/parameters/path   # without a line end: the kernel takes that as part of the name
 
 # If the disk hangs, no program can be started any more. This one lives in RAM and then tells the serial port why.
 mkdir -p /run/q3s; cp /bin/busybox /lib/ld-musl-aarch64.so.1 /etc/q3s-watch /run/q3s/

@@ -103,6 +103,15 @@ def test_log():
     assert q3s_serve.log_line(b" SUBSYSTEM=net") == q3s_serve.log_line(b"") == b""
 
 
+def test_remote():
+    """quest3s/remote.py + tools/q3s_remote.py: only the bands that changed are sent, and the colours come out in order."""
+    sys.path.insert(0, os.path.join(R, "quest3s"))
+    import remote, q3s_remote
+    pitch = 8; old = bytes(pitch * remote.BAND * 3); new = bytearray(old); new[pitch * remote.BAND + 3] = 9
+    assert [i for i, _ in remote.bands(old, bytes(new), pitch)] == [1] and len(remote.bands(b"", old, pitch)) == 3
+    assert remote.BAND == q3s_remote.BAND and q3s_remote.pixels(b"BGRxbgrx") == b"RGBrgb"
+
+
 def test_disk():
     """tools/q3s_serve.py: what the headset writes is read back, also after a restart, and the image stays as it was."""
     B = q3s_serve.BLOCK
@@ -160,7 +169,7 @@ def test_loop():
     assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
-test_pack(); test_built(); test_disk(); test_log(); test_loop()
+test_pack(); test_built(); test_disk(); test_log(); test_remote(); test_loop()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}
