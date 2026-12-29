@@ -26,6 +26,10 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `nobuttons`                      | The handling of the power and volume buttons and the LED off      |
 | `use_valve_powerbuttond`         | Valve's own power-button daemon instead of the port's (no power menu, no forced power-off) |
 | `forceoff_s` (`3` to `8.5`)      | Seconds of holding the power button until the forced power-off (default 8; the headset's own hard reset, which restarts it, comes at about 10) |
+| `uistyle` (`steam` or `quest`) | Whose menu: SteamVR's own (default) or the Quest-style one. Also in SteamVR's Settings > Quest 2. `quest` needs `python-cairo` |
+| `novibration` | The controllers don't vibrate |
+| `nomic` | No microphone. Restart to apply |
+| `bootlog` | The kernel log instead of the logo while SteamOS starts. `q2_bootlog=1` on the kernel command line shows it from the first moment |
 | `noled`                          | Leave the power LED alone                                         |
 | `ledlevel`                       | Brightness of the power LED in % (default 5)                      |
 | `sleepstandby`                   | Sleep allowed: power button tap and Steam's Sleep button. Made once by default; delete it and restart = sleep off ([SLEEP.md](SLEEP.md)) |
@@ -44,13 +48,17 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `pcvr` (empty, `auto` or `manual`) | PC VR over the USB cable ([PCVR.md](PCVR.md)). Empty: asks in the headset when a PC is plugged in; `auto`: starts without asking; `manual`: only with `q2pcvr start` or from Steam's menu. Restart to apply. Opens Steam's debug port on the headset. While it is on, SteamVR's lens correction treats all colours alike (slight colour fringes near the edge) |
 | `nofdclean` | Don't let go of shared textures of programs that have ended (SteamVR's compositor then keeps their memory) |
 
+## SteamVR's Settings > Quest 2
+
+Refresh rate and menu style count from the next start of SteamVR; **Restart SteamVR** on the same page does that at once and closes a running game. **Play area** draws walls around the place where you stand when you choose it and when SteamVR starts. They know nothing about your real walls and furniture: clear the space first. The last line shows battery, temperature and the rate in use.
+
 ## VR display
 
 These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamVR and Steam).
 
 | File            | Default | What it does |
 | --------------- | ------- | ------------ |
-| `vrhz`          | `72`    | SteamVR's frame rate and the panel mode: `60`, `72`, `90` or `120` (Ctrl+Alt+H goes through them; also on the Quest panel's Settings page). 60 gives heavy games 16.7 ms per picture instead of 13.9, but may flicker. 120 only works if the boot image uses Meta's 120 Hz panel entry, which needs start-up commands of its own; the normal images use the 90 Hz entry (60 to 90), so there it stays at 90 and the kernel log says so (`q2-vr: panel:`). Restart SteamVR to apply. 72 Hz uses Meta's own panel mode through `q2kmsd` (exactly 72.00 Hz, measured from the kernel's vblank timestamps with `tools/q2vblank.py`). SteamVR is told the nominal rate; `Q2VR_MEASUREDHZ=1` uses `q2blit`'s period estimate instead (it drifts) |
+| `vrhz`          | `72`    | SteamVR's frame rate and the panel mode: `60`, `72`, `90` or `120` (also in SteamVR's Settings > Quest 2, on the Quest panel's Settings page, and with Ctrl+Alt+H). 60 gives heavy games 16.7 ms per picture instead of 13.9, but may flicker. 120 only works if the boot image uses Meta's 120 Hz panel entry, which needs start-up commands of its own; the normal images use the 90 Hz entry (60 to 90), so there it stays at 90 and the kernel log says so (`q2-vr: panel:`). Restart SteamVR to apply. 72 Hz uses Meta's own panel mode through `q2kmsd` (exactly 72.00 Hz, measured from the kernel's vblank timestamps with `tools/q2vblank.py`). SteamVR is told the nominal rate; `Q2VR_MEASUREDHZ=1` uses `q2blit`'s period estimate instead (it drifts) |
 | `vblead`        | `15000` | How far (µs) the compositor's vsync comes before the panel refresh it renders for. Too little and frames miss their refresh under load (stutter); at 13000, Steam's panels open in VR made over a third of the frames miss their refresh |
 | `photonms`      | `32` (`27` at 90 Hz; calculated, not measured: `35` at 60, `24` at 120) | The time (ms) SteamVR predicts the head pose for, from its vsync. Must match the real vsync-to-panel time (26 ms with the default `vblead`), or fast head turns overshoot or lag |
 | `direct`        | `1`     | The compositor draws straight into the display's scanout buffers (no copy per frame, ~1.3 ms of GPU time saved). `0` = the copy below |

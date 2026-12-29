@@ -44,6 +44,12 @@ jobs:
           echo "== q2metapose"
           clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
             -o out/island/q2metapose src/island/metapose.c
+          echo "== q2haptics"
+          clang --target=aarch64-linux-android30 -O2 -w -fPIE -pie -nostdlib -fuse-ld=lld -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now \
+            -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id -o out/island/q2haptics src/island/haptics.c -Lsrc/island/stub -l:libc.so -l:libdl.so
+          echo "== q2logo"
+          clang --target=aarch64-linux-gnu -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wno-incompatible-library-redeclaration \
+            -fuse-ld=lld -Wl,-s -o out/q2logo src/bootlogo/q2logo.c
           echo "== q2charge"
           aarch64-linux-gnu-gcc -Os -static -s -Wall -o out/q2charge src/charge/q2charge.c
           echo "== q2islandhost"

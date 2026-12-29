@@ -1,6 +1,6 @@
 # Quest 2 device checkpoint
 
-These are development sources for the Hollywood headset running the older SteamOS image. The image build does not install this directory. The service files assume the existing /opt/q2apps installation. The startup helpers target that image's generated launch scripts.
+These are development sources for the Hollywood headset running the older SteamOS image. Since desk-455 the image brings the menu, the settings service and the APK starter itself, in `/usr/lib/q2apps` (`tools/q2apps_bundle.py` lists the files). The rest is not in the image: the service files here assume an installation by hand in /opt/q2apps, which then keeps its own services. The startup helpers target that image's generated launch scripts.
 
 The optics helper expects the driver from commit 336eb3f at image/prebuilt/driver_q2hmd.so. The current branch includes a newer driver. Validate the newer driver on hardware before changing the expected hash. The web helper embeds the dashboard scripts from the earlier build.
 

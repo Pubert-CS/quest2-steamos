@@ -24,6 +24,11 @@ Last tested build: **desk-403** (November 2026).
 | Windows games through Proton                            | Works                        | Tested with OneShot. Includes a fix for Ruby/RPG Maker games (see below)                               |
 | 2D games on SteamVR's theater screen                    | Partly                       | The theater view needs about 12 ms of GPU time per frame: too much for 90 Hz, it mostly fits at 72 Hz |
 | Sound                                                   | Works                        | Speakers through the Kona sound modules; the volume buttons change the level                          |
+| Microphone                                              | New, not tested on a headset yet | Horizon OS's own microphone path                                                                  |
+| Controller vibration                                    | New, not tested on a headset yet | Through Meta's own tracking service                                                                |
+| Quest 2 page in SteamVR's settings                      | New, not tested on a headset yet | Refresh rate, menu style (SteamVR's or Quest-style), play area, battery                             |
+| Apps from Discover (Flatpak)                            | Fixed, not tested on a headset yet | Discover was empty before desk-455                                                                 |
+| Passthrough, hand tracking                              | Not available                | Meta's tracker keeps the cameras to itself ([ROADMAP.md](docs/ROADMAP.md))                            |
 | Power menu                                              | Works                        | Shut down and Restart in Steam's power menu                                                            |
 | SSH over Wi-Fi                                          | Works (opt-in)               | Put public keys in `/var/lib/q2/authorized_keys` ([SETTINGS.md](docs/SETTINGS.md))                    |
 | PC VR over the USB cable                                | New, off by default          | SteamVR games from a Windows PC. Streams, but nobody has worn it yet ([PCVR.md](docs/PCVR.md))        |

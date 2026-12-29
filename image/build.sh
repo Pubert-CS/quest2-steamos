@@ -42,6 +42,12 @@ if [ -n "$REBUILD" ]; then
   echo "== q2metapose"
   clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
     -o out/island/q2metapose src/island/metapose.c
+  echo "== q2haptics"
+  clang --target=aarch64-linux-android30 -O2 -w -fPIE -pie -nostdlib -fuse-ld=lld -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now \
+    -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id -o out/island/q2haptics src/island/haptics.c -Lsrc/island/stub -l:libc.so -l:libdl.so
+  echo "== q2logo"
+  clang --target=aarch64-linux-gnu -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wno-incompatible-library-redeclaration \
+    -fuse-ld=lld -Wl,-s -o out/q2logo src/bootlogo/q2logo.c
   echo "== q2charge"
   aarch64-linux-gnu-gcc -Os -static -s -o out/q2charge src/charge/q2charge.c
   echo "== q2islandhost"
@@ -72,6 +78,7 @@ if [ -f art/q2audio.tar.gz ]; then
 else echo "== art/q2audio.tar.gz missing - the image will have no sound"; fi
 for f in prebuilt/ntsync-*.ko; do NTS="$NTS --file $f:usr/share/q2vr/${f##*/}:644"; done   # desk-451: the init takes the one made for the kernel that runs
 echo "== image"
+python3 ../tools/q2apps_bundle.py out/q2apps.tar.gz
 python3 tools/inject_boot.py --in "$BASE" --out out/layered.img --kernel art/boot_steamos.img \
   --file art/q2msm.ko:usr/lib/q2/q2msm.ko:644 $NTS --file prebuilt/q2btattach:usr/share/q2vr/q2btattach:755 \
   --file src/q2gpucheck.sh:usr/share/q2vr/q2gpucheck:755 --file src/q2vrpaneltest.sh:usr/share/q2vr/q2vrpaneltest:755 \
@@ -88,6 +95,7 @@ python3 tools/inject_boot.py --in "$BASE" --out out/layered.img --kernel art/boo
   --file src/island/q2island-wait.sh:usr/share/q2vr/island/q2island-wait.sh:755 --file src/island/q2logd.py:usr/share/q2vr/island/q2logd.py:755 \
   --file src/island/q2vintf.py:usr/share/q2vr/island/q2vintf.py:755 --file out/island/q2metapose:usr/share/q2vr/island/q2metapose:755 \
   --file src/island/q2ctlinput.py:usr/share/q2vr/island/q2ctlinput:755 \
+  --file out/q2apps.tar.gz:usr/share/q2vr/q2apps.tar.gz:644 --file prebuilt/q2logo:usr/bin/q2logo:755 --file prebuilt/q2logo.gz:usr/share/q2logo.gz:644 \
   $OPT
 # one ramdisk layer instead of the base's seven + ours (smaller, and newest file wins)
 python3 tools/flatten_boot.py --in out/layered.img --out out/flat.img
