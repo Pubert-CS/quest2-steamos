@@ -448,7 +448,13 @@ have_fb:
 		sc.crtc_id = crtc_id; sc.fb_id = f2.fb_id; sc.mode_valid = 1; sc.mode = mode;
 		swap_rb = fmts[i].swap;
 		paint(); /* repaint with this format's channel order */
-		if (xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &sc) < 0) {
+		int bad = xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &sc) < 0;
+		if (bad && errno == EINVAL) {
+			/* Quest 3S (5.10): asking for exactly the mode the bootloader left counts as "no change" and the CRTC is never enabled */
+			strcpy(sc.mode.name, "qscreen");
+			bad = xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &sc) < 0;
+		}
+		if (bad) {
 			fprintf(stderr, "qscreen: SETCRTC with %s failed: %s\n", fmts[i].name, strerror(errno));
 			xioctl(fd, DRM_IOCTL_MODE_RMFB, &f2.fb_id);
 			continue;

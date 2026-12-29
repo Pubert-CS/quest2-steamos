@@ -15,6 +15,7 @@ led() { for c in red green blue; do echo $([ $c = "$1" ] && echo 60 || echo 0) >
 ( sleep 120; grep -q configured /sys/class/udc/*/state || { L "no PC after 2 minutes, restarting"; reboot -f; }
   sleep 780; [ -e /tmp/stay ] || { L "15 minutes over, restarting"; reboot -f; } ) &
 
+echo 1 > /sys/class/firmware/timeout   # msm_drm asks for a panel file we do not have and would wait 60 s for it
 # The list stock recovery uses. It is not in dependency order, so go round until a pass loads nothing new.
 cd /lib/modules; left=$(cat modules.load.recovery); n=-1
 while [ -n "$left" ] && [ "$n" != "$(echo $left | wc -w)" ]; do

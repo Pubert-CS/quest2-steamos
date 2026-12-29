@@ -4,13 +4,16 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## State
 
-- **Nothing has been flashed.** One RAM test so far (2026-12-29): the bootloader accepted the image, but the headset hung without USB and needed the power button. Cause: our gzip ramdisk came straight after the LZ4 one of `vendor_boot`, so the kernel never found our `init`. Fixed and reproduced offline; the fixed image has not run yet.
+- **Nothing has been flashed.** Everything so far ran from RAM with `fastboot boot`.
+- **The RAM test works (2026-12-29).** Stock kernel, all 128 recovery drivers, root shell on a USB serial port, no writes to storage. The hardware report is on the PC in `quest3s/report-2026-12-29/` (not in git: it holds the serial number).
+- **Screen:** `qscreen -t` sets 1920x3664 at 90 Hz through `/dev/dri/card0` without errors. Whether the picture is visible and which way up is not confirmed yet.
+- The image was rebuilt after that run (1 s instead of 60 s wait for the panel file); that version has not run yet.
 - RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`. Built and checked offline (`tools/test_quest3s.py`).
 - Kernel build: `.github/workflows/build-quest3s-kernel.yml`. Starts when `3S` is pushed; not known to finish yet.
 
 ## Next steps
 
-1. RAM test: `fastboot boot quest3s/boot_q3s_ramtest.img`. Expect a blue, then a green LED and a serial port on the PC (115200). Get `/tmp/report.tgz` (`base64 /tmp/report.tgz`): merged device tree, bootconfig, display modes, kernel log. It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
+1. Confirm the test card on the panel and its rotation. To repeat the RAM test: `fastboot boot quest3s/boot_q3s_ramtest.img`, blue then green LED, serial port on the PC (115200). It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
 2. Run the kernel workflow and fix what doesn't build. Then the same RAM test with the new `Image` and `q3smodules.tar.gz`.
 3. SteamOS from a USB drive, with `q2_rootdev` unset, before anything touches `userdata`.
 4. Display (`q2kmsd`), then GPU, SteamVR, tracking, sound, Wi-Fi and Bluetooth.
@@ -40,7 +43,10 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 - Anything put behind `vendor_boot`'s ramdisk has to start with 4 zero bytes (or be LZ4 "legacy" itself).
 - `panic=10` did not bring the headset back after that hang: hold the power button.
-- `fastboot boot` ends with "Status read failed (Too many links)" even when the image was accepted.
+- Never run `q2logo`, `q2charge` or `qscreen -S` on a 3S as they are: they write to the Quest 2 splash address `0x9c000000`. The 3S splash is at `0xbfc00000`, 0x7e90000 bytes.
+- The bootloader leaves the panel at 90 Hz. A legacy SETCRTC with exactly that mode fails with EINVAL ("active without enabled"); `qscreen` retries with another mode name. `q2kmsd` may need the same.
+- `msm_drm` waits `/sys/class/firmware/timeout` seconds for a panel file before the display appears.
+- Copying over the serial port: send at most about 24 KB at a time with a checksum; a 190 KB `base64` lost a few KB.
 
 ## Inputs
 
