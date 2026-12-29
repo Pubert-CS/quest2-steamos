@@ -57,6 +57,8 @@ class Launcher(unittest.TestCase):
         self.assertEqual(steam, ['-p', 'LimitNICE=40', '-p', 'LimitNOFILE=524288', '-p', 'LimitMEMLOCK=infinity'])
         env = {'DISPLAY': ':2', 'LD_PRELOAD': 'x'}
         quest = apk.command(Path('/a/game.apk'), Path('/a'), 5, True, 'ab12', env, steam)
+        self.assertIn('CPUAffinity=0-4 6', quest)
+        self.assertIn('CPUAffinity=1-3 5', (ROOT / 'tools/q2apps/tracking-cpus.conf').read_text().splitlines())
         self.assertIn('LEPTON_Q2_XRLOADER=ab12', quest)
         self.assertIn('LEPTON_Q2_MODEL=Quest 2', quest)
         self.assertFalse([x for x in quest if 'LD_PRELOAD' in x])

@@ -67,3 +67,7 @@ What makes games start faster and take input:
 ## Quest 2 tracker recovery on the older image
 
 Install q2-tracking-recover.service under /etc/systemd/system and tracking-recovery.conf under /etc/systemd/system/q2-island.service.d, both mode 0644. Run systemctl daemon-reload. The older launcher returns success after cleanup even when the tracker died. The OnSuccess handler checks the crash markers, live log, fallback service and VR state before allowing one new start per boot. A manual stop, a healthy tracker and a kernel hang do not trigger recovery. The recovery can take tens of seconds while the old service releases the cameras. To disable it, remove the drop-in and reload systemd.
+
+## Quest 2 tracking CPU test
+
+On the older Hollywood image install tracking-cpus.conf in /etc/systemd/system/q2-island.service.d/ with mode 0644 and reload systemd. Pair it with apk.py from this revision. The service inherits CPUs 1?3 and 5 on its next start. Lepton launches with 0?4 and 6, leaving CPU 5 for tracking and 7 for SteamVR. Threads that set their own affinity can override these defaults. This is an experimental mitigation for a watchdog stall involving CPU 4. To undo it, remove only tracking-cpus.conf, restore the previous apk.py and reload systemd before the next boot.

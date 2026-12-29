@@ -136,7 +136,7 @@ def command(apk, folder, number, quest, loader, steam_env, steam_limits):
     if loader:
         env['LEPTON_Q2_XRLOADER'] = loader
     return ['systemd-run', '--unit=' + UNIT, '--collect', '-p', 'User=steamos', '-p', 'Group=steamos', '-p', 'Delegate=yes',
-            '-p', 'KillMode=mixed', '-p', 'CPUAffinity=0-6',   # services get 1-4 here: slow; 7 stays SteamVR's
+            '-p', 'KillMode=mixed', '-p', 'CPUAffinity=0-4 6',   # keep 5 available for tracking, 7 for SteamVR
             '-p', 'TimeoutStopSec=25', *steam_limits,
             *(x for k, v in env.items() for x in ('-E', f'{k}={v}')),
             '/bin/bash', '-c', WRAPPER, str(LEPTON), 'waitforexitandrun', '--', str(apk)]
