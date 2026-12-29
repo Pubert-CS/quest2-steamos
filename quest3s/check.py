@@ -3,7 +3,8 @@
 
 On the headset's desktop, as root, without SteamVR:   DISPLAY=:0 xterm -fa Monospace -fs 24 -e /opt/q3s/check
 Only some of it:  /opt/q3s/check "left controller" "left position"
-The questions about the lenses need the whole screen:  xterm -fa Monospace -fs 24 -geometry 82x40+0+0 -e /opt/q3s/check sharp single straight
+The questions about the lenses need the whole screen:  xterm -fa Monospace -fs 48 -geometry 41x20+0+0 -e /opt/q3s/check sharp single straight
+Only the grid with one big word, no questions:  the same with  -e /opt/q3s/check grid
 The answers go to /var/log/q3s/check.txt and to the kernel log. Meta's tracking is started if it is off, and stopped again.
 """
 import glob
@@ -14,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import textwrap
 import time
 
 CTL, POSE, HAPTIC = "/dev/shm/q2ctl", "/dev/shm/q2pose", "/dev/shm/q2haptic"   # q2ctlinput.py, metapose.c, haptics.c
@@ -117,10 +119,15 @@ def lens(headset):
         yield "only %.0f to %.0f %%" % (min(seen) * 100, max(seen) * 100)
 
 
-def grid():
-    """Lines over the whole window, with room for a question below."""
+def grid(words):
+    """Lines over the whole window and the words in its middle: at the edge of a lens nobody can read."""
     wide, high = shutil.get_terminal_size()
-    return "\n" + "\n".join("".join(("┼" if x % 8 == 0 else "─") if y % 4 == 0 else "│" if x % 8 == 0 else " " for x in range(wide - 1)) for y in range(high - 7)) + "\n"
+    wide, high = wide - 1, high - 3
+    rows = ["".join(("┼" if x % 8 == 0 else "─") if y % 4 == 0 else "│" if x % 8 == 0 else " " for x in range(wide)) for y in range(high)]
+    text = [""] + [part for line in words.split("\n") for part in textwrap.wrap(line, 22) or [""]] + [""]
+    for y, line in enumerate(text, (high - len(text)) // 2):
+        rows[y] = rows[y][:(wide - 24) // 2] + line.center(24) + rows[y][(wide - 24) // 2 + 24:]
+    return "\n" + "\n".join(rows)
 
 
 def told(headset):
@@ -216,11 +223,11 @@ def groups(h):
         ("extra button", "Press the headset's extra button (not volume, not power) once", key(h, None)),
         ("lens slider", "Move the lenses all the way together, then all the way apart", lens(h)),
     ]
-    answer = " VOLUME UP = yes, VOLUME DOWN = no"
+    answer = "\n\nVOLUME UP = yes\nVOLUME DOWN = no"
     yield False, [
-        ("sharp", grid() + "Move the lenses to where you see best. Is this text sharp?" + answer, told(h)),
-        ("single", grid() + "Do both eyes together see one grid, not two?" + answer, told(h)),
-        ("straight", grid() + "Move the lenses slowly from end to end. Do the lines stay straight?" + answer, told(h)),
+        ("sharp", grid("Is this sharp?" + answer), told(h)),
+        ("single", grid("One grid, not two?" + answer), told(h)),
+        ("straight", grid("Move the lenses. Do the lines stay straight?" + answer), told(h)),
     ]
     yield True, [
         ("head found", "Hold the headset still in a lit room", found(h, None)),
@@ -274,6 +281,9 @@ def run(headset, say, note, only=(), sleep=time.sleep, clock=time.monotonic):
 def main():
     if os.geteuid():
         raise SystemExit("as root, please: sudo /opt/q3s/check")
+    if sys.argv[1:] == ["grid"]:
+        input(grid("HELLO"))
+        return
     log, kernel = open(LOG, "w"), open("/dev/kmsg", "w")
 
     def note(line):
