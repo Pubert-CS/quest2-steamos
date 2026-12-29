@@ -2,6 +2,7 @@
 """check.py: the parts of a Quest 3S that only a person can try. It says what to press or move, waits for it, and writes down what came.
 
 On the headset's desktop, as root, without SteamVR:   DISPLAY=:0 xterm -fa Monospace -fs 24 -e /opt/q3s/check
+Only some of it:  /opt/q3s/check "left controller" "left position"
 The answers go to /var/log/q3s/check.txt and to the kernel log. Meta's tracking is started if it is off, and stopped again.
 """
 import glob
@@ -10,6 +11,7 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import time
 
 CTL, POSE, HAPTIC = "/dev/shm/q2ctl", "/dev/shm/q2pose", "/dev/shm/q2haptic"   # q2ctlinput.py, metapose.c, haptics.c
@@ -213,10 +215,11 @@ def groups(h):
     yield False, [("power button", "Tap the POWER button on the headset, do not hold it", key(h, POWER))]
 
 
-def run(headset, say, note, sleep=time.sleep, clock=time.monotonic):
-    """Goes through all steps; returns how many worked and how many there are."""
+def run(headset, say, note, only=(), sleep=time.sleep, clock=time.monotonic):
+    """Goes through all steps, or those whose names start with one of `only`; returns how many worked and how many there are."""
     good = count = 0
     for gate, steps in groups(headset):
+        steps = [s for s in steps if not only or s[0].startswith(only)]
         for i, (name, words, step) in enumerate(steps):
             count += 1
             say(words)
@@ -262,7 +265,7 @@ def main():
         print("\n>>> Ready? Press VOLUME UP on the headset to begin", flush=True)
         while not headset.keys():
             time.sleep(0.05)
-        good, count = run(headset, lambda words: print(f"\n>>> {words}", flush=True), note)
+        good, count = run(headset, lambda words: print(f"\n>>> {words}", flush=True), note, tuple(sys.argv[1:]))
         note(f"{good} of {count} worked")
     finally:
         if ours:

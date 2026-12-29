@@ -213,10 +213,9 @@ static int notify(struct ctl *c)
 static int late_done;
 static void check_late(void)
 {
-	// /q2/ctl-late (written by q2island-inner once both controllers have connected): lines "<type> <id:serial:fw>"
+	// /q2/ctl-late (written each time a controller connects): lines "<type> <id:serial:fw>"
 	int fd = open("/q2/ctl-late", 0); if (fd < 0) return;
 	static char b[512]; long n = read(fd, b, sizeof b - 1); close(fd); if (n <= 0) return; b[n] = 0;
-	late_done = 1;
 	for (char *p = b; *p; ) {
 		char *e = p; while (*e && *e != '\n') e++; char sv = *e; *e = 0;
 		if ((p[0] == '0' || p[0] == '1') && p[1] == ' ' && NC < 2) {
@@ -230,6 +229,7 @@ static void check_late(void)
 		}
 		*e = sv; p = *e ? e + 1 : e;
 	}
+	late_done = NC >= 2;   // desk-430: the second controller may wake up much later
 }
 // desk-251h: /q2/ctl-again (q2island-inner, when Meta's memory still lacks a hand ~8 s after the announcement):
 // lines "<n> <type>" - every line with a new n announces that controller again

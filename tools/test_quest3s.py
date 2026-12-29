@@ -192,7 +192,7 @@ def test_check():
     assert check.presses(struct.pack("<qqHHi", 1, 2, 1, 115, 1) + struct.pack("<qqHHi", 1, 2, 1, 114, 0) + bytes(24)) == {115}
     assert check.nodes('N: Name="gpio-keys"\nP: Phys=\nH: Handlers=kbd event2 \nB: EV=3\n\nN: Name="mouse"\nH: Handlers=event7\n') == ["event2"]
 
-    def go(kind):
+    def go(kind, *only):
         now, told, notes, turn = [0.0], [""], [], [0]
         ctl = [ns["Ctl"](hand, hand, 0) for hand in (0, 1)]
         class Person(check.Headset):
@@ -225,7 +225,7 @@ def test_check():
             for hand in (0, 1):
                 struct.pack_into("<4s4x8d", pose, 256 + hand * 128, b"MCTL", t, 1, 0, 0, 0, x, 1, 0)
             open(check.POSE, "wb").write(pose); open(check.CTL, "wb").write(ns["cm"])
-        good, count = check.run(person, lambda words: told.__setitem__(0, words), notes.append, sleep, lambda: now[0])
+        good, count = check.run(person, lambda words: told.__setitem__(0, words), notes.append, only, sleep, lambda: now[0])
         return good, count, notes
 
     with tempfile.TemporaryDirectory() as d:
@@ -235,6 +235,7 @@ def test_check():
         good, count, notes = go("there")
         assert (good, count) == (27, 27), notes
         assert "extra button: yes, key 172" in notes and any(re.fullmatch(r"left position: yes, 2\d cm, turned 0 degrees", n) for n in notes), notes
+        assert go("there", "left controller", "left position")[:2] == (2, 2)
         good, _, notes = go("mixed")
         assert good == 25 and "left X: NO, came instead: Y" in notes, notes
 
