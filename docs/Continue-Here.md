@@ -4,10 +4,10 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## State
 
-- **SteamOS runs on the Quest 3S (2026-12-29)**, with the desktop and Steam's sign-in screen drawn by the GPU, sound, Bluetooth and Wi-Fi search. What works and what does not: `docs/Quest3S-Drivers.md`.
+- **SteamOS runs on the Quest 3S (2026-12-29)**, with the desktop and Steam's sign-in screen drawn by the GPU, sound, Bluetooth and Wi-Fi (connected, 5 to 10 MB/s). Battery, Wi-Fi, Bluetooth, sound, the PC window and the saved log start by themselves. What works and what does not: `docs/Quest3S-Drivers.md`.
 - **Nothing has been flashed.** The kernel and the start-up image come from RAM (`fastboot boot`), the disk comes from the PC over the USB cable. A restart brings Quest OS back; SteamOS does that by itself after 60 minutes, or when the PC stops answering for 40 s.
-- Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52507694626. Newer, not tried: run 52516764957, with `q3s-ncm-lost-timer.patch`.
-- **Names on the headset are `q3s...`, not `q2...`** ("Names" in `docs/Quest3S-Drivers.md`). Checked on the PC only; the first start with it is still to come. Copy the disk's `.changes` file before.
+- Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52516764957, with `q3s-ncm-lost-timer.patch`; no USB hang seen with it so far, which does not prove the repair.
+- **Names on the headset are `q3s...`, not `q2...`** ("Names" in `docs/Quest3S-Drivers.md`). Do not start an image from before the rename on this disk: the old and the new services would both run.
 
 | File | What it does |
 | --- | --- |
@@ -20,11 +20,21 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## Next steps
 
-1. Start the new image and see that Wi-Fi, Bluetooth, sound output, charging, the PC window and the log start by themselves (each was only started by hand so far).
-2. Join a Wi-Fi network (the first tries ended in "wrong key"), then sign in to Steam. The owner types both passwords.
-3. Steam's picture joined by the GPU instead of the CPU (`q3scomposer`), then measure the desktop's frame pacing.
-4. The new kernel (USB network fix).
-5. Lens model for the 3S, gamescope on the panel, SteamVR, head tracking, cameras, controllers, video decoder.
+1. Two pieces of work are running apart from this branch: the desktop's frame rate (Steam's picture joined by the GPU, a faster PC window) and Meta's tracking services for the 3S. Review, merge, measure.
+2. Pack a new image and start it: `quest3s/hardware.sh` now switches Bluetooth's half off before Wi-Fi connects. Done by hand it worked; a start with it has not been seen.
+3. Run `quest3s/light.py` and the encoder part of `quest3s/q3video.c`.
+4. Lens distance: Meta reads the slider from `in_magn_z_raw` of the `ak09973` and draws a line through three points, `/persist/IPD_{MIN,MID,MAX}{,_ADC}`, made for each headset. Its built-in points (300, 512, 800) do not fit the 3S, which reads about 5900. Until then the picture uses a fixed 63 mm; the middle of Meta's range is 63.4 mm.
+5. The owner signs in to Steam, then a game. gamescope on the panel, cameras, buttons, controllers, SteamVR.
+
+## Tried, and why it failed
+
+| What | Why |
+| --- | --- |
+| Wi-Fi "wrong key" | The password did not get through the headset's own window correctly; sent from the PC it worked at once |
+| Wi-Fi joins but no answer from the router | Bluetooth's half of the chip was on during the first connection |
+| 3D windows stay black | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it; see "Desktop on the GPU" in the driver table |
+| Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
+| The GPU picture path falls back to the CPU | Its self-test compared the one pixel under the mouse pointer; it now looks around the middle |
 
 ## What differs from the Quest 2
 
