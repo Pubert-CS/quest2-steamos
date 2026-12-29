@@ -111,6 +111,22 @@ Restart=on-failure
 RestartSec=5
 UNIT
 ln -sf ../q3s-hardware.service ../q3s-remote.service $W/multi-user.target.wants/
+if grep -q q3s_storage=run /proc/cmdline; then   # else the disk is on the cable, and adb would interrupt it
+  cp /etc/q3s-adb $Q/adb
+  cat > $W/q3s-adb.service <<'UNIT'
+[Unit]
+Description=Quest 3S: adb over the USB cable
+[Service]
+Environment=ADB_USER=steamos ADB_ALLOW_ROOT=true
+ExecStartPre=/opt/q3s/adb pre
+ExecStart=/usr/lib/android-sdk/platform-tools/adbd
+ExecStartPost=/opt/q3s/adb on
+ExecStopPost=-/opt/q3s/adb off
+Restart=always
+RestartSec=1
+UNIT
+  ln -sf ../q3s-adb.service $W/multi-user.target.wants/
+else rm -f $W/multi-user.target.wants/q3s-adb.service; fi
 
 mkdir -p $W/sysinit.target.wants; ln -sf ../q3s-console.service ../q3s-watch.service $W/sysinit.target.wants/
 # Sound: the DSP plays only for Qualcomm's Android libraries, so a small Android root (--add, /android) holds them.
