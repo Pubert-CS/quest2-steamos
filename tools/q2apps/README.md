@@ -26,7 +26,7 @@ Controller models: SteamVR's Quest 2 models animate the stick from an input name
 
 Boot animation: `bootanim.py` (`q2-bootanim.service`) covers the flat desktop and its terminal while SteamVR starts, stops or restarts: the old Oculus logo in Quest style, the Steam Frame's film in Steam style, with their sounds. The files are made by `tools/make_bootanim.py` and belong in /var/lib/q2 (`bootanim-quest.q2a/.wav`, `bootanim-steam.q2a/.wav`); they are not in this repository because the logos and sounds are other companies'. If VR stays off or does not start within 150 s the desktop shows as before. The first seconds of a cold start (kernel text) come from the boot image and are unchanged.
 
-Loading world: in Quest style an APK loads in `loadworld.png`, our own panorama (`tools/make_world.py`, Blender), shown through SteamVR's background setting with a floor and a dome, with the game's name in front (`loading.py`). SteamVR's own background is restored afterwards, also after a crash. Steam games keep Steam's loading screen.
+In Quest style, APKs load against a black background. Install void.png alongside loading.py and panel.py. Steam games keep their own loading screen.
 
 `runtime.py early` (drop-in `q2-desktop-sound.conf`, installed as `q2-desktop.service.d/sound.conf`) takes out a wait that kept the speaker silent for 30 s after every start.
 

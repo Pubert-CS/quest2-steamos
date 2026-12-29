@@ -1,22 +1,10 @@
-#!/usr/bin/env python3
-"""loading.py without a headset: where the card goes, the dots, and that SteamVR's background always comes back."""
-import ctypes as c,math,sys,tempfile
+"""Check the black background and restoration without a headset."""
+import ctypes as c,sys,tempfile,zlib
 from pathlib import Path
-from unittest import mock
-try:import cairo
-except ImportError:sys.modules['cairo']=mock.MagicMock();cairo=None
 sys.path.insert(0,str(Path(__file__).parent/'q2apps'))
 import loading as l
-def head(yaw,pitch,at=(1,1.7,2)):
-    a,b,s,d=math.cos(yaw),math.sin(yaw),math.sin(pitch),math.cos(pitch)   # turned left by yaw, then up by pitch
-    return [a,b*s,b*d,at[0], 0,d,-s,at[1], -b,a*s,a*d,at[2]]
-near=lambda a,b:abs((a-b+math.pi)%math.tau-math.pi)<1e-6
-for yaw in (0,1,-2.5,3):
-    for pitch in (0,.8,-1.2,1.5,-1.55):
-        y,at=l.ahead(head(yaw,pitch));assert near(y,yaw),(yaw,pitch,y);assert at==(1,1.7,2)
-m=l.placed(0,(0,1.6,0),.1,-.2,2);assert [round(m[i],6) for i in (3,7,11)]==[.1,1.4,-2]
-m=l.placed(math.pi/2,(0,1.6,0),0,0,2);assert [round(m[i],6) for i in (3,7,11)]==[-2,1.6,0]   # a quarter turn left
-assert all(0<=a<=1 for t in range(50) for a in l.alphas(t*.07))
+png=Path(l.WORLD).read_bytes()
+assert zlib.decompress(png.split(b'IDAT',1)[1])==bytes(32*(1+64*3))
 class Settings(dict):
     """Stands in for IVRSettings."""
     def __init__(self,**k):
@@ -35,7 +23,4 @@ with tempfile.TemporaryDirectory() as t:
     s=Settings(background=b'/mine.png',backgroundDomeRadius=5.,showFloor=True);b=l.Background(s.table);b.show();assert s[b'background']==w and not s[b'showFloor'];b.back();assert s[b'background']==b'/mine.png' and s[b'backgroundDomeRadius']==5 and s[b'showFloor']
     s=Settings(background=w,backgroundUseDomeProjection=True);l.Background(s.table);assert not s   # left over from a crash
     s=Settings();b=l.Background(s.table);l.WORLD=t+'/none';b.show();assert not s   # no picture: leave SteamVR alone
-if cairo:
-    c0=l.card('A name that is much too long to fit on the card however small it is written, really');assert c0.get_width()==l.CW
-    l.card('Game',l.dot());l.dot()
-print('loading: ok',''if cairo else '(cards not drawn: no cairo here)')
+print('loading: ok')

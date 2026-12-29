@@ -218,11 +218,9 @@ def show_steam(api,ui):
 def main():
     api=Overlay();ui=Panel();ui.hide=lambda:api.hide(api.main)
     ui.eye_test=api.eye_test;ui.show_steam=lambda:show_steam(api,ui)
-    game=Launch();art=[None];world=None
+    game=Launch();world=None
     def launched(name,path=None):
         game.start(name,time.monotonic(),api.scene())
-        try:art[0]=path and ('apk',path,path.stat().st_mtime)
-        except OSError:art[0]=None
     ui.launched=launched
     ui.focus=0;quest=ui.style=='quest';shown=False;hidden=False
     if quest:
@@ -265,7 +263,7 @@ def main():
                 world.end()
                 if text and not opened:manual_until=time.monotonic()+3;api.show(key);again=3;retry=time.monotonic()+.7   # it did not start: say why
             else:
-                name='Loading' if game.name in ('','the app') else game.name;k=art[0];art[0]=None;world.begin(name,(lambda:ui.picture(k)) if k else None)
+                world.begin()
                 again=0;first=False;closing=time.monotonic()+5   # the menu makes room
         if text is not None and text!=ui.message:ui.message=text;ui.changed.set()
         if close:print('Game loads, menu closes' if game.began else 'Game ready',flush=True);again=0;first=False;closing=time.monotonic()+5
@@ -344,8 +342,7 @@ def main():
             oldrec=rec
         elif quest and opened:ui.changed.clear()
         else:ui.awake.clear()
-        moves=world.tick(time.monotonic()) if world else False
-        time.sleep(.004 if (visible and ui.moving) or (opened and ui.bar[3]) else .02 if moves else .03 if visible or (quest and opened) else .12)   # quick while something fades or grows
+        time.sleep(.004 if (visible and ui.moving) or (opened and ui.bar[3]) else .03 if visible or (quest and opened) else .12)   # quick while something fades or grows
     api.end_eye_test()
     if world:world.end()
 if __name__=='__main__':
