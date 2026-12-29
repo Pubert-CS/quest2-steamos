@@ -17,7 +17,7 @@ Everything added lives in a single Android boot image that goes on the **boot pa
 | Headset  | Status |
 | -------- | ------ |
 | Quest 2  | Supported. Everything below is about this headset unless it says otherwise |
-| Quest 3S | In development on the [`3S` branch](https://github.com/Pubert-CS/quest2-steamos/tree/3S). SteamOS starts from memory for testing; there is nothing to install yet |
+| Quest 3S | In development, in the same source code. SteamOS starts from memory for testing, with its disk on a PC; there is nothing to install yet. What works: [docs/Quest3S-Drivers.md](docs/Quest3S-Drivers.md) |
 
 **The boot images here are for the Quest 2 only.** Do not flash them on another headset.
 
