@@ -38,7 +38,7 @@ Opening one closes the other. Without a PC both open the headset's menu, as alwa
 
 - **Colour fringes near the edge of the lenses:** with PC VR switched on, SteamVR on the headset corrects the lenses for all colours alike instead of red, green and blue separately. Its colour conversion for the PC's picture only exists in that mode; without it the picture is purple.
 - **No sound:** check the headset's volume first (volume buttons).
-- **Play area:** the PC gets a made-up play area of 4 x 4 m around the headset's origin, because SteamVR on the PC doesn't start a headset without one. **It doesn't know your walls.**
+- **Play area:** the headset driver no longer supplies a made-up play area or collision bounds; SteamVR-native room setup on the headset remains available, and the driver logs room calibration as uncalibrated. Experimental file-driven calibration is gated out of production builds. **It doesn't know your walls.** Whether PC VR activates on real hardware without a synthetic play area is unknown: the tests below used the removed fake bounds, so activation with no synthetic bounds has not been verified.
 - **Security:** while PC VR is switched on, Steam on the headset opens its debug port (8080, on the headset itself only). Every program on the headset can control Steam through it.
 
 ## How it works
@@ -51,7 +51,7 @@ Opening one closes the other. Without a PC both open the headset's menu, as alwa
 | `libq2vdec.so` | Lets Valve's client, written for the mainline Linux video decoder interface, use the Quest's decoder (`msm_vidc`). Also starts a new decoder session underneath when the size changes or the decoder's firmware crashes; Valve's client doesn't notice. Also hides Wi-Fi from the client while the cable is used, and gives it a 32 MB receive buffer (2 MB overflowed) |
 | `q2vrtest` | With the setting: SteamVR's `enableSimplifiedShaders` and `enableAchromaticDistortion`, and two lens shaders of our own. The PC's video reaches SteamVR as raw YCbCr with the sharp middle beside the coarse whole; only the lens shader turns that into a picture |
 | `q2pcvr.frag` | Those two shaders. SteamVR's own ones make the picture too bright (gamma applied twice), and purple behind an open menu. Replaced only when SteamVR's files are the versions we know, and put back when the setting is off |
-| `driver_q2hmd.so` | With the setting: frame rate and play area as the PC wants them. During a stream (`/dev/shm/q2pcvr.on`) SteamVR doesn't get the two menu buttons |
+| `driver_q2hmd.so` | With the setting: frame rate as the PC wants them. During a stream (`/dev/shm/q2pcvr.on`) SteamVR doesn't get the two menu buttons. It supplies no made-up play area or collision bounds |
 | `q2vrdash` | During a stream: the two menu buttons. The PC's menu is opened by a message to Valve's client (`remote_dashboard_toggle`). That client also opens the PC's menu whenever the headset's opens; `q2vrdash` closes it again |
 | `libq2vrdisplay.so` | Lets go of shared textures nobody uses any more. SteamVR's compositor keeps every one for good; with the decoder's pictures, the headset ran out of memory after a few streams. `/var/lib/q2/nofdclean` switches this off |
 
@@ -59,7 +59,7 @@ Decoder test: `image/src/pcvr/test_q2vdec.c` (run on the headset, with random re
 
 ## What was tested
 
-On one Quest 2 with a Windows 11 PC, a USB 2 connection (480 Mbit/s), 72 Hz, **with the headset lying on a desk**:
+On one Quest 2 with a Windows 11 PC, a USB 2 connection (480 Mbit/s), 72 Hz, **with the headset lying on a desk** (these runs used the driver's old made-up 4 x 4 m play area; the current driver supplies no synthetic bounds, so PC VR activation without them remains unknown on hardware):
 
 - Starts by itself after a cold boot, after plugging in, with SteamVR closed on the PC, and with Wi-Fi off.
 - The PC sees the headset with live head poses (about 400 a second) and two tracked controllers.
@@ -75,4 +75,4 @@ On one Quest 2 with a Windows 11 PC, a USB 2 connection (480 Mbit/s), 72 Hz, **w
 
 **A loose or worn cable** shows as stutter with short drop-outs: `dmesg | grep USB_STATE` then lists many `DISCONNECTED` lines. Seen here with a connection that only ran at USB 2 speed. Plug it in again, or use another cable or port.
 
-**Not tested:** anything seen through the lenses since desk-442, a game, buttons, sticks and vibration on the PC, sound and microphone by ear, sleep during a stream, 90 Hz, Windows 10, and the delay from movement to picture.
+**Not tested:** anything seen through the lenses since desk-442, a game, buttons, sticks and vibration on the PC, sound and microphone by ear, sleep during a stream, 90 Hz, Windows 10, the delay from movement to picture, and PC VR activation without synthetic play area bounds.

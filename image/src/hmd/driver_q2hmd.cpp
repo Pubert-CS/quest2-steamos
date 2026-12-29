@@ -993,7 +993,17 @@ static int ipd_file()
 	int v = 0; for (long i = 0; i < n && b[i] >= '0' && b[i] <= '9'; i++) v = v * 10 + (b[i] - '0');
 	return v >= 50 && v <= 80 ? v : 0;
 }
-// ---- room calibration / SteamVR Chaperone (NOT Meta Guardian) ------------------------------------------------
+// ---- experimental q2room calibration / SteamVR Chaperone (NOT Meta Guardian) --------------------------------
+// GATED OUT OF PRODUCTION AT COMPILE TIME. Enable only for validation builds with
+// -DQ2HMD_EXPERIMENTAL_ROOM_CALIBRATION=1; no runtime file or environment switch can enable it.
+// Not production-safe yet: review found inconsistent standing/setup transforms, an unverified floor, no trustworthy
+// calibration producer and missed relocalisation. Production builds compile out the q2room reader, writer, session
+// interface, polling and geometry publication; they publish no driver-provided Chaperone property, leave ordinary
+// SteamVR-native room setup available, and log honest uncalibrated status.
+#ifndef Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
+#define Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION 0
+#endif
+#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
 // A driver-provided Chaperone is only honest when it describes a calibrated room in the current tracking frame.
 // This driver does not invent walls or a play area: without a valid current-session calibration it sets no
 // Prop_DriverProvidedChaperoneJson_String, leaving SteamVR's own room setup available, and logs "uncalibrated".
@@ -1237,6 +1247,7 @@ static void eraseVal(PropertyContainerHandle_t c, ETrackedDeviceProperty p)
 	PropertyWrite_t w = {}; w.prop = p; w.writeType = PropertyWrite_Erase;
 	g_props->WritePropertyBatch(c, &w, 1);
 }
+#endif // Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
 
 // PollWorn: more than 0.12 degrees, or 2 mm, within a second is a head (half angle squared; metres squared).  Measured on a
 // table with a game loading: 6.8e-8 and 1.2e-6
@@ -1293,6 +1304,7 @@ public:
 		int fd = open("/var/lib/q2/pcvr", 0), pc = fd >= 0; if (pc) close(fd);
 		if (pc) setVal<float>(c, Prop_DisplayAvailableFrameRates_Float_Array, (float)envi("Q2VR_HZ", 72), k_unFloatPropertyTag);
 	}
+#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
 	bool room_have_prop = false; char room_json[4096] = { 0 }; char room_reason[200] = { 0 };
 	uint64_t room_pub_token = 0; uint32_t room_pub_epoch = 0; int room_pub_src = -1;
 	void RoomInit()
@@ -1365,6 +1377,15 @@ public:
 			Log("q2hmd: room calibration: %s\n", reason);
 		}
 	}
+#else
+	// Production build: no experimental file-based calibration is compiled in, no q2room files are read or written,
+	// no driver-provided Chaperone/collision geometry is published, and ordinary SteamVR-native room setup stays
+	// available. Report the uncalibrated state honestly once at Activate.
+	void RoomInit()
+	{
+		Log("q2hmd: room calibration: uncalibrated (experimental file-based room calibration is disabled in production builds; no driver-provided Chaperone or collision geometry); SteamVR-native room setup left available\n");
+	}
+#endif
 	// Is the headset worn?  Without an answer SteamVR takes a head held still for a few seconds as "nobody there": games lost
 	// their focus, and with it the controllers.  A worn head always sways a little: worn = moved in the last 60 s.
 	// Q2VR_WORN=0: not reported, as before.
@@ -1563,7 +1584,9 @@ public:
 		VREvent_t ev;
 		while (g_host->PollNextEvent(&ev, sizeof ev)) if (ev.eventType == VREvent_Input_HapticVibration) vibrate(ev.data.hapticVibration);
 		if (++frames % 900 == 1) Log("q2hmd: RunFrame %d\n", frames);
+#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
 		if (frames % 10 == 0 && hmd) hmd->RoomPoll();
+#endif
 		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); pred_poll(); vel_poll(); }
 		if (frames % 90 == 0 && hmd) hmd->PollWorn();
 		// q2vrtest touches /dev/shm/q2ctl-go once vrserver has answered Steam's SetActionManifestPath (fallback: ~90 s)

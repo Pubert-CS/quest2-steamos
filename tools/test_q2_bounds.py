@@ -1,19 +1,199 @@
 #!/usr/bin/env python3
-"""PC check of the driver's room calibration / SteamVR Chaperone handling:
-python tools/test_q2_bounds.py [driver_q2hmd.cpp]
-Compiles driver_q2hmd.cpp for this computer with mocked shared memory, files, properties and log, then checks:
+"""PC check of q2hmd's production room-calibration safety, with the experimental path kept separate:
+  python tools/test_q2_bounds.py [driver_q2hmd.cpp]                    # default: production path only
+  python tools/test_q2_bounds.py --experimental [driver_q2hmd.cpp]     # compile-time-gated experiment only
+
+Default (production) compiles driver_q2hmd.cpp with the normal production build flags (no experimental define),
+mocks shared memory, files, properties and logs, and checks that with a valid-looking /dev/shm/q2room file present:
+- no q2room/q2room.session file is opened, read, mmap'd, truncated or written (no runtime activation via files);
+- no driver-provided Chaperone/collision geometry or universe property is set or erased, even after Meta/fallback
+  pose changes;
+- honest "uncalibrated" status is logged leaving SteamVR-native room setup available, with no calibration claims;
+- the compiled production driver object and image/prebuilt/driver_q2hmd.so contain no experimental
+  q2room/Chaperone geometry strings, and PC VR's requested display frame-rate property still works.
+
+The experimental block is compiled out of production because it is not production-safe (inconsistent standing/setup
+transforms, unverified floor, no trustworthy producer, missed relocalisation).  Its old harness runs only with
+--experimental, compiling with -DQ2HMD_EXPERIMENTAL_ROOM_CALIBRATION=1 (the gate cannot be enabled by files/env):
 - with no valid current-session room calibration the driver publishes no Chaperone JSON and logs "uncalibrated";
 - a calibration is accepted only on the current-session token while Meta 6DoF tracking is active;
-- the generated chaperone_info JSON has honest play_area, standing/seated/setup_standing2 transforms and rotated
-  wall geometry (no fabricated 2x2/4x4/20x20 room);
+- the generated chaperone_info JSON has play_area, standing/seated/setup_standing2 transforms and rotated walls;
 - malformed, oversized, non-finite, out-of-range and stale calibrations are rejected;
 - a Meta pose-stream restart and a switch to the 3DoF fallback invalidate an applied calibration and remove the
   property; writing a new calibration with the new session token recovers; removing the file makes it uncalibrated.
 """
 import json, math, os, re, shutil, subprocess, sys, tempfile
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DRV = sys.argv[1] if len(sys.argv) > 1 else 'image/src/hmd/driver_q2hmd.cpp'
+EXPERIMENTAL = '--experimental' in sys.argv[1:]
+ARGS = [a for a in sys.argv[1:] if a != '--experimental']
+DRV = ARGS[0] if ARGS else 'image/src/hmd/driver_q2hmd.cpp'
 clang = shutil.which('clang++') or shutil.which('g++') or sys.exit('needs clang++ or g++')
+
+if not EXPERIMENTAL:
+    PROD_MOCK = r'''
+#include <stddef.h>
+extern "C" int strcmp(const char *, const char *);
+extern "C" int printf(const char *, ...);
+static unsigned char pose_shm[4096], session_shm[4096], room_buf[4096];
+static int room_len, room_pos; static bool room_present;
+static long long vt = 1000000000000LL;
+static const long long RT = 1798545600LL;
+static int opens_room, opens_session, opens_pcvr, writes_room, writes_session;
+static int reads_room, mmaps_session, truncates_session;
+static int prop_writes, prop_chap_sets, prop_chap_erases, prop_uni_sets, prop_uni_erases, prop_rate_sets;
+static float prop_rate_value = -1.0f;
+extern "C" {
+int t_open(const char *p, int flags, ...) {
+	if (!strcmp(p, "/dev/shm/q2pose")) return 5;
+	if (!strcmp(p, "/dev/shm/q2room")) { opens_room++; if (flags & 3) writes_room++; if (!room_present) return -1; room_pos = 0; return 6; }
+	if (!strcmp(p, "/dev/shm/q2room.session")) { opens_session++; if (flags & 3) writes_session++; return 7; }
+	if (!strcmp(p, "/var/lib/q2/pcvr")) { opens_pcvr++; return 8; }
+	return -1;
+}
+int t_close(int) { return 0; }
+long long t_read(int fd, void *b, unsigned long long n) {
+	if (fd == 6) { reads_room++; int left = room_len - room_pos; if (left <= 0) { room_pos = room_len; return 0; }
+		int take = (int)n < left ? (int)n : left; for (int i = 0; i < take; i++) ((char *)b)[i] = (char)room_buf[room_pos + i]; room_pos += take; return take; }
+	return -1;
+}
+void *t_mmap(void *, size_t, int, int, int fd, long long) {
+	if (fd == 5) return pose_shm;
+	if (fd == 7) { mmaps_session++; return session_shm; }
+	return (void *)-1;
+}
+int t_ftruncate(int fd, long long) { if (fd == 7) truncates_session++; return 0; }
+int t_nanosleep(const q2ts *t, q2ts *) { vt += t->tv_sec * 1000000000LL + t->tv_nsec; return 0; }
+int t_clock(int which, q2ts *t) {
+	if (which == 0) { t->tv_sec = RT; t->tv_nsec = 0; }
+	else { t->tv_sec = vt / 1000000000LL; t->tv_nsec = vt % 1000000000LL; }
+	return 0;
+}
+int t_pthread(q2thread *, const void *, void *(*)(void *), void *) { return 0; }
+int t_sched(int, int, const q2sched *) { return 0; }
+}
+struct Props : IVRProperties {
+	ETrackedPropertyError ReadPropertyBatch(PropertyContainerHandle_t, PropertyRead_t *, uint32_t) override { return TrackedProp_Success; }
+	ETrackedPropertyError WritePropertyBatch(PropertyContainerHandle_t, PropertyWrite_t *b, uint32_t n) override {
+		for (uint32_t i = 0; i < n; i++) {
+			prop_writes++;
+			if (b[i].prop == Prop_DriverProvidedChaperoneJson_String) {
+				if (b[i].writeType == PropertyWrite_Set) prop_chap_sets++;
+				else if (b[i].writeType == PropertyWrite_Erase) prop_chap_erases++;
+			} else if (b[i].prop == Prop_CurrentUniverseId_Uint64) {
+				if (b[i].writeType == PropertyWrite_Set) prop_uni_sets++;
+				else if (b[i].writeType == PropertyWrite_Erase) prop_uni_erases++;
+			} else if (b[i].prop == Prop_DisplayAvailableFrameRates_Float_Array && b[i].writeType == PropertyWrite_Set) {
+				prop_rate_sets++; if (b[i].pvBuffer) prop_rate_value = *(const float *)b[i].pvBuffer;
+			}
+		}
+		return TrackedProp_Success;
+	}
+	const char *GetPropErrorNameFromEnum(ETrackedPropertyError) override { return ""; }
+	PropertyContainerHandle_t TrackedDeviceToPropertyContainer(TrackedDeviceIndex_t) override { return 1; }
+};
+static Props props;
+struct LogSink : IVRDriverLog { void Log(const char *s) override { printf("LOG|%s", s); } };
+static LogSink logsink;
+static void put_pose(bool meta, uint32_t ctr, double t) {
+	static uint32_t seq = 2;
+	volatile uint32_t *s = (volatile uint32_t *)pose_shm;
+	seq += 2; *s = seq;
+	double *d = (double *)(pose_shm + 8);
+	d[0] = 1; d[1] = d[2] = d[3] = 0; d[4] = t; d[5] = d[6] = d[7] = 0;
+	double *mp = (double *)(pose_shm + 72); mp[0] = 0.1; mp[1] = 1.6; mp[2] = -0.2;
+	double *mv = (double *)(pose_shm + 112); mv[0] = mv[1] = mv[2] = 0;
+	*(uint32_t *)(pose_shm + 96) = meta ? 0x4154454d : 0;
+	*(uint32_t *)(pose_shm + 100) = ctr;
+	*(double *)(pose_shm + 104) = t;
+	*(uint32_t *)(pose_shm + 256) = 0; *(uint32_t *)(pose_shm + 384) = 0;
+}
+static void put_room(const char *s) {
+	int n = 0; while (s[n] && n < (int)sizeof room_buf) { room_buf[n] = (unsigned char)s[n]; n++; }
+	room_len = n; room_present = true;
+}
+'''
+    PROD_MAIN = r'''
+int main() {
+	g_log = &logsink; g_props = &props;
+	Q2Hmd hm; hm.id = 0; hm.cont = 1;
+	// A tempting valid-looking experimental calibration file is present the whole time.
+	put_room("q2room 1\nsession 0123456789abcdef\ncenter 0.5 -0.25\nsize 4.2 3.6\nyaw_deg -30\nfloor -0.1\nheight 2.2\nend\n");
+	printf("STEP init\n");
+	hm.RoomInit();
+	int base_prop = prop_writes;
+	put_pose(true, 100, vt * 1e-9); hm.GetPose();
+	printf("STEP meta\n"); hm.RoomInit();
+	put_pose(true, 1, vt * 1e-9); hm.GetPose();
+	printf("STEP restart\n"); hm.RoomInit();
+	put_pose(false, 0, vt * 1e-9); hm.GetPose();
+	printf("STEP fallback\n"); hm.RoomInit();
+	put_pose(true, 50, vt * 1e-9); hm.GetPose();
+	printf("STEP meta_again\n"); hm.RoomInit();
+	printf("COUNTS room_open=%d room_write=%d room_read=%d session_open=%d session_write=%d session_mmap=%d session_trunc=%d\n",
+	       opens_room, writes_room, reads_room, opens_session, writes_session, mmaps_session, truncates_session);
+	printf("PROPS delta=%d chap_set=%d chap_erase=%d uni_set=%d uni_erase=%d\n",
+	       prop_writes - base_prop, prop_chap_sets, prop_chap_erases, prop_uni_sets, prop_uni_erases);
+	int pre_pcvr = prop_writes;
+	printf("STEP pcvr\n");
+	hm.pc_props(1);
+	printf("PCVR open=%d rate_sets=%d rate=%.3f writes=%d\n", opens_pcvr, prop_rate_sets, prop_rate_value, prop_writes - pre_pcvr);
+	return 0;
+}
+'''
+    drv = open(DRV, encoding='utf-8').read()
+    if '#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION' not in drv or 'SteamVR-native room setup left available' not in drv:
+        sys.exit('driver changed: compile-time room calibration gate not found in ' + DRV)
+    if 'ROOM("10.0")' in drv or '4 x 4 m for PC VR' in drv:
+        sys.exit('driver still fabricates a room')
+    drv = re.sub(r'void \*operator new.*?\n(void operator delete.*?\n)+', '', drv).replace('extern "C" void __cxa_pure_virtual() {}', '')
+    drv = re.sub(r'\blong\b(?! long)(?<!long long)', 'long long', drv)
+    for a, b in {'open': 't_open', 'close': 't_close', 'read': 't_read', 'mmap': 't_mmap', 'ftruncate': 't_ftruncate',
+                 'nanosleep': 't_nanosleep', 'clock_gettime': 't_clock', 'pthread_create': 't_pthread',
+                 'sched_setscheduler': 't_sched'}.items():
+        drv = re.sub(r'\b%s\(' % a, b + '(', drv)
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, 'bounds_prod.cpp')
+        drv_only = os.path.join(d, 'driver_prod_only.cpp')
+        obj = os.path.join(d, 'driver_prod_only.o')
+        exe = os.path.join(d, 'bounds_prod' + ('.exe' if os.name == 'nt' else ''))
+        open(drv_only, 'w', encoding='utf-8').write(drv)
+        open(src, 'w', encoding='utf-8').write(drv + '\n' + PROD_MOCK + '\n' + PROD_MAIN)
+        # Same production compile: no Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION define.
+        subprocess.run([clang, '-O2', '-w', '-std=c++17', '-Iimage/src/hmd', '-c', drv_only, '-o', obj], check=True)
+        driver_bytes = open(obj, 'rb').read()
+        args = [clang, '-O2', '-w', '-std=c++17', '-Iimage/src/hmd', src, '-o', exe]
+        if os.name != 'nt': args.append('-lm')
+        subprocess.run(args, check=True)
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        out = r.stdout
+    if r.returncode != 0:
+        sys.exit((out + r.stderr).strip() or 'production bounds test failed')
+    logs, counts, props, pcvr = [], {}, {}, {}
+    for line in out.splitlines():
+        if line.startswith('LOG|'): logs.append(line[4:])
+        elif line.startswith('COUNTS '): counts = dict(kv.split('=') for kv in line.split()[1:])
+        elif line.startswith('PROPS '): props = dict(kv.split('=') for kv in line.split()[1:])
+        elif line.startswith('PCVR '): pcvr = dict(kv.split('=') for kv in line.split()[1:])
+    for k in ('room_open', 'room_write', 'room_read', 'session_open', 'session_write', 'session_mmap', 'session_trunc'):
+        assert k in counts and int(counts[k]) == 0, ('production touched q2room/session files', k, counts, out)
+    for k in ('delta', 'chap_set', 'chap_erase', 'uni_set', 'uni_erase'):
+        assert k in props and int(props[k]) == 0, ('production wrote room/Chaperone properties', k, props, out)
+    assert any('uncalibrated' in l and 'experimental file-based room calibration is disabled in production' in l
+               and 'no driver-provided Chaperone or collision geometry' in l
+               and 'SteamVR-native room setup left available' in l for l in logs), logs
+    assert all('calibrated session' not in l for l in logs), logs
+    assert all('Guardian' not in l for l in logs), logs
+    assert int(pcvr.get('open', 0)) == 1 and int(pcvr.get('rate_sets', 0)) == 1 and abs(float(pcvr.get('rate', -1)) - 72.0) < 1e-3 and int(pcvr.get('writes', 0)) == 1, (pcvr, out)
+    needles = (b'q2room', b'q2room_session', b'chaperone_info', b'collision_bounds', b'setup_standing2')
+    for n in needles:
+        assert n not in driver_bytes, ('production driver object contains experimental string', n)
+    prebuilt = 'image/prebuilt/driver_q2hmd.so'
+    if os.path.exists(prebuilt):
+        pb = open(prebuilt, 'rb').read()
+        for n in needles:
+            assert n not in pb, ('production prebuilt contains experimental string', n)
+    print('ok: production path ignores /dev/shm/q2room, publishes no collision geometry, logs honest uncalibrated status, keeps PCVR Hz')
+    sys.exit(0)
 
 MOCK = r'''
 #include <stddef.h>
@@ -263,7 +443,7 @@ with tempfile.TemporaryDirectory() as d:
     src = os.path.join(d, 'bounds.cpp')
     exe = os.path.join(d, 'bounds' + ('.exe' if os.name == 'nt' else ''))
     open(src, 'w', encoding='utf-8').write(drv + '\n' + MOCK + '\n' + MAIN)
-    args = [clang, '-O1', '-w', '-std=c++17', '-Iimage/src/hmd', src, '-o', exe]
+    args = [clang, '-O1', '-w', '-std=c++17', '-DQ2HMD_EXPERIMENTAL_ROOM_CALIBRATION=1', '-Iimage/src/hmd', src, '-o', exe]
     if os.name != 'nt': args.append('-lm')
     subprocess.run(args, check=True)
     r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
@@ -395,5 +575,5 @@ for l in logs:
     if 'Guardian' in l: assert 'not Meta Guardian' in l, l
 src_text = open(DRV, encoding='utf-8').read()
 assert 'room calibration: uncalibrated' in src_text or 'uncalibrated:' in src_text
-print('bounds geometry ok; rejected invalid/stale/fallback inputs; uncalibrated logs and session rotation ok')
-print('ok')
+print('experimental bounds geometry ok; rejected invalid/stale/fallback inputs; uncalibrated logs and session rotation ok')
+print('ok (experimental only; not production-safe)')
