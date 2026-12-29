@@ -48,6 +48,13 @@ ln -s $G/functions/acm.usb0 $G/configs/c.1/
 echo "$UDC" > $G/UDC && { L "serial console on $UDC"; led green; }
 mdev -s
 
+# The GPU, when the image has its drivers and firmware (our own kernel). After the console: it is not needed for that.
+mount -t debugfs debugfs /sys/kernel/debug
+if [ -e /lib/firmware/a740v3_sqe.fw ]; then
+  for m in nvmem_qfprom gpucc-anorak log_gpu_error msm_kgsl; do insmod /lib/modules/$m.ko; done
+  mdev -s; L "GPU: $(cat /sys/class/kgsl/kgsl-3d0/gpu_model || echo none)"
+fi
+
 # What stock Quest OS hides from a non-root shell: /tmp/report.tgz (over serial: base64 /tmp/report.tgz)
 mkdir /tmp/report; cd /tmp/report
 cp /sys/firmware/fdt fdt.dtb

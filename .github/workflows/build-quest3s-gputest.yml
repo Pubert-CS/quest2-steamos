@@ -1,0 +1,62 @@
+name: build-quest3s-gputest
+
+# GPU test files for the Quest 3S RAM test image (quest3s/pack_ramtest.py --add q3sgputest.tar.gz): the port's Mesa
+# (image/prebuilt/q2gpu.tar.gz, it knows the Adreno 740v3), q2gputest, vulkaninfo and glmark2, with the glibc libraries they
+# need, because the RAM test runs on Alpine (musl). On the headset: gpu q2gputest, gpu q2gputest show, gpu vulkaninfo.
+
+on:
+  workflow_dispatch:
+  # a workflow that is not on the default branch yet can only be started by a push
+  push:
+    branches: ['3S']
+    paths: ['.github/workflows/build-quest3s-gputest.yml', 'tools/q2gputest.c', 'image/prebuilt/q2gpu.tar.gz']
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the libraries and test programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev libdrm-dev libgbm-dev libegl-dev libgles-dev libvulkan-dev \
+            libx11-xcb1 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 libxcb-sync1 libxcb-randr0 libxcb-shm0 libxcb-keysyms1 \
+            libxshmfence1 libwayland-client0 libexpat1 libzstd1 zlib1g vulkan-tools glmark2-es2-drm
+
+      - name: Build and collect
+        run: |
+          S="$PWD/stage"; P=/opt/q2gpu
+          mkdir -p "$S/opt/q3ssys/lib" "$S/opt/q3ssys/bin" "$S/lib" "$S/usr/bin" "$S/usr/share"
+          sudo tar -C / -xzf image/prebuilt/q2gpu.tar.gz
+          gcc -O2 -Wall -Wextra -Werror -o "$S/opt/q3ssys/bin/q2gputest" tools/q2gputest.c $(pkg-config --cflags libdrm) \
+            -L $P/lib -lgbm -lEGL -lGLESv2 -lvulkan -ldrm
+          cp "$(command -v vulkaninfo)" "$(command -v glmark2-es2-drm)" "$S/opt/q3ssys/bin/"
+          cp -rL /usr/share/glmark2 "$S/usr/share/"
+          LD_LIBRARY_PATH=$P/lib ldd "$S"/opt/q3ssys/bin/* $P/lib/*.so.* $P/lib/libvulkan_freedreno.so $P/lib/libgallium*.so \
+            $P/lib/gbm/*.so > ldd.txt
+          ! grep "not found" ldd.txt
+          awk '$2 == "=>" && $3 ~ "^/" && $3 !~ "^/opt/" { print $3 }' ldd.txt | sort -u | xargs -I{} cp -L {} "$S/opt/q3ssys/lib/"
+          cp -L /lib/ld-linux-aarch64.so.1 "$S/opt/q3ssys/lib/"
+          ln -s /opt/q3ssys/lib/ld-linux-aarch64.so.1 "$S/lib/"
+          cp -a $P "$S/opt/"; rm -rf "$S/opt/q2gpu/include" "$S/opt/q2gpu/bin" "$S/opt/q2gpu/q2gpu-mesa.diff"
+          cat > "$S/usr/bin/gpu" <<'E'
+          #!/bin/sh
+          # gpu <program> [args]: run a program from /opt/q3ssys/bin on the port's Mesa
+          P=/opt/q2gpu
+          export VK_ICD_FILENAMES=$P/share/vulkan/icd.d/freedreno_icd.aarch64.json LIBGL_DRIVERS_PATH=$P/lib/dri GBM_BACKENDS_PATH=$P/lib/gbm
+          export __EGL_VENDOR_LIBRARY_FILENAMES=$P/share/glvnd/egl_vendor.d/50_mesa.json XDG_RUNTIME_DIR=/tmp HOME=/tmp
+          export PATH=/opt/q3ssys/bin:$PATH LD_LIBRARY_PATH=$P/lib:/opt/q3ssys/lib
+          exec "$@"
+          E
+          chmod 755 "$S/usr/bin/gpu"
+          tar -C "$S" -czf q3sgputest.tar.gz .
+          ls -l q3sgputest.tar.gz; ls "$S/opt/q3ssys/lib" | tr '\n' ' '; du -sh "$S"/*/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: q3sgputest
+          path: q3sgputest.tar.gz
+          if-no-files-found: error
+          retention-days: 30

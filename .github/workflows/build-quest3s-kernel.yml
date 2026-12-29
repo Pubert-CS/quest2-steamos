@@ -16,6 +16,7 @@ on:
       - 'config/steamos.fragment'
       - 'config/ramonly.fragment'
       - 'scripts/kernel-config.sh'
+      - 'patches/q3s-*.patch'
 
 concurrency:
   group: quest3s-kernel-${{ github.ref }}
@@ -51,6 +52,8 @@ jobs:
           git fetch --depth 1 origin "$KERNEL_COMMIT"
           git checkout -q FETCH_HEAD
           git log -1 --format='%H %cd %s'
+          # dma-buf sync_file ioctls (v6.0 backport): implicit sync between Turnip/zink, compositors and the display
+          git apply -v ../patches/q3s-*.patch
 
       - name: Cache AOSP clang
         id: clangcache

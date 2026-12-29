@@ -60,7 +60,7 @@ def test_pack():
     ours = zlib.decompress(r[len(first):], 31)
     assert ours[:6] == b"070701" and b"init\0" in ours and b"#!/bin/sh\n" in ours and b"TRAILER!!!" in ours
     own = kernel[:60] + b"Linux version 5.10-x (me)" + b"\0" * 9000
-    img = p.pack(bytes(stock) + kernel.ljust(p.up(len(kernel)), b"\0"), bytes(base) + b"k".ljust(4096, b"\0") + rd, b"i", own, [("a.ko", b"AAA")])
+    img = p.pack(bytes(stock) + kernel.ljust(p.up(len(kernel)), b"\0"), bytes(base) + b"k".ljust(4096, b"\0") + rd, b"i", own, [("lib/modules/a.ko", b"AAA", 0o100644)])
     ksz, rsz = struct.unpack_from("<II", img, 8)
     assert img[4096:4096 + ksz] == own and files(img) == {"init": b"i", "lib/modules/a.ko": b"AAA"}
 
@@ -87,8 +87,13 @@ def test_built():
             with tarfile.open(d + "/m.tar.gz", "w:gz") as t:
                 data = b"\0vermagic=" + ver + b" SMP\0"; i = tarfile.TarInfo("lib/modules/5/k/a.ko"); i.size = len(data)
                 t.addfile(i, io.BytesIO(data))
-            try: assert p.built(d + "/Image", d + "/m.tar.gz")[1] == [("a.ko", data)] and good
+            try: assert p.built(d + "/Image", d + "/m.tar.gz")[1] == [("lib/modules/a.ko", data, 0o100644)] and good
             except AssertionError: assert not good
+        with tarfile.open(d + "/x.tar.gz", "w:gz") as t:
+            for n, kind, data, link in (("./opt", tarfile.DIRTYPE, b"", ""), ("./opt/x", tarfile.REGTYPE, b"hi", ""), ("./opt/y", tarfile.SYMTYPE, b"", "x")):
+                i = tarfile.TarInfo(n); i.type, i.size, i.mode, i.linkname = kind, len(data), 0o755, link
+                t.addfile(i, io.BytesIO(data))
+        assert p.unpacked(d + "/x.tar.gz") == [("opt", b"", 0o40755), ("opt/x", b"hi", 0o100755), ("opt/y", b"x", 0o120777)]
 
 
 def load(order, deps):
