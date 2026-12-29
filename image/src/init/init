@@ -1731,10 +1731,11 @@ rm -f /tmp/q2steam-stopping
        echo "\$(date +%T) audio: could not add the silent output"; fi ) >> /tmp/q2audio.txt 2>&1 &
 # desk-267: like the Steam Frame - SteamVR starts first and Steam launches straight into VR mode (before: Steam started
 # flat, SteamVR waited for it, then Steam restarted in VR mode and attached ~40 s later).  With autostart on, the first
-# launch waits up to 60 s for SteamVR to be running.
+# launch waits up to 90 s for SteamVR to be running: q2-vr.service's pose-wait drop-in may keep q2vrd from writing
+# /tmp/q2vr/state for up to 80 s before it starts (the helper fails open below systemd's 90 s timeout).
 if [ ! -e /var/lib/q2/noautostart ] && ! grep -q q2_vrauto=0 /proc/cmdline; then
   # desk-438: longer (4 min) while SteamVR is starting: a Steam launched flat then quits as soon as SteamVR is there
-  w=0; while S="\$(cat /tmp/q2vr/state 2>/dev/null)"; [ "\$S" != running ] && { [ \$w -lt 60 ] || { [ "\$S" = starting ] && [ \$w -lt 240 ]; }; }; do sleep 1; w=\$((w+1)); done
+  w=0; while S="\$(cat /tmp/q2vr/state 2>/dev/null)"; [ "\$S" != running ] && { [ \$w -lt 90 ] || { [ "\$S" = starting ] && [ \$w -lt 240 ]; }; }; do sleep 1; w=\$((w+1)); done
   echo "[\$(date '+%F %T')] q2: waited \${w}s for SteamVR before the first Steam launch (state: \$(cat /tmp/q2vr/state 2>/dev/null))" >> /tmp/q2steam-exits.log
 fi
 k=0; q=0
@@ -3080,6 +3081,11 @@ if [ -f $S/pid ] && kill -0 "$(cat $S/pid)" 2>/dev/null; then L "already running
 echo $$ > $S/pid; echo starting > $S/state; rm -f $S/stop $S/start
 U=steamos; id $U >/dev/null 2>&1 || U=deck
 HOMED=$(getent passwd $U | cut -d: -f6); UIDN=$(id -u $U); SD="$HOMED/.local/share/Steam"
+# q2vrtest runs as root, but missing Steam/SteamVR user directories and managed files belong to $U:
+# creating ~/.local/share/Steam as root made q2steam's unpack fail (Permission denied), and recursive
+# chown touched existing user files.  Existing directories are left as they are (no recursive chown).
+as_user() { runuser -u "$U" -- "$@"; }
+user_write() { as_user sh -c 'cat > "$1"' _ "$1"; }
 VR=/opt/steamvr; B=$VR/bin/linuxarm64
 [ -x $B/vrserver ] || { L "no $B/vrserver - nothing to test"; exit 1; }
 # driver
@@ -3095,8 +3101,8 @@ EOF
 # Vulkan layer: the Quest 2 panel as a direct-mode display for vrcompositor (Turnip/KGSL refuses VK_KHR_display itself)
 cp /usr/share/q2vr/libq2vrdisplay.so /var/lib/q2/vr/libq2vrdisplay.so 2>/dev/null || L "libq2vrdisplay.so missing"
 chmod -R a+rX /var/lib/q2/vr
-LYD="$HOMED/.local/share/vulkan/implicit_layer.d"; mkdir -p "$LYD"
-cat > "$LYD/q2vrdisplay.json" <<'LJSON'
+LYD="$HOMED/.local/share/vulkan/implicit_layer.d"; as_user mkdir -p "$LYD"
+user_write "$LYD/q2vrdisplay.json" <<'LJSON'
 { "file_format_version": "1.2.0", "layer": { "name": "VK_LAYER_Q2_vrdisplay", "type": "GLOBAL", "library_path": "/var/lib/q2/vr/libq2vrdisplay.so",
   "api_version": "1.3.0", "implementation_version": "1", "description": "Quest 2 panel as a direct-mode display for SteamVR",
   "functions": { "vkGetInstanceProcAddr": "q2vr_GetInstanceProcAddr", "vkGetDeviceProcAddr": "q2vr_GetDeviceProcAddr" },
@@ -3106,23 +3112,22 @@ cat > "$LYD/q2vrdisplay.json" <<'LJSON'
   "device_extensions": [ { "name": "VK_EXT_display_control", "spec_version": "1", "entrypoints": [ "vkDisplayPowerControlEXT", "vkRegisterDeviceEventEXT", "vkRegisterDisplayEventEXT", "vkGetSwapchainCounterEXT" ] } ],
   "enable_environment": { "Q2VR_LAYER": "1" }, "disable_environment": { "Q2VR_LAYER_DISABLE": "1" } } }
 LJSON
-chown -R $U "$HOMED/.local/share/vulkan"
 # the panel frame the layer writes into (made by the GPU desktop warp; q2blit -G scans it out)
 if [ -f /dev/shm/q2warp ] && pgrep -a -x q2blit | grep -q -- ' -G '; then chmod 666 /dev/shm/q2warp; L "panel frame /dev/shm/q2warp ready (GPU warp mode)"
 else L "the desktop is on the CPU warp: SteamVR frames will not reach the panel (Ctrl+Alt+W / q2display gpu)"; fi
 # SteamVR paths + settings for the steamos user (backups kept once)
 LOGD=/var/log/q2/vrlogs; [ -d $LOGD ] && { rm -rf $LOGD.prev; mv $LOGD $LOGD.prev; }; mkdir -p $LOGD; chown $U $LOGD   # desk-191: keep the previous run
-CFG="$SD/config"; mkdir -p "$HOMED/.config/openvr" "$CFG"
-[ -f "$HOMED/.config/openvr/openvrpaths.vrpath" ] && [ ! -f "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak" ] && cp "$HOMED/.config/openvr/openvrpaths.vrpath" "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak"
-cat > "$HOMED/.config/openvr/openvrpaths.vrpath" <<EOF
+CFG="$SD/config"; as_user mkdir -p "$HOMED/.config/openvr" "$CFG"
+[ -f "$HOMED/.config/openvr/openvrpaths.vrpath" ] && [ ! -f "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak" ] && as_user cp "$HOMED/.config/openvr/openvrpaths.vrpath" "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak"
+user_write "$HOMED/.config/openvr/openvrpaths.vrpath" <<EOF
 { "config": [ "$CFG" ], "external_drivers": [ "$D" ], "jsonid": "vrpathreg", "log": [ "$LOGD" ], "runtime": [ "$VR" ], "version": 1 }
 EOF
-[ -f "$CFG/steamvr.vrsettings" ] && [ ! -f "$CFG/steamvr.vrsettings.q2bak" ] && cp "$CFG/steamvr.vrsettings" "$CFG/steamvr.vrsettings.q2bak"
+[ -f "$CFG/steamvr.vrsettings" ] && [ ! -f "$CFG/steamvr.vrsettings.q2bak" ] && as_user cp "$CFG/steamvr.vrsettings" "$CFG/steamvr.vrsettings.q2bak"
 SSCALE=$(cat /var/lib/q2/vrscale 2>/dev/null | tr -cd 0-9.); SSCALE=${SSCALE:-1.0}   # render resolution scale (1.0 = 1440x1542 per eye; desk-140 default 0.7 so frames keep up; Ctrl+Alt+O cycles)
 # desk-396: keep what the user chose in SteamVR (environment such as Aurora, other settings): the file is rewritten from
 # the template below at every start, so the previous one is merged back afterwards for every key the template does not set
 cp -f "$CFG/steamvr.vrsettings" /tmp/q2vrsettings.prev 2>/dev/null || rm -f /tmp/q2vrsettings.prev
-cat > "$CFG/steamvr.vrsettings" <<'EOF'
+user_write "$CFG/steamvr.vrsettings" <<'EOF'
 {
   "steamvr": { "forcedDriver": "q2hmd", "activateMultipleDrivers": false, "requireHmd": true, "useFacetRenderer": @FACET@,
                "motionSmoothing": false, "enableLinuxVulkanAsync": VASYNC, "preferredRefreshRate": PREFHZ, "enableHomeApp": false, "mirrorView": 0,
@@ -3189,21 +3194,25 @@ OVLQ=$(cat /var/lib/q2/overlayq 2>/dev/null | tr -cd 0-3 | head -c 1); OVLQ=${OV
 FACETV=false; [ "$(cat /var/lib/q2/vrfacet 2>/dev/null)" = 1 ] && FACETV=true
 SYSDV=false; [ "$(cat /var/lib/q2/vrsysdistort 2>/dev/null)" = 1 ] && SYSDV=true
 SCANV=""; [ "$(cat /var/lib/q2/vrscanout 2>/dev/null)" = 1 ] && SCANV='"enableScanoutScaling": true,'
-sed -i -e "s/@FACET@/$FACETV/" -e "s/@SYSD@/$SYSDV/" -e "s/@SCANLINE@/$SCANV/" "$CFG/steamvr.vrsettings"
-sed -i -e "s/DASHMATCH/$DASHMATCH/" -e "s/OVLQ/$OVLQ/" "$CFG/steamvr.vrsettings"
+as_user sed -i -e "s/@FACET@/$FACETV/" -e "s/@SYSD@/$SYSDV/" -e "s/@SCANLINE@/$SCANV/" "$CFG/steamvr.vrsettings"
+as_user sed -i -e "s/DASHMATCH/$DASHMATCH/" -e "s/OVLQ/$OVLQ/" "$CFG/steamvr.vrsettings"
 # SteamVR looks for config/legacy_actions.json from its program folder and does not find it: every game on the older input
 # system then gets no buttons, triggers or sticks at all.
 [ -e $B/config ] || [ ! -f $VR/resources/config/legacy_actions.json ] || ln -sfn ../../resources/config $B/config
 # desk-305: like the Frame's steamvr_first_init.sh: SteamVR is the OpenXR runtime (~/.config/openxr/1/active_runtime.json
 # -> /opt/steamvr/steamxr_linuxarm64.json).  Proton's VR helper found none ("xrCreateInstance failed").
 XRJ=$(ls /opt/steamvr/steamxr_linuxarm64.json 2>/dev/null || ls /opt/steamvr/steamxr_linux*.json 2>/dev/null | head -n 1)
-if [ -n "$XRJ" ]; then mkdir -p /home/steamos/.config/openxr/1 && ln -sfn "$XRJ" /home/steamos/.config/openxr/1/active_runtime.json && chown -R 1000:1000 /home/steamos/.config/openxr 2>/dev/null; L "OpenXR runtime: $XRJ"; else L "OpenXR runtime: no steamxr json in /opt/steamvr"; fi
+if [ -n "$XRJ" ]; then as_user mkdir -p "$HOMED/.config/openxr/1" && as_user ln -sfn "$XRJ" "$HOMED/.config/openxr/1/active_runtime.json" && L "OpenXR runtime: $XRJ"; else L "OpenXR runtime: no steamxr json in /opt/steamvr"; fi
 # desk-334: touch /var/lib/q2/stayawake = SteamVR keeps rendering with nobody wearing the headset, for unattended testing
 # (frame timing measured with the headset on a desk)
+# sed -i replaces the file, so run it as $U to keep the user's settings user-owned (definition kept local here;
+# tools/q2apps/runtime.py still patches the older image's matching line).
+sed() { as_user sh -c 'sed "$@"' _ "$@"; }
 if [ -e /var/lib/q2/stayawake ] || grep -q q2_test=1 /proc/cmdline; then
   sed -i 's/^  POWERJSON$/  "power": { "pauseCompositorOnStandby": false, "turnOffScreensTimeout": 1800 },/' "$CFG/steamvr.vrsettings"
 else sed -i 's/^  POWERJSON$/  "power": { "turnOffScreensTimeout": 60 },/' "$CFG/steamvr.vrsettings"; fi   # SteamVR's 5 s stopped the picture for a head held still (it is not told that the headset is worn)
-sed -i -e "s/PREFHZ/$PREFHZ/" -e "s/SSCALE/$SSCALE/" -e "s/ACHRO/$ACHRO/" -e "s/SIMPL/$SIMPL/" -e "s/VASYNC/$VASYNC/" "$CFG/steamvr.vrsettings"
+unset -f sed
+as_user sed -i -e "s/PREFHZ/$PREFHZ/" -e "s/SSCALE/$SSCALE/" -e "s/ACHRO/$ACHRO/" -e "s/SIMPL/$SIMPL/" -e "s/VASYNC/$VASYNC/" "$CFG/steamvr.vrsettings"
 if [ -f /tmp/q2vrsettings.prev ]; then
   python3 - "$CFG/steamvr.vrsettings" /tmp/q2vrsettings.prev <<'Q2MERGE_EOF' && L "steamvr settings: kept the user's own choices from the previous file" || L "steamvr settings: merge skipped"
 import json, sys
@@ -3223,15 +3232,14 @@ fi
 L "compositor async (compute-queue late warp): $VASYNC"
 # a copy of the compositor for offline analysis (goes to the PC log drive once; ~6 MB)
 L "speed level $LVL (0 = all speed-ups; $(cat /var/lib/q2/vrlevel2 2>/dev/null | head -c 3 | sed 's/^/remembered /')): achromatic lens correction $ACHRO, simplified shaders $SIMPL"
-chown -h $U "$HOMED/.config"; chown -R $U "$HOMED/.config/openvr" "$CFG"
 # vrserver talks to the Steam client through steamclient.so in ~/.steam/sdkarm64 (missing -> "SteamAPI_Init() failed")
 SC=$(ls "$SD"/linuxarm64/steamclient.so "$SD"/steamrtarm64/steamclient.so 2>/dev/null | head -n 1)
 [ -n "$SC" ] || SC=$(find "$SD" -maxdepth 3 -name steamclient.so 2>/dev/null | xargs -r file 2>/dev/null | grep -i aarch64 | head -n 1 | cut -d: -f1)
-if [ -n "$SC" ]; then mkdir -p "$HOMED/.steam/sdkarm64"; ln -sf "$SC" "$HOMED/.steam/sdkarm64/steamclient.so"
+if [ -n "$SC" ]; then as_user mkdir -p "$HOMED/.steam/sdkarm64"; as_user ln -sf "$SC" "$HOMED/.steam/sdkarm64/steamclient.so"
   # desk-251g: this folder is also where Steam starts every GAME from (steam-launch-wrapper) - it was missing here
   SLW=$(dirname "$SC")/steam-launch-wrapper; [ -e "$SLW" ] || SLW=$(ls "$HOMED"/.local/share/Steam/linuxarm64/steam-launch-wrapper 2>/dev/null | head -n 1)
-  [ -n "$SLW" ] && [ -e "$SLW" ] && ln -sf "$SLW" "$HOMED/.steam/sdkarm64/steam-launch-wrapper" && L "Steam link: $SLW (game launcher)"
-  chown -h -R $U "$HOMED/.steam"; L "Steam link: $SC"
+  [ -n "$SLW" ] && [ -e "$SLW" ] && as_user ln -sf "$SLW" "$HOMED/.steam/sdkarm64/steam-launch-wrapper" && L "Steam link: $SLW (game launcher)"
+  L "Steam link: $SC"
 else L "no arm64 steamclient.so found under $SD - SteamVR runs without talking to Steam"; fi
 ICD=$(ls /opt/q2gl/share/vulkan/icd.d/freedreno_icd*.json 2>/dev/null | head -n 1)
 if [ -n "$Q2TU" ]; then ICD="$Q2TU"; L "gpu driver: patched Turnip $Q2TU ($(cut -c1-12 /opt/q2tu/mesa-commit.txt 2>/dev/null)), KGSL priorities ${TUPRIO:-1,1,1,8 (default)}"
@@ -11679,6 +11687,12 @@ ln -sf ../q2-vrprof.service "$NR/etc/systemd/system/multi-user.target.wants/q2-v
 # Install only the capture services here (panel, Touch shortcuts, scanout frame server); the settings and APK
 # request handlers belong to newer image features and are not enabled.  A hand-installed /opt/q2apps keeps its own.
 Q2A=${Q2APPS_BUNDLE:-/usr/share/q2vr/q2apps.tar.gz}; A=$NR/usr/lib/q2apps; W=$NR/etc/systemd/system
+Q2VR_D=$W/q2-vr.service.d; Q2VR_P=$Q2VR_D/q2-vr-pose-wait.conf
+retire_pbr_pose_wait() {
+  if [ -f "$Q2VR_P" ] && [ ! -L "$Q2VR_P" ] && [ -f "$A/q2-vr-pose-wait.conf" ] && cmp -s "$A/q2-vr-pose-wait.conf" "$Q2VR_P"; then
+    rm -f "$Q2VR_P" && log "retired PBR q2-vr pose-wait drop-in" && rmdir "$Q2VR_D" 2>/dev/null
+  fi
+}
 retire_pbr_capture() {
   for u in q2-panel.service q2-touch-tools.service q2-scanout.service; do
     if [ -f "$W/$u" ] && [ -f "$A/$u" ] && sed 's#/opt/q2apps#/usr/lib/q2apps#g' "$A/$u" | cmp -s - "$W/$u"; then
@@ -11691,6 +11705,7 @@ retire_pbr_capture() {
       rm -f "$L" && log "retired PBR link $u"
     fi
   done
+  retire_pbr_pose_wait
 }
 if [ -e $NR/opt/q2apps/panel.py ]; then
   retire_pbr_capture
@@ -11724,6 +11739,33 @@ elif [ -f "$Q2A" ]; then
       ln -sf "../$u" "$W/multi-user.target.wants/$u"
     done
     log "installed PBR capture services (q2-touch-tools, q2-scanout; q2-panel started by q2vrtest)"
+  fi
+  # q2-vr pose-wait drop-in only for normal PBR autostart.  Manual/disabled boots (noautostart, novr,
+  # q2-nosteam, kmstest, or the matching cmdline switches) must start q2vrd immediately: q2vrd clears
+  # a manual /tmp/q2vr/start request when it starts, so a pre-start wait would lose it.
+  PBR_AUTO=1
+  for f in "$NR/var/lib/q2/noautostart" "$NR/var/lib/q2/novr" "$NR/etc/q2-nosteam" "$NR/var/lib/q2/kmstest"; do
+    [ -e "$f" ] && PBR_AUTO=0
+  done
+  [ "$(getarg q2_vrauto)" = 0 ] && PBR_AUTO=0
+  [ "$(getarg q2_steam)" = 0 ] && PBR_AUTO=0
+  [ "$(getarg q2_desktop)" = 0 ] && PBR_AUTO=0
+  [ "$(getarg q2_kmstest)" = 1 ] && PBR_AUTO=0
+  if [ "$PBR_AUTO" = 1 ]; then
+    if [ -f "$A/pose_wait.py" ] && [ -f "$A/q2-vr-pose-wait.conf" ]; then
+      if [ ! -e "$Q2VR_P" ] && [ ! -L "$Q2VR_P" ]; then
+        if mkdir -p "$Q2VR_D" && cp "$A/q2-vr-pose-wait.conf" "$Q2VR_P" && chmod 644 "$Q2VR_P"; then
+          log "installed PBR q2-vr pose-wait drop-in"
+        else
+          log "q2-vr pose-wait drop-in FAILED"
+        fi
+      elif ! cmp -s "$A/q2-vr-pose-wait.conf" "$Q2VR_P"; then
+        log "kept existing q2-vr pose-wait drop-in (not overwritten)"
+      fi
+    fi
+  else
+    retire_pbr_pose_wait
+    log "q2apps pose-wait drop-in skipped (manual/disabled autostart)"
   fi
 fi
 # old test outputs that are no longer written
