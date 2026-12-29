@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'q1_on_q2'))
 import package_boot_a_power as p
+import q2apps_bundle
 pba = p.pba
 
 src, out = Path(sys.argv[1]), Path(sys.argv[2])
@@ -33,6 +34,7 @@ puts['usr/share/q2gpu.tar.gz'] = (ROOT / 'image/prebuilt/q2gpu.tar.gz').read_byt
 puts['usr/share/q2gpu-android.tar.gz'] = (ROOT / 'image/prebuilt/q2gpu-android.tar.gz').read_bytes()   # with tools/fix_android_gbm.py
 puts['usr/share/q2vr/island/q2logd.py'] = (ROOT / 'image/src/island/q2logd.py').read_bytes()   # desk-450: receives the tracker's log lines, not part of v14
 adds = {p.NTSYNC: ((ROOT / 'image/prebuilt' / Path(p.NTSYNC).name).read_bytes(), 0o100644),   # desk-451: thread waits of Windows games in the kernel
+        **q2apps_bundle.adds(),   # desk-455: Quest-style menu, vibration, q2update, boot logo
         'sbin/q2gptfix_boot_a': (gptfix, 0o100755), 'usr/bin/q2charge': ((ROOT / 'image/prebuilt/q2charge').read_bytes(), 0o100755),
         'usr/share/q2vr/libq2vdec.so': ((ROOT / 'image/prebuilt/libq2vdec.so').read_bytes(), 0o100755),   # desk-441: PC VR
         **{'usr/share/q2vr/' + n: ((ROOT / 'image/src/pcvr' / n).read_bytes(), 0o100644) for n in ('q2pcvr_se2.spv', 'q2pcvr_layered.spv')}}

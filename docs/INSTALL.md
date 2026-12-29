@@ -88,6 +88,10 @@ From now on every restart comes back to SteamOS from internal storage.
 - **SteamVR menu without controllers:** press both volume buttons together briefly, or hold the power button for 2 seconds and choose **SteamVR menu**.
 - **Volume buttons:** change the volume. **Hold both for 2 seconds** to collect the logs (see below).
 - **Power button:** hold it for 2 seconds for the power menu. Holding it for 8 seconds, until the LED turns red, forces the headset off. A short press puts the headset to sleep, and the next one wakes it ([SLEEP.md](SLEEP.md)).
+- **Quest settings:** SteamVR's Settings > **Quest 2** has the refresh rate, the menu style, a play area and the battery ([SETTINGS.md](SETTINGS.md)).
+- **While it starts** you see a logo. The scrolling text comes back if something fails or takes longer than 90 seconds.
+- **A newer boot image without a PC:** `sudo q2update FILE`, with the `.img` or the `boot-images` zip from GitHub. It writes `boot_a` only, refuses images made for another kernel, keeps the old image and checks what it wrote. `sudo q2update undo` goes back. If the new image does not start at all, flash the old one from a PC.
+- **From a PC:** `python tools/q2.py` works like adb (`shell`, `push`, `pull`, `log`, `install`, `update`, `reboot`). Run `setup` once over the cable, then it works over Wi-Fi.
 - **Charging while off:** plugging in a cable shows the battery level for a few seconds, then the screen goes dark. Tap the power button to see it again; hold it for about 2 seconds to start SteamOS.
 - **Without controllers:** look at what you want in the dashboard and tap a volume button to click it.
 - **Desktop:** the "+" button in Steam's VR interface opens a KDE Plasma desktop inside VR.

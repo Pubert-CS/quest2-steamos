@@ -14,6 +14,8 @@ char *getenv(const char *);
 int open(const char *, int, ...);
 int close(int);
 long read(int, void *, unsigned long);
+long write(int, const void *, unsigned long);
+int rename(const char *, const char *);
 void *mmap(void *, size_t, int, int, int, long);
 int ftruncate(int, long);
 struct q2ts { long tv_sec, tv_nsec; };
@@ -35,6 +37,7 @@ static IVRDriverLog *g_log;
 static IVRServerDriverHost *g_host;
 static IVRProperties *g_props;
 static IVRDriverInput *g_input;
+static IVRSettings *g_set;
 
 static void Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern "C" int vsnprintf(char *, size_t, const char *, __builtin_va_list);
@@ -644,7 +647,7 @@ public:
 	// desk-221: last good reads, held for a moment (a single failed read no longer flips the orientation source)
 	double lastA[9] = { 0 }, lastbq[4] = { 1, 0, 0, 0 }, lastcq[4] = { 1, 0, 0, 0 }; int lastaxis = -1, ageA = 100000, agebq = 100000, misrot = 0, misbody = 0; double m2r_q[4] = { 1, 0, 0, 0 }, m2r_t[3] = { 0, 0, 0 };
 	uint32_t id = k_unTrackedDeviceIndexInvalid;
-	PropertyContainerHandle_t cont = 0;
+	PropertyContainerHandle_t cont = 0; VRInputComponentHandle_t hapt = 0;
 	enum { NC = 40 };
 	int nc = 0; VRInputComponentHandle_t ch[NC]; char code[NC][6]; float last[NC];
 	double dfh_q[4] = { 1, 0, 0, 0 }, dfh_t[3] = { 0, 0, 0 };
@@ -689,6 +692,7 @@ public:
 			                     : g_input->CreateBooleanComponent(c, path, &ch[nc]);
 			if (e == VRInputError_None) { for (int k = 0; k < 6; k++) code[nc][k] = cd[k]; last[nc] = -9; nc++; }
 		}
+		if (g_input && g_input->CreateHapticComponent(c, "/output/haptic", &hapt) != VRInputError_None) hapt = 0;
 		// driver-from-head: rotX(60) * inverse(openxr_grip) for the Quest models; openxr_grip = rotX(20.6), (+-0.007, -0.0018, 0.102)
 		bool questModel = true; { const char *a = model, *b = "oculus_quest"; while (*b) if (*a++ != *b++) { questModel = false; break; } }
 		if (questModel) {
@@ -925,6 +929,24 @@ public:
 };
 static Q2Ctl *g_ctldev[2];
 
+// desk-455: vibration.  SteamVR's event goes into /dev/shm/q2haptic, a pipe that q2haptics-run makes; its q2haptics gives it to Meta's own
+// tracking service, which talks to the controllers.  Opened for reading as well: writing then never ends SteamVR with a SIGPIPE.
+struct HapticMsg { int32_t hand; float amp; int64_t until_ns; };
+static void haptic(const VREvent_HapticVibration_t &h)
+{
+	static int fd = -1;
+	for (int s = 0; s < 2; s++) {
+		Q2Ctl *d = g_ctldev[s];
+		if (!d || !d->hapt || (h.containerHandle != d->cont && h.componentHandle != d->hapt)) continue;
+		if (fd < 0 && (fd = open("/dev/shm/q2haptic", 02 | 04000 | 02000000 /*O_RDWR|O_NONBLOCK|O_CLOEXEC*/)) < 0) return;
+		float t = h.fDurationSeconds, a = h.fAmplitude;
+		t = t > 2 ? 2 : t > 0.02f ? t : 0.02f;      // a click of the menu is shorter than the motor can follow
+		HapticMsg m = { s, a > 1 ? 1 : a > 0 ? a : 0, mono_ns() + (int64_t)(t * 1e9f) };
+		(void)!write(fd, &m, sizeof m);
+		return;
+	}
+}
+
 // eye separation in mm from /var/lib/q2/ipdmm (Ctrl+Alt+[ / Ctrl+Alt+] change it while VR runs); 0 = none set
 static int ipd_file()
 {
@@ -989,7 +1011,7 @@ public:
 	void pcvr_props(PropertyContainerHandle_t c)
 	{
 		int fd = open("/var/lib/q2/pcvr", 0); if (fd < 0) return;
-		close(fd);
+		close(fd); pcvr = true;
 		setVal<float>(c, Prop_DisplayAvailableFrameRates_Float_Array, (float)envi("Q2VR_HZ", 72), k_unFloatPropertyTag);
 		setVal<uint64_t>(c, Prop_CurrentUniverseId_Uint64, 440, k_unUint64PropertyTag);
 		setStr(c, Prop_DriverProvidedChaperoneJson_String,
@@ -999,6 +1021,64 @@ public:
 			"[[-2.0,0.0,-2.0],[-2.0,2.43,-2.0],[-2.0,2.43,2.0],[-2.0,0.0,2.0]],[[-2.0,0.0,2.0],[-2.0,2.43,2.0],[2.0,2.43,2.0],[2.0,0.0,2.0]],"
 			"[[2.0,0.0,2.0],[2.0,2.43,2.0],[2.0,2.43,-2.0],[2.0,0.0,-2.0]],[[2.0,0.0,-2.0],[2.0,2.43,-2.0],[-2.0,2.43,-2.0],[-2.0,0.0,-2.0]]]}]}");
 		Log("q2hmd: PC VR setting on: play area for streaming set\n");
+	}
+	// desk-455: the "Quest 2" page in SteamVR's settings (q2vrtest puts it there; the section driver_q2hmd).
+	// Play area: walls around (x, z).  They know nothing of the real room.  SteamVR reads them again when the universe id changes.
+	bool pcvr = false; int area = 0, hz = 0, polls = 0, again = 0, batt = -1; bool hz_set = false, style_set = false; char style[8] = "", said[96] = "";
+	static int cfg(const char *key) { EVRSettingsError e = VRSettingsError_None; int v = g_set ? g_set->GetInt32("driver_q2hmd", key, &e) : 0; return e ? 0 : v; }
+	void PlayArea(int m, double x, double z)
+	{
+		static char j[900]; unsigned long id = 1000 + mono_ns() / 1000000;
+		double r = m > 0 ? m / 2.0 : 10, a = x - r, b = x + r, c = z - r, d = z + r, p = m > 0 ? m : 1;   // off = walls 10 m away
+		snprintf(j, sizeof j, "{\"jsonid\":\"chaperone_info\",\"version\":5,\"universes\":[{\"universeID\":\"%lu\",\"time\":\"Tue Dec 29 12:00:00 2026\","
+			"\"play_area\":[%.1f,%.1f],\"standing\":{\"translation\":[0.0,0.0,0.0],\"yaw\":0.0},\"seated\":{\"translation\":[0.0,1.6,0.0],\"yaw\":0.0},\"collision_bounds\":["
+			"[[%.2f,0.0,%.2f],[%.2f,2.43,%.2f],[%.2f,2.43,%.2f],[%.2f,0.0,%.2f]],[[%.2f,0.0,%.2f],[%.2f,2.43,%.2f],[%.2f,2.43,%.2f],[%.2f,0.0,%.2f]],"
+			"[[%.2f,0.0,%.2f],[%.2f,2.43,%.2f],[%.2f,2.43,%.2f],[%.2f,0.0,%.2f]],[[%.2f,0.0,%.2f],[%.2f,2.43,%.2f],[%.2f,2.43,%.2f],[%.2f,0.0,%.2f]]]}]}", id, p, p,
+			a, c, a, c, a, d, a, d, a, d, a, d, b, d, b, d, b, d, b, d, b, c, b, c, b, c, b, c, a, c, a, c);
+		setStr(cont, Prop_DriverProvidedChaperoneJson_String, j);
+		setVal<uint64_t>(cont, Prop_CurrentUniverseId_Uint64, id, k_unUint64PropertyTag);
+		Log("q2hmd: play area %d m around %.2f, %.2f\n", m, x, z);
+	}
+	static int numfile(const char *path)
+	{
+		char b[16]; int fd = open(path, 0); long n = fd >= 0 ? read(fd, b, sizeof b - 1) : 0; if (fd >= 0) close(fd);
+		if (n < 1 || b[0] < '0' || b[0] > '9') return -1;
+		b[n] = 0; int v = 0; for (const char *s = b; *s >= '0' && *s <= '9'; s++) v = v * 10 + (*s - '0'); return v;
+	}
+	static void ask(const char *lines)   // the same file as from the Quest-style menu; settings.py (root) checks what is in it
+	{
+		int fd = open("/run/user/1000/q2-set.vr", 01 | 0100 | 01000 /*O_WRONLY|O_CREAT|O_TRUNC*/, 0600); long n = 0; while (lines[n]) n++;
+		bool ok = fd >= 0 && write(fd, lines, n) == n; if (fd >= 0) close(fd);
+		if (!ok || rename("/run/user/1000/q2-set.vr", "/run/user/1000/q2-set")) Log("q2hmd: settings page: could not pass on the choice\n");
+	}
+	void PollPage()   // about twice a second
+	{
+		if (!g_set || !cont) return;
+		char st[8] = "", b[96]; EVRSettingsError e = VRSettingsError_None; g_set->GetString("driver_q2hmd", "menuStyle", st, sizeof st, &e);
+		int h = cfg("refreshRate"), m = cfg("playArea");
+		if (!polls++) { hz = h; for (int i = 0; i < 8; i++) style[i] = st[i]; }
+		if (h != hz || strcmp(st, style)) {
+			hz_set |= h != hz; style_set |= strcmp(st, style) != 0; hz = h; for (int i = 0; i < 8; i++) style[i] = st[i];
+			char l1[24] = "", l2[24] = ""; if (hz_set) snprintf(l1, sizeof l1, "vrhz %d\n", hz); if (style_set) snprintf(l2, sizeof l2, "uistyle %s\n", style);
+			snprintf(b, sizeof b, "%s%s", l1, l2); ask(b); Log("q2hmd: for the next start: %d Hz, menu %s\n", hz, style);
+		}
+		if (cfg("restartNow")) { g_set->SetInt32("driver_q2hmd", "restartNow", 0, &e); again = 3; }   // a moment later: the choices are saved first
+		if (again && !--again) ask("restart now\n");
+		if (!pcvr && (m != area || (m > 0 && polls == 25))) { DriverPose_t p = GetPose(); area = m; PlayArea(m, p.vecPosition[0], p.vecPosition[2]); }
+		if (polls % 20 != 5) return;   // about every 10 s: the battery, also for SteamVR's own battery sign
+		int cap = numfile("/sys/class/power_supply/bq27z561-0/capacity"), t = numfile("/sys/class/power_supply/battery/temp"); char s = 0;
+		if (cap < 0) cap = numfile("/sys/class/power_supply/battery/capacity");
+		if (cap < 0) return;
+		int fd = open("/sys/class/power_supply/battery/status", 0); if (fd >= 0) { if (read(fd, &s, 1) != 1) s = 0; close(fd); }
+		bool chg = s == 'C' || s == 'F'; int now = cap * 2 + chg;
+		if (now != batt) {
+			batt = now;
+			setVal<bool>(cont, Prop_DeviceProvidesBatteryStatus_Bool, true, k_unBoolPropertyTag); setVal<bool>(cont, Prop_DeviceIsCharging_Bool, chg, k_unBoolPropertyTag);
+			setVal<float>(cont, Prop_DeviceBatteryPercentage_Float, cap / 100.0f, k_unFloatPropertyTag);
+		}
+		int n = snprintf(b, sizeof b, "Battery %d %%%s", cap, chg ? ", charging" : ""); if (t >= 0) n += snprintf(b + n, sizeof b - n, ", %d \xc2\xb0""C", t / 10);
+		snprintf(b + n, sizeof b - n, ", running at %d Hz", envi("Q2VR_HZ", 72));
+		if (strcmp(b, said)) { snprintf(said, sizeof said, "%s", b); g_set->SetString("driver_q2hmd", "status", b, &e); }
 	}
 	// Is the headset worn?  Without an answer SteamVR takes a head held still for a few seconds as "nobody there": games lost
 	// their focus, and with it the controllers.  A worn head always sways a little: worn = moved in the last 60 s.
@@ -1055,6 +1135,7 @@ public:
 		setVal<int32_t>(c, Prop_EdidVendorID_Int32, 0xD222, k_unInt32PropertyTag);   // "VLV": first entry of SteamVR's direct-mode list
 		setVal<int32_t>(c, Prop_EdidProductID_Int32, 0xAA01, k_unInt32PropertyTag);
 		pcvr_props(c); WornInit(c);
+		if (!pcvr && (area = cfg("playArea")) > 0) PlayArea(area, 0, 0);
 		static q2thread th; pthread_create(&th, 0, pose_thread, this);
 		Log("q2hmd: activated id %u, display %ux%u, on desktop %d\n", id, DW, DH, (int)disp.IsDisplayOnDesktop());
 		return VRInitError_None;
@@ -1167,6 +1248,7 @@ public:
 		g_host = (IVRServerDriverHost *)ctx->GetGenericInterface(IVRServerDriverHost_Version, &e);
 		g_props = (IVRProperties *)ctx->GetGenericInterface(IVRProperties_Version, &e);
 		g_input = (IVRDriverInput *)ctx->GetGenericInterface(IVRDriverInput_Version, &e);
+		g_set = (IVRSettings *)ctx->GetGenericInterface(IVRSettings_Version, &e);
 		if (!g_host || !g_props) return VRInitError_Init_InterfaceNotFound;
 		TMAX = envi("Q2VR_TMAX", 240) / 100.0f; TPROJ = envi("Q2VR_TPROJ", 130) / 100.0f; DCTR = (float)envi("Q2VR_DCTR", 0);
 		OLDLENS = envi("Q2VR_OLDLENS", 0); DW = (uint32_t)envi("Q2VR_DISPLAY_W", 1920); DH = (uint32_t)envi("Q2VR_DISPLAY_H", 3664); set_ipdpos(envi("Q2VR_IPDPOS", 2));   // desk-161: DW/DH smaller than the panel when the display engine scales up
@@ -1193,9 +1275,9 @@ public:
 	void RunFrame() override
 	{
 		VREvent_t ev;
-		while (g_host->PollNextEvent(&ev, sizeof ev)) {}
+		while (g_host->PollNextEvent(&ev, sizeof ev)) if (ev.eventType == VREvent_Input_HapticVibration) haptic(ev.data.hapticVibration);
 		if (++frames % 900 == 1) Log("q2hmd: RunFrame %d\n", frames);
-		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); pred_poll(); vel_poll(); }
+		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); hmd->PollPage(); pred_poll(); vel_poll(); }
 		if (frames % 90 == 0 && hmd) hmd->PollWorn();
 		// q2vrtest touches /dev/shm/q2ctl-go once vrserver has answered Steam's SetActionManifestPath (fallback: ~90 s)
 		bool go = false;

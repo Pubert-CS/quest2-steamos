@@ -34,7 +34,11 @@ Files bigger than 2 MB are left off the drive and listed in `skipped-files.txt`.
 
 **The SteamVR menu does not open.** Press both volume buttons together briefly; Steam needs a minute or two after boot. If nothing appears, collect the logs: `vr-vrdash.txt` / `vrlive-vrdash.txt` says `dashboard does NOT open` and why, `buttons.txt` shows whether the press arrived.
 
-**Black screen, or the boot log never shows.** You may have flashed the wrong image. Go back to the boot menu (Volume Down + Power) and flash `boot_steamos.img` again. If SteamOS was never copied to internal storage, use the USB image ([INSTALL.md](INSTALL.md)).
+**Discover is empty, or "Install Chromium" fails.** Fixed since desk-455. On an older image: `sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`, then `sudo flatpak install flathub org.chromium.Chromium`.
+
+**The controllers don't vibrate.** `/run/q2haptics.txt` says whether Meta's service took it. It starts with the tracking, and needs the controllers paired.
+
+**Black screen, or neither logo nor boot log shows.** You may have flashed the wrong image. Go back to the boot menu (Volume Down + Power) and flash `boot_steamos.img` again. If SteamOS was never copied to internal storage, use the USB image ([INSTALL.md](INSTALL.md)).
 
 **The boot log stops at "waiting for the SteamOS drive".** The boot image is looking for SteamOS on a USB drive. That's either because it's the USB image, or because the internal copy is missing. Plug the USB drive in, or flash the normal image.
 

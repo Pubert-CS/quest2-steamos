@@ -1466,7 +1466,9 @@ class TestFullOfflinePacker(unittest.TestCase):
             shutil.copytree(REPO_ROOT / 'island_fix_2_10_rev2/v14', td / 'island_fix_2_10_rev2/v14')
             (td / 'image/prebuilt').mkdir(parents=True)
             for n in ('libq2vrdisplay.so', 'q2charge', 'libq2vdec.so', Path(pbap.NTSYNC).name): shutil.copyfile(REPO_ROOT / 'image/prebuilt' / n, td / 'image/prebuilt' / n)
-            for rel in ('tools/check_module.py', 'image/src/init/init', 'image/src/prof/q2buttons', 'image/src/prof/q2sleep'):   # merge_main_init: these and git's history
+            import q2apps_bundle   # (in tools/, on the packer's path)
+            for rel in ('tools/check_module.py', 'tools/q2apps_bundle.py', 'image/prebuilt/q2logo', 'image/prebuilt/q2logo.gz', *(f.relative_to(REPO_ROOT) for f in q2apps_bundle.FILES),
+                        'image/src/init/init', 'image/src/prof/q2buttons', 'image/src/prof/q2sleep'):   # merge_main_init: these and git's history
                 (td / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO_ROOT / rel, td / rel)
             base_copy = td / 'base_boot_steamos.img'

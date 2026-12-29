@@ -43,6 +43,18 @@ on:
       - tools/test_refresh.py
       - tools/test_deskblit.py
       - tools/q2apps/**
+      - tools/q2apps_bundle.py
+      - tools/q2.py
+      - tools/test_flatpak.py
+      - tools/test_newparts.*
+      - image/src/bootlogo/**
+      - image/src/questapk/**
+      - image/src/island/haptics.c
+      - image/src/island/q2haptics-run.sh
+      - image/src/prof/q2update.py
+      - image/prebuilt/q2logo*
+      - image/prebuilt/lib*.so
+      - image/prebuilt/island/q2haptics
       - tools/test_runtime.py
       - tools/test_settings.py
       - tools/test_apk.py
@@ -103,6 +115,8 @@ jobs:
           python3 -B tools/test_refresh.py
           python3 -B tools/test_deskblit.py
           python3 -B tools/test_ntsync.py
+          python3 -B tools/test_flatpak.py
+          python3 -B tools/test_newparts.py
 
       - name: Quest panel and Quest APKs (tools/q2apps)
         run: |
@@ -126,6 +140,7 @@ jobs:
 
       - name: Put the repo's init into each image
         run: |
+          python3 tools/q2apps_bundle.py base/q2apps.tar.gz
           for f in base/*.img; do
             case "$f" in
               */final_prod_210_*) python3 tools/package_main_210.py "$f" out/main_210_boot_steamos.img ;;
@@ -143,6 +158,7 @@ jobs:
                   --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost" \
                   --put "usr/share/q2vr/island/q2metapose=image/prebuilt/island/q2metapose" \
                   --add "usr/bin/q2charge=image/prebuilt/q2charge" \
+                  --add "usr/share/q2vr/q2apps.tar.gz=base/q2apps.tar.gz" --add "usr/bin/q2logo=image/prebuilt/q2logo" --add "usr/share/q2logo.gz=image/prebuilt/q2logo.gz" \
                   --add "usr/share/q2vr/libq2vdec.so=image/prebuilt/libq2vdec.so" \
                   --add "usr/share/q2vr/$K=image/prebuilt/$K" \
                   --add "usr/share/q2vr/q2pcvr_se2.spv=image/src/pcvr/q2pcvr_se2.spv" --add "usr/share/q2vr/q2pcvr_layered.spv=image/src/pcvr/q2pcvr_layered.spv"

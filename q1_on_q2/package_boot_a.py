@@ -248,13 +248,13 @@ def patch_init(init_text, driver_url_dir='/var/lib/q2/vr/q2hmd/resources/input')
     assert qt.count(dash_if) == 1
     qt = qt.replace(dash_if, 'if [ -f /usr/bin/q2vrdash ] && [ -e /var/lib/q2/enable_legacy_q2vrdash ]; then', 1)
 
-    dkey = '  "driver_q2hmd": { "enable": true },'
+    dkey = '  "driver_q2hmd": { "enable": true'
     assert qt.count(dkey) == 1, qt.count(dkey)
     seed = ('  "openvr.component.vrcompositor": {\n'
             f'    "oculus_touch_CurrentURL_steamvrinput": "file://{driver_url_dir}/q2_touch_vrcompositor_bindings.json",\n'
             f'    "oculus_touch_250820_CurrentURL_steamvrinput": "file://{driver_url_dir}/q2_touch_vrcompositor_bindings.json"\n'
             '  },')
-    qt = qt.replace(dkey, dkey + '\n' + seed, 1)
+    qt = qt.replace(dkey, seed + '\n' + dkey, 1)
     s = s[:t0] + qt + s[t1:]
     s = patch_gpt_init(s)
 

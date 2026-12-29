@@ -32,7 +32,7 @@ OVSIZE="$(getarg q2_ovsize)"; [ -n "$OVSIZE" ] || OVSIZE=2g
 log "SteamOS init rev=desk-317, variant=tracking-camera-constellation3-headsmooth-metactl7-steamkey-gamelinks3-q2gpu2-steamvrgs1-autostart-slim-lepton5-fastpc-netk-alog-agpu-lpatch-gpuprio-andgpu-faststart-alloc2-tiled2-gbm-ashmem3-nosdcardfs-lowprio-sysctl-hostnet2-keep-netauto-dash90off-notrace-vrprof5-affinity-steamprio-binsem2-cefgpu2-uibig-rbstat-web26-noswgl-buttons3-vkui-frameid-match-smallwin-keepprev-gamewrap2-gsopenvr2-kwinwsi2-protonlog3-pcreq-ucrtrepair-rubyfix-nullsink, kernel $(uname -r), qs_rot=$ROT wait=${WAIT}s"
 
 serial_shell() {
-  log "FALLBACK: switching USB back to device mode, serial shell on ttyGS0"
+  boot_text; log "FALLBACK: switching USB back to device mode, serial shell on ttyGS0"
   echo peripheral > "$M" 2>/dev/null
   mount -t configfs none /sys/kernel/config 2>/dev/null
   UDC=""; i=0
@@ -51,6 +51,7 @@ serial_shell() {
   done
 }
 
+boot_text() { pkill -CONT -x qscreen 2>/dev/null; }   # desk-455: the text is back in place of the logo
 fail() { log "ERROR: $*"; dmesg | tail -n 25 > /dev/kmsg 2>/dev/null; sleep 5; serial_shell; }
 
 # desk-430, desk-432: charging without booting (charge_only below, the Q1-style build's charger park):
@@ -112,6 +113,11 @@ if [ -x /usr/bin/qscreen ]; then
   /usr/bin/qscreen $QSMODE -r "$ROT" -k > /run/qscreen.log 2>&1 &
   n=0; while [ $n -lt 30 ] && [ ! -s /run/qscreen.log ]; do sleep 0.1; n=$((n+1)); done   # was a fixed 3 s
   while read -r l; do log "qscreen: $l"; done < /run/qscreen.log
+  # desk-455: a picture instead of the scrolling text (tools/make_bootlogo.py).  qscreen waits underneath and shows the whole text again when
+  # something fails, when the desktop is not there after 90 s, or with /var/lib/q2/bootlog (q2_bootlog=1 on the kernel command line: at once)
+  if [ -n "$QSMODE" ] && [ -x /usr/bin/q2logo ] && [ "$(getarg q2_bootlog)" != 1 ] && [ "$(getarg q2_install)" != 1 ] && pkill -STOP -x qscreen; then
+    if gzip -dc /usr/share/q2logo.gz | /usr/bin/q2logo "$ROT"; then QP=$(pgrep -x qscreen); ( sleep 90; kill -CONT $QP ) & else boot_text; fi   # by number: after switch_root there is no pkill for it any more
+  fi
 else
   log "no qscreen binary; display log disabled"
 fi
@@ -463,6 +469,36 @@ polkit.addRule(function(action, subject) {
 PKRULE
   chmod 644 $NR/etc/polkit-1/rules.d/49-q2-steam-power.rules
   log "fixup: Steam's restart / shut down / sleep allowed (polkit rule)"
+  # desk-455: Discover (the app store in desktop mode) was empty and could not install anything, Chromium for example.  Flatpak's own
+  # rule only lets somebody in an active local login session load the list of apps or install one; here the desktop runs in none (see above).
+  cat > $NR/etc/polkit-1/rules.d/49-q2-flatpak.rules <<'Q2FPRULE'
+// Quest 2 port: the headset's user may load Flathub's list and install, update and remove apps, as on a real Steam Frame
+polkit.addRule(function(action, subject) {
+    if (subject.user == "steamos" && action.id.indexOf("org.freedesktop.Flatpak.") == 0 &&
+        action.id.indexOf("org.freedesktop.Flatpak.override-parental-controls") != 0) {
+        return polkit.Result.YES;
+    }
+});
+Q2FPRULE
+  chmod 644 $NR/etc/polkit-1/rules.d/49-q2-flatpak.rules
+  cat > $NR/usr/bin/q2flatpak <<'Q2FLATPAK_EOF'
+#!/bin/sh
+# desk-455: makes sure that Discover has Flathub and its list of apps; ends as soon as both are there.  Log: /var/log/q2/flatpak.txt
+exec > "${Q2LOG:-/var/log/q2/flatpak.txt}" 2>&1
+command -v flatpak >/dev/null || { echo "no flatpak in this SteamOS"; exit 0; }
+chmod 1777 "${Q2TMP:-/var/tmp}"     # flatpak downloads into it as the user
+n=0; was=
+until flatpak remotes --system --columns=name 2>/dev/null | grep -qx flathub && ls ${Q2FP:-/var/lib/flatpak}/appstream/flathub/*/active/appstream.xml* >/dev/null 2>&1; do
+  msg=$( { flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo &&
+           flatpak remote-modify --system --enable flathub && flatpak update --system --appstream flathub; } 2>&1 | tail -n 3)
+  [ "$msg" = "$was" ] || echo "$(date '+%F %T') $msg"; was=$msg
+  n=$((n+1)); [ $n -lt 40 ] && sleep ${Q2WAIT:-30} || sleep 300     # no Wi-Fi yet, or the clock is not set
+done
+echo "$(date '+%F %T') Flathub and its list of apps are there"
+Q2FLATPAK_EOF
+  chmod 755 $NR/usr/bin/q2flatpak; mkdir -p $NR/etc/systemd/system/multi-user.target.wants
+  printf '[Unit]\nDescription=Quest 2: Flathub for Discover\n\n[Service]\nExecStart=/usr/bin/q2flatpak\nNice=19\nIOSchedulingClass=idle\n\n[Install]\nWantedBy=multi-user.target\n' > $NR/etc/systemd/system/q2-flatpak.service
+  ln -sf ../q2-flatpak.service $NR/etc/systemd/system/multi-user.target.wants/q2-flatpak.service
   # (a) Valve's partition-set mounts (home, persist, efi, esp, ...) point at partitions this single-partition drive
   #     doesn't have; each one costs a 90 s device timeout. fstab: comment those lines out. Mount units
   #     (/usr/lib/systemd/system/*.mount with What= on by-partsets/by-partlabel/PARTLABEL): override each in /etc with a
@@ -1365,7 +1401,7 @@ elif [ "$(cat /var/lib/q2/kms 2>/dev/null)" != 0 ] && ! grep -q q2_kms=0 /proc/c
   if [ -e /run/q2kms.ready ]; then KMSARG=$(cat /run/q2kms.ready); L "KMS: $(grep '^kmsd:' /var/log/q2/kmsd.txt | tr '\n' ' ' | cut -c1-400)"
   else L "KMS: not used ($(cat /run/q2kms.failed 2>/dev/null | head -c 200)) - splash framebuffer path"; fi
 fi
-pkill -x qscreen 2>/dev/null          # stop the kernel-log console; the desktop owns the display now
+pkill -x qscreen 2>/dev/null; pkill -CONT -x qscreen 2>/dev/null   # (it may wait under the boot logo) stop the kernel-log console; the desktop owns the display now
 rm -f /tmp/q2glenv.done
 echo "-m $MODE $BLITARGS $KMSARG -f $SWAP" > /tmp/q2blitargs
 /usr/bin/q2blit -m "$MODE" $BLITARGS $KMSARG -f "$SWAP" /tmp/q2fb/Xvfb_screen0 >>/tmp/q2-blit.log 2>&1 &
@@ -3095,7 +3131,7 @@ cat > $D/driver.vrdrivermanifest <<'EOF'
 { "alwaysActivate": true, "name": "q2hmd", "directory": "", "resourceOnly": false, "hmd_presence": [ "*.*" ] }
 EOF
 cat > $D/resources/settings/default.vrsettings <<'EOF'
-{ "driver_q2hmd": { "enable": true } }
+{ "driver_q2hmd": { "enable": true, "refreshRate": 72, "menuStyle": "steam", "restartNow": 0, "playArea": 0, "status": "" } }
 EOF
 # Vulkan layer: the Quest 2 panel as a direct-mode display for vrcompositor (Turnip/KGSL refuses VK_KHR_display itself)
 cp /usr/share/q2vr/libq2vrdisplay.so /var/lib/q2/vr/libq2vrdisplay.so 2>/dev/null || L "libq2vrdisplay.so missing"
@@ -3134,7 +3170,8 @@ cat > "$CFG/steamvr.vrsettings" <<'EOF'
                "renderSystemLayerInDistortPass": @SYSD@, @SCANLINE@ "enableAchromaticDistortion": ACHRO, "enableSimplifiedShaders": SIMPL,
                "supersampleManualOverride": true, "supersampleScale": SSCALE, "overlayRenderQuality_2": OVLQ },
   POWERJSON
-  "driver_q2hmd": { "enable": true },
+  "driver_q2hmd": { "enable": true, "menuStyle": "UISTYLE", "restartNow": 0,
+                    "refreshRate": PREFHZ },
   "driver_cv": { "enable": false },
   "driver_lighthouse": { "enable": false },
   "dashboard": { "enableDashboard": true, "steamMatchesHMDFramerate": DASHMATCH,
@@ -3208,7 +3245,16 @@ if [ -n "$XRJ" ]; then mkdir -p /home/steamos/.config/openxr/1 && ln -sfn "$XRJ"
 if [ -e /var/lib/q2/stayawake ] || grep -q q2_test=1 /proc/cmdline; then
   sed -i 's/^  POWERJSON$/  "power": { "pauseCompositorOnStandby": false, "turnOffScreensTimeout": 1800 },/' "$CFG/steamvr.vrsettings"
 else sed -i 's/^  POWERJSON$/  "power": { "turnOffScreensTimeout": 60 },/' "$CFG/steamvr.vrsettings"; fi   # SteamVR's 5 s stopped the picture for a head held still (until desk-449 it was not told that the headset is worn)
-sed -i -e "s/PREFHZ/$PREFHZ/" -e "s/SSCALE/$SSCALE/" -e "s/ACHRO/$ACHRO/" -e "s/SIMPL/$SIMPL/" -e "s/VASYNC/$VASYNC/" "$CFG/steamvr.vrsettings"
+# desk-455: whose menu: SteamVR's own, or the Quest-style one (/usr/lib/q2apps; one installed by hand in /opt/q2apps has services of its own)
+UISTYLE=$(cat /var/lib/q2/uistyle 2>/dev/null)
+if [ -e /opt/q2apps/panel.py ]; then UISTYLE=${UISTYLE:-quest}
+elif [ -f /usr/lib/q2apps/panel.py ]; then
+  [ "$UISTYLE" != quest ] || python3 -c 'import cairo' 2>/dev/null || { L "Quest-style menu: python-cairo is missing - SteamVR's own menu"; UISTYLE=steam; }
+  python3 -B -c 'import sys; sys.path.insert(0, "/usr/lib/q2apps"); import settings; settings.menu_css(sys.argv[1]); settings.frame_models()' "$UISTYLE" 2>&1 | while read -r l; do L "menu: $l"; done
+  [ "$UISTYLE" = quest ] && V=start || V=stop; systemctl $V --no-block q2-panel q2-touch-tools q2-scanout 2>/dev/null
+fi
+[ "$UISTYLE" = quest ] || UISTYLE=steam
+sed -i -e "s/UISTYLE/$UISTYLE/" -e "s/PREFHZ/$PREFHZ/" -e "s/SSCALE/$SSCALE/" -e "s/ACHRO/$ACHRO/" -e "s/SIMPL/$SIMPL/" -e "s/VASYNC/$VASYNC/" "$CFG/steamvr.vrsettings"
 if [ -f /tmp/q2vrsettings.prev ]; then
   python3 - "$CFG/steamvr.vrsettings" /tmp/q2vrsettings.prev <<'Q2MERGE_EOF' && L "steamvr settings: kept the user's own choices from the previous file" || L "steamvr settings: merge skipped"
 import json, sys
@@ -3397,9 +3443,39 @@ if [ "$VRHZ" != 90 ] && [ "$VRHZ" != 45 ]; then
   else L "panel: $VRHZ Hz asked for, but the screen did not switch ($R) - staying at 90 Hz"; VRHZ=90; fi
 elif [ -S /run/q2kms-ctl.sock ]; then q2kms hz 90 >/dev/null 2>&1; fi
 export Q2VR_PANEL_HZ=$PANELHZ; echo "$VRHZ" > /run/q2vrhz
-[ "$VRHZ" = "$PREFHZ" ] || sed -i "s/\\(\"preferredRefreshRate\": *\\)[0-9]*/\\1$VRHZ/" "$CFG/steamvr.vrsettings"
+[ "$VRHZ" = "$PREFHZ" ] || sed -i "s/\\(\"\\(preferredR\\|r\\)efreshRate\": *\\)[0-9]*/\\1$VRHZ/" "$CFG/steamvr.vrsettings"
 PDEF=22; [ -e /run/q2kms.ready ] && case $PANELHZ in 60) PDEF=35;; 72) PDEF=32;; 120) PDEF=24;; *) PDEF=27;; esac   # desk-454: 60 and 120 are worked out (15 ms lead + one refresh + the 1-3 ms left over at 90 and 72), not measured; desk-371: zero-copy with the 13 ms vsync lead: tick -> on the panel 24 ms at 90 Hz; desk-378: one refresh is 13.9 ms at 72 Hz; desk-379: 15 ms lead -> 26 ms -> 27; desk-382: 72 Hz measured 31 ms -> 32
 PHOTON=$(cat /var/lib/q2/photonms 2>/dev/null | tr -cd 0-9); PHOTON=${PHOTON:-$PDEF}   # desk-140: 16 -> 22 ms (layer copy + panel copy + scan-out measured ~20 ms); Ctrl+Alt+P cycles
+# desk-455: a page of our own in SteamVR's settings.  driver_q2hmd hands a choice to settings.py (/run/user/1000/q2-set), which keeps it for the next start.
+# SteamVR's own "Restart SteamVR" button there needs its desktop window, which does not run here: hence the one on the page.
+Q2VR_RATES=$(tr ' ' '\n' < /run/q2kms.rates 2>/dev/null | grep -xE '60|72|90|120' | sort -nu | tr '\n' ' '); export Q2VR_RATES=${Q2VR_RATES:-$VRHZ}
+[ -e /usr/share/q2vr/island/q2track_ossdk ] ||   # the Q1-style build's driver knows none of it
+python3 - $VR/resources <<'Q2PAGE_EOF' 2>&1 | while read -r l; do L "settings page: $l"; done
+import importlib.util, json, os, sys
+rates = [int(x) for x in os.environ['Q2VR_RATES'].split()]; res = sys.argv[1]
+def put(path, new):
+    if open(path, encoding='utf-8-sig').read() == new: return
+    if not os.path.exists(path + '.q2orig'):
+        with open(path, 'rb') as a, open(path + '.q2orig', 'wb') as b: b.write(a.read())
+    with open(path + '.q2new', 'w', encoding='utf-8') as f: f.write(new)
+    os.chmod(path + '.q2new', 0o644); os.replace(path + '.q2new', path); print('written')
+D = '/settings/driver_q2hmd/'
+opt = lambda *a: [{'value': v, 'label': l} for v, l in a]
+quest = importlib.util.find_spec('cairo') is not None               # the Quest-style menu is drawn with it
+page = {'title': 'Quest 2', 'controller': 'q2hmd', 'values': [
+    {'name': D + 'refreshRate', 'type': 'int', 'control': 'segment', 'label': 'Refresh rate', 'options': opt(*((r, '%d Hz' % r) for r in rates)),
+     'text': 'Higher moves smoother, lower helps heavy games.' + ('' if 120 in rates else ' This screen offers no 120 Hz as it is started now.')},
+    {'name': D + 'menuStyle', 'type': 'string', 'control': 'segment', 'label': 'Menu style', 'options': opt(('steam', 'Steam'), *[('quest', 'Quest')] * quest),
+     'text': 'Quest: a window and a bar like on the Quest itself.' + ('' if quest else ' It needs python-cairo, which is not installed.')},
+    {'name': D + 'restartNow', 'type': 'int', 'control': 'segment', 'label': 'Apply', 'options': opt((1, 'Restart SteamVR')),
+     'text': 'The two choices above count from the next start of SteamVR. This restarts it now and closes a running game.'},
+    {'name': D + 'playArea', 'type': 'int', 'control': 'segment', 'label': 'Play area', 'options': opt((0, 'Off'), (2, '2 x 2 m'), (3, '3 x 3 m'), (4, '4 x 4 m')),
+     'text': 'Walls around the place where you stand when you choose it or start SteamVR. They know nothing about your real walls and furniture.'},
+    {'name': D + 'status', 'type': 'string', 'control': 'label', 'label': 'Headset'}]}
+f = res + '/settingsschema.vrsettings'
+pages = [x for x in json.load(open(f, encoding='utf-8-sig')) if x.get('controller') != 'q2hmd']
+put(f, json.dumps(pages[:1] + [page] + pages[1:], indent=1))
+Q2PAGE_EOF
 # real-time scheduling for the compositor (it asks for priority 80 and was refused) and for the panel copy
 mkdir -p /etc/security/limits.d; printf '%s - rtprio 95\n%s - nice -20\n' $U $U > /etc/security/limits.d/90-q2vr.conf
 for p in $(pgrep -x q2blit); do chrt -f -p 60 $p 2>/dev/null; done
@@ -5725,6 +5801,8 @@ def serve(fd, info):
     csrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); csrv.bind(csp); os.chmod(csp, 0o600); csrv.listen(2)
     crtc_props = getprops(fd, crtc, 0xcccccccc)
     hz_req = None   # (client socket, refresh) waiting for a moment with no flip in flight
+    # desk-455: for the choice on SteamVR's settings pages
+    open('/run/q2kms.rates', 'w').write(' '.join(str(r) for r in sorted({x['vrefresh'] for x in con['modes'] if x['hdisplay'] == W and x['vdisplay'] == H})) + '\n')
     def set_hz(hz):
         idx = next((i for i, x in enumerate(con['modes']) if x['vrefresh'] == hz and x['hdisplay'] == W and x['vdisplay'] == H), None)
         if idx is None: return 'ERR no %d Hz mode' % hz
@@ -7570,6 +7648,15 @@ if grep -q '\[' /proc/asound/cards 2>/dev/null; then
       L "PipeWire: $SK is the default output (sinks: $(P list short sinks 2>/dev/null | cut -f2 | tr '\n' ' '))"
     else L "PipeWire: no speaker sink (sinks: $(P list short sinks 2>/dev/null | cut -f2 | tr '\n' ' '))"; fi
     fi   # desk-329: Built-in Audio / fallback
+    # desk-455: the microphone (Horizon OS's paths audio-record + default-mic), before only with PC VR (q2pcvr).  Off: /var/lib/q2/nomic
+    if [ ! -e /var/lib/q2/nomic ] && ! P list short sources 2>/dev/null | grep -q q2_mic; then
+      for c in "PRIM_MI2S_TX Channels=One" "Mic Switch=1,1" "MultiMedia1 Mixer PRI_MI2S_TX=1"; do
+        amixer -q -c 0 cset name="${c%=*}" "${c##*=}" 2>&1 | head -1 | while read -r l; do L "amixer '${c%=*}': $l"; done
+      done
+      if P load-module module-alsa-source device=hw:0,0 source_name=q2_mic rate=48000 channels=1 source_properties=device.description=Quest2-Microphone >/dev/null 2>&1; then
+        P set-default-source q2_mic; L "microphone: ready (Quest2-Microphone)"
+      else L "microphone: PipeWire did not take it"; fi
+    fi
   else L "PipeWire/pulse socket not found - speaker sink not created"; fi
 fi
 L "--- adsp / audio kernel messages ---"
@@ -12147,6 +12234,38 @@ Nice=15
 WantedBy=multi-user.target
 Q2VRPROF_UNIT
 ln -sf ../q2-vrprof.service "$NR/etc/systemd/system/multi-user.target.wants/q2-vrprof.service"
+# desk-455: the Quest-style menu and small programs of our own, packed by tools/q2apps_bundle.py -> /usr/lib/q2apps
+if [ -f /usr/share/q2vr/q2apps.tar.gz ]; then
+  A=$NR/usr/lib/q2apps; W=$NR/etc/systemd/system; [ -e $NR/var/lib/q2/bootlog ] && boot_text
+  if ! cmp -s /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz 2>/dev/null; then
+    rm -rf $A
+    if tar -xzf /usr/share/q2vr/q2apps.tar.gz -C $NR/usr/lib && cp /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz; then log "installed /usr/lib/q2apps"; else log "unpacking q2apps.tar.gz FAILED"; fi
+  fi
+  ln -sf ../lib/q2apps/q2update.py $NR/usr/bin/q2update
+  if [ ! -e $NR/opt/q2apps/panel.py ]; then   # one installed by hand keeps its own services
+    for u in q2-panel.service q2-touch-tools.service q2-scanout.service q2-settings.path q2-settings.service q2-apk.path q2-apk.service; do
+      sed 's#/opt/q2apps#/usr/lib/q2apps#g' $A/$u > $W/$u
+    done
+    for u in q2-settings.path q2-apk.path; do ln -sf ../$u $W/multi-user.target.wants/$u; done   # q2vrtest starts the menu itself when it is chosen
+  fi
+  # the controllers vibrate (the Q1-style build has its own way)
+  if [ ! -e /usr/share/q2vr/island/q2track_ossdk ]; then
+    cat > $W/q2-haptics.service <<'Q2HAPTICS_UNIT'
+[Unit]
+Description=Quest 2: vibration of the controllers
+After=q2-island.service
+PartOf=q2-island.service
+ConditionPathExists=!/var/lib/q2/novibration
+[Service]
+ExecStart=/bin/sh /usr/lib/q2apps/q2haptics-run.sh
+StandardOutput=append:/run/q2haptics.txt
+StandardError=inherit
+Restart=on-failure
+RestartSec=10
+Q2HAPTICS_UNIT
+    mkdir -p $W/q2-island.service.wants; ln -sf ../q2-haptics.service $W/q2-island.service.wants/q2-haptics.service
+  fi
+fi
 # old test outputs that are no longer written
 ( cd "$NR/var/log/q2" 2>/dev/null && rm -f camd.txt camd-dmesg.txt camd_snapshot_pgm.bin ctltrack.txt blobs*.txt blobs_*.bin camtpg* camlive* camframe2.txt \
     stockcam*.txt stockcam*_files.bin island-probe*.txt island*_files.bin tracking-bootdiag.txt perf.txt perf-prev.txt chrome-gpu*.txt \

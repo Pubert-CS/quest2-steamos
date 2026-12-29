@@ -60,6 +60,7 @@ ROOT = BASE.parent
 sys.path.insert(0, str(BASE))
 sys.path.append(str(ROOT / 'tools'))
 import check_module
+import q2apps_bundle
 import package_boot_a as pba
 from make_pkg import sh_check
 # Use the EXACT serial script proven live on this headset (bound UDC -> COM6 at kernel t=10.47s in ram_q1q2_serial):
@@ -467,6 +468,7 @@ def main():
         'sbin/q2gptfix_boot_a': (GPTFIX_BIN.read_bytes(), 0o100755),
         'usr/bin/q2charge': ((ROOT / 'image/prebuilt/q2charge').read_bytes(), 0o100755),
         'usr/share/q2vr/libq2vdec.so': ((ROOT / 'image/prebuilt/libq2vdec.so').read_bytes(), 0o100755),   # desk-441: PC VR
+        **q2apps_bundle.adds(),   # desk-455: Quest-style menu, q2update, boot logo
         NTSYNC: ((ROOT / 'image/prebuilt' / Path(NTSYNC).name).read_bytes(), 0o100644),   # desk-451: thread waits of Windows games in the kernel
     }
 

@@ -18,7 +18,7 @@ The short version: a small boot script prepares the hardware, starts Valve's unm
 
 The boot image holds Meta's kernel, Meta's device tree and a small Alpine Linux ramdisk with the boot script, `image/src/init/init`. The script runs as the first process (PID 1) and:
 
-1. Shows the kernel log on the panels (`qscreen`, drawing into the bootloader's splash framebuffer) and switches the USB-C port to host mode.
+1. Shows a logo on the panels (`q2logo`, drawing into the bootloader's splash framebuffer; the kernel log of `qscreen` waits underneath and comes back after 90 seconds or when something fails) and switches the USB-C port to host mode.
 2. Finds SteamOS. With `q2_rootdev=userdata` on the kernel command line, that's the internal `userdata` partition. Otherwise it waits up to two minutes (`q2_wait`) for a USB drive whose MBR disk signature is `0x20262026`.
 3. Mounts Valve's btrfs root filesystem **read-only** and puts a RAM overlay on top (`q2_ovsize`, default 2 GB). Settings and logs that need to survive a restart live in `/var/lib/q2` and `/var/log/q2`.
 4. Writes the port's services and helpers into the new root (display daemon, tracking, SteamVR driver, Steam launcher, buttons, log export), unpacks the GPU driver into `/opt/q2gpu` and the kernel modules (only when the image brings new ones) and loads the Wi-Fi module.
@@ -105,6 +105,8 @@ Every game goes through `q2launchwrap`. It removes the port's layer settings fro
 - **Plugging in a cable:** any cable with power switches the headset on, that is the hardware. The boot script asks first thing what started it (`androidboot.mode=charger` from the bootloader, else the power chip's reason) and after a cable only charges: `q2charge` shows the battery for 5 s, and again when the power button is tapped; holding the button for 1.5 s starts SteamOS; unplugged, it switches off. The LED shows the level all along. A restart with a cable plugged in boots normally. `q2_boot_charger_os=1` on the kernel command line: a cable starts SteamOS.
 - **Staying off:** a charger powers the headset on again, and so does a kernel crash during the shutdown. Every deliberate power-off leaves `/var/lib/q2/off-marker` as it begins. If anything but the power button then starts the headset, the boot script only charges (dark, LED on) until the button is pressed, and switches off without a charger. It reads the reason from the PMIC with the power button (pm8150; the headset has three).
 - **No controllers:** while the dashboard or the power menu is open and no controller is on, a dot marks the centre of the view and a tap on a volume key clicks there. Holding the key still changes the volume.
+- **Vibration:** SteamVR tells the driver, the driver writes into the pipe `/dev/shm/q2haptic`, and `q2haptics` gives it to Meta's tracking service through Meta's own client library, inside the tracker's Android root. Nothing talks to the controllers' firmware.
+- **Microphone:** `q2audio` sets Horizon OS's microphone path and adds it to PipeWire as `Quest2-Microphone`.
 - **LED:** orange while charging, green from 90 %, red at 10 % and below, otherwise off (the colours in Quest OS's `framework-res`).
 - **Sleep:** a tap on the power button or Steam's Sleep button runs `q2sleep` through `systemd-suspend.service`: display planes and backlight off, sound muted, Steam, SteamVR and games stopped (`SIGSTOP`), GPU allowed to power down, kernel awake ([SLEEP.md](SLEEP.md)). A real kernel suspend (`allowsuspend`) is an unverified experiment. Meanwhile a button press only wakes the headset; `q2buttons` sees that from `q2sleep`'s process ID in `/run/q2sleep/ignore`. The forced power-off keeps working.
 - **Slot repair:** `fastboot flash boot_a` clears the slot's priority in the partition table, and the headset may then stay in fastboot. The 2.10 images restore it at every start with `q2gptfix_boot_a`, which writes only that field.
@@ -113,6 +115,10 @@ Every game goes through `q2launchwrap`. It removes the port's layer settings fro
 ## PC VR (USB cable)
 
 With `/var/lib/q2/pcvr`, `q2pcvr` adds a network link to the USB gadget and has Steam stream SteamVR from the PC with Valve's own client (`vrlink`), which runs as an app inside the headset's SteamVR. `libq2vdec.so` translates between the mainline video decoder interface that client expects and Qualcomm's `msm_vidc`. The parts and what was tested: [PCVR.md](PCVR.md).
+
+## Apps from Discover
+
+Flatpak lets a user load the app list and install only from a login session at the device. The port's desktop runs without one, so Discover stayed empty. A polkit rule (`49-q2-flatpak.rules`) gives the user `steamos` those rights, and `q2-flatpak.service` adds Flathub if it is missing.
 
 ## Android apps (Lepton)
 

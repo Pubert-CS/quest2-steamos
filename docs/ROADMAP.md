@@ -33,6 +33,10 @@ Sleep is turned off, because the panel and the GPU don't come back yet. The powe
 
 Steam-launched Android apps run through Lepton on their own network, as on the Steam Frame (VRChat in VR and online, Open Brush at 72 fps). Next: memory headroom for VRChat (about 200 MB free while it runs) and Steam's interface crashing during some game launches.
 
+## 6. Passthrough and hand tracking
+
+Both need the pictures of the four tracking cameras, and Meta's tracker holds those cameras for as long as it runs: a second program gets no pictures. The standalone hand tracker started, but received no camera frames on this firmware. Next: logs of the Q1-style build on a headset, which runs Meta's own tracking data service, to see whether that service hands out camera pictures or hands. Until then neither can be promised.
+
 ## Also on the list
 
 - Testing x86 Linux games through FEX-Emu.
