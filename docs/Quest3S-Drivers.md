@@ -26,7 +26,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Charging | Partly | With the 500 mA a PC gives, a quiet desktop almost holds the level (-58 mA), Steam loses about 1.4 A. A stronger charger was not tried | `qti_battery_charger_main`, `adsp.*`, `quest3s/hardware.sh` |
 | USB-C, device mode | Works | Serial console and network to the PC at once: 14 MB/s on a USB 2 cable, checksum right | `dwc3-msm` |
 | USB-C, host mode | Not tested | Type-C port 0 appears | |
-| Wi-Fi | Partly | Finds networks on 2.4 and 5 GHz and joins the router, which then answered "wrong key"; not connected yet. The address is a placeholder | `cnss2`, `wlan`, `qca6490` files, `fs_ready` |
+| Wi-Fi | Works | WPA2, 2.4 GHz: 192.7 Mbit/s link, no packet lost, 5 to 10 MB/s from the internet, also while Bluetooth searches. The first connection after a start only works while Bluetooth's half of the chip is off (`quest3s/hardware.sh` does that). The address is a placeholder and changes | `cnss2`, `wlan`, `qca6490` files, `fs_ready` |
 | Bluetooth | Partly | Firmware loads, a search finds 8 devices, also with Wi-Fi on. Nothing paired yet | `btpower`, `q3s-bluetooth-qca6490.patch`, `qca/htbtfw21.tlv` and `htnv21.bin` (links to the `hp` files) |
 | Speakers | Works | SteamOS's sound comes out: two tones through PipeWire, 6 s each, no buffer refused, and heard by ear. At most 10 % loud on purpose: the stream that measures the speakers' heat is not set up | ADSP; a small Android root with `libagm`, `audioadsprpcd`, `pd-mapper`; `quest3s/q3stone.c`, `quest3s/sound.sh` |
 | Microphones | Not supported | Their power switch belongs to the TrustZone app `sensorlock`, which does not load outside Quest OS. Left alone on purpose | |
@@ -35,7 +35,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Cameras (6) | Loads only | `cam-sensor0` to `5`. No picture taken | `camera` |
 | Video decoder | Works | H.264 1280x720: 60 of 60 pictures, bit for bit the same as in software (`quest3s/q3vdec.c`). It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are. HEVC, VP9 and AV1 are listed, not tried | `msm_video`, `vpu33_4v` |
 | Video encoder | Loads only | Nothing encoded | same |
-| Light sensor | Loads only | No reading taken | `vd6281_adapter` |
+| Light sensor | Partly | It answers 50 of 50 reads and says it is a VD6283 (0x70, 0xBD). `quest3s/light.py` measures the light, not run yet | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
 | Head tracking (6DoF) | Not tested | Meta's tracking services, as on the Quest 2 | |
@@ -45,7 +45,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Part | State | What was measured, what is missing |
 | --- | --- | --- |
 | Start from RAM, disk on the PC | Works | systemd, network, sound server; the disk can be written, changes stay in a file on the PC |
-| Desktop on the GPU | Works | OpenGL 4.6 through zink on Turnip, also as user `steamos`; the picture goes to the screen without a copy |
+| Desktop on the GPU | Works | OpenGL 4.6 through zink on Turnip; the picture goes to the screen without a copy. `glxgears` in a window: 85 pictures a second on the panel, seen in a screenshot. Until 2026-12-29 such windows stayed black: with `GALLIUM_DRIVER=zink` this Mesa draws the frame and drops it, with `MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw` it arrives |
 | Steam | Partly | Sign-in screen on the headset. Not signed in, no game started. It draws on the GPU but joins the picture on the CPU (2 to 3 cores) |
 | gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. Not tried on the panel |
 | Wayland on the panel, SteamVR | Not tested | |
