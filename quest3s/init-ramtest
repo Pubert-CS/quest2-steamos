@@ -50,7 +50,9 @@ echo ACM > $G/configs/c.1/strings/0x409/configuration
 echo 500 > $G/configs/c.1/MaxPower   # the default of 2 mA keeps the charger at 100 mA: the battery ran down on the cable
 ln -s $G/functions/acm.usb0 $G/configs/c.1/
 if [ -e /etc/q3s ]; then   # a network link next to it; another product number, or Windows keeps the driver for the console alone
-  N=$G/functions/ncm.usb0; mkdir $N; echo 02:51:33:53:00:01 > $N/dev_addr; echo 02:51:33:53:00:02 > $N/host_addr; ln -s $N $G/configs/c.1/
+  N=$G/functions/ncm.usb0; mkdir $N; echo 02:51:33:53:00:01 > $N/dev_addr; echo 02:51:33:53:00:02 > $N/host_addr
+  echo 50 > $N/qmult   # 100 requests: with none left the kernel drops the timer that sends the last packets (patches/q3s-ncm-lost-timer.patch)
+  ln -s $N $G/configs/c.1/
   echo 0xEF > $G/bDeviceClass; echo 2 > $G/bDeviceSubClass; echo 1 > $G/bDeviceProtocol; echo 0x0105 > $G/idProduct
 fi
 echo "$UDC" > $G/UDC && { L "serial console on $UDC"; led green; }
@@ -91,7 +93,7 @@ steamos() {
     for m in $(cat /lib/modules/modules.load.late); do insmod /lib/modules/$m || L "$m did not load"; done
     mdev -s
   fi
-  [ -x /bin/qscreen ] && qscreen -r 270 -k > /tmp/qscreen.log 2>&1 &   # the log as text, until the desktop is ready (q2kms)
+  [ -x /bin/qscreen ] && /bin/qscreen -r 270 -k > /tmp/qscreen.log 2>&1 &   # the log as text, until the desktop is ready (q2kms)
   ip link set lo up; ip link set usb0 up
   L "SteamOS: waiting for tools/q3s_serve.py on the PC"
   min=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^q3s_minutes=//p')

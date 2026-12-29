@@ -21,6 +21,7 @@ mount -t tmpfs tmpfs /tmp
 hostname quest2
 
 log() { echo "q2-init: $*" > /dev/kmsg 2>/dev/null; echo "q2-init: $*"; }
+if [ -e /etc/q3s ]; then log() { echo "q3s-init: $*" > /dev/kmsg; }; fi   # Quest 3S; its standard output is the kernel log already
 getarg() { for w in $(cat /proc/cmdline); do case "$w" in "$1="*) echo "${w#*=}"; return 0;; esac; done; return 1; }
 
 M=/sys/devices/platform/soc/a600000.ssusb/mode
@@ -5587,7 +5588,7 @@ def serve(fd, info):
     def fail(why):
         P('kmsd: NOT taking over: %s' % why); save()
         open('/run/q2kms.failed', 'w').write(why + '\n'); sys.exit(2)
-    con = next((c for c in info['cons'] if c['conn'] == 1 and c['modes']), None)
+    con = next((c for c in info['cons'] if c['conn'] == 1 and any((m['hdisplay'], m['vdisplay']) == (1920, 3664) for m in c['modes'])), None)   # the 3S lists a virtual one first
     crtc = info['crtcs'][0] if info['crtcs'] else 0
     if not con: fail('no connected display (crtc %d)' % crtc)
     q3s = os.path.exists('/etc/q3s')   # another display engine: its registers are not read, the mode is set by us

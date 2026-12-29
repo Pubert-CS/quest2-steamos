@@ -6,9 +6,14 @@ Q=$NR/opt/q3s; W=$NR/etc/systemd/system; mkdir -p $Q/firmware $Q/modules
 # On a disk that cannot be written the port leaves its fix-ups out, and Valve's own hardware services would start.
 [ "$ROOTMODE" = rw ] || fail "Quest 3S: the disk is not writable"
 # Valve's: the USB port's functions (SteamOS's disk hangs on that cable), updates, boot partitions, swap (it would go to the PC).
-# firewalld: suspected of cutting the disk's connection, which is older than its rules.
 for u in usb-gadget.service usb-gadget-init.service usb-gadget.target rauc.service atomupd.service steamos-boot.service \
-         swapfile.service home-swapfile.swap systemd-growfs-root.service firewalld.service; do ln -sf /dev/null $W/$u; done
+         swapfile.service home-swapfile.swap systemd-growfs-root.service; do ln -sf /dev/null $W/$u; done
+
+# The port's groups for programs that may use the network (Android's kernel asks for them): its desktop makes them, too late for
+# the network services of the first start.
+for g in 3001:aid_bt 3002:aid_bt_net 3003:aid_inet 3004:aid_net_raw 3005:aid_net_admin; do
+  grep -q "^${g#*:}:" $NR/etc/group || echo "${g#*:}:x:${g%%:*}:" >> $NR/etc/group
+done
 
 # Only the services that work here. The rest drives Quest 2 hardware: cameras, SyncBoss, Meta's tracker, power button, CPU
 # numbers of an 8-core chip.

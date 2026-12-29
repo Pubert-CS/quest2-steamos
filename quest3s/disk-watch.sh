@@ -1,14 +1,18 @@
 # /run/q3s/q3s-watch (q3s-watch.service): when requests to SteamOS's disk stay unanswered for 10 s, writes to the serial port
 # what the headset is doing. Everything it uses is in /run, which is RAM. q3nbd restarts the headset after 40 s.
 bb() { /run/q3s/ld-musl-aarch64.so.1 /run/q3s/busybox "$@"; }
+# only the ones that move while it hangs are interesting: twice, 4 s apart
+count() { bb cat /proc/net/snmp /proc/net/netstat /proc/net/softnet_stat; bb grep -vE ' 0$' /proc/net/snmp6; bb grep usb0 /proc/net/dev; bb cat /proc/net/tcp6; }
+counters() { count > /run/q3s/c1; bb sleep 4; count > /run/q3s/c2; echo "-- counters"; bb cat /run/q3s/c1; echo "-- 4 s later"; bb diff /run/q3s/c1 /run/q3s/c2; }
 dump() {
   echo "=== q3s-watch: the disk hangs, up $(bb cat /proc/uptime)"
   echo "-- connection"; bb cat /proc/net/tcp6
   echo "-- firewall tables"; bb cat /proc/net/ip6_tables_names /proc/net/ip_tables_names
   echo "-- interfaces"; bb ip addr show usb0; bb cat /proc/net/dev
-  echo "-- counters"; bb grep -vE ' 0$' /proc/net/snmp6
+  counters
+  echo "-- messages before the hang"; bb dmesg | bb grep -vE 'q2-desk|audit|systemd' | bb grep -B 40 'sysrq: Show Blocked' | bb head -n 41
   echo "-- programs"; bb top -b -n 1 | bb head -n 25
-  echo "-- kernel"; bb dmesg | bb tail -n 150
+  echo "-- kernel"; bb dmesg | bb grep -A 60 'sysrq: Show Blocked' 
   echo "=== end"
 }
 n=0; old=
