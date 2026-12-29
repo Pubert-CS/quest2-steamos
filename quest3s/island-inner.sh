@@ -99,7 +99,7 @@ chmod -R 777 $R/data $R/vision $R/tmp
 # Copies, never the partition, and only these. Nothing of /persist/data or /persist/certificates belongs in $P.
 for f in calibration/{camera,imu,rgb,af}_calibration.json calibration/dtof_calibration.bin calibration/proj_backscatter_limits.txt \
     calibration/online/online_calibration.json pulsar/pulsar_host_address.bin IPD_{MIN,MID,MAX}{,_ADC}; do
-  if [ -f $P/$f ]; then mkdir -p $R/persist/${f%/*}; cp $P/$f $R/persist/$f; else log "  not in $P: $f"; fi
+  if [ -f $P/$f ]; then mkdir -p $(dirname $R/persist/$f); cp $P/$f $R/persist/$f; else log "  not in $P: $f"; fi
 done
 [ -f $R/persist/calibration/camera_calibration.json ] && [ -f $R/persist/calibration/imu_calibration.json ] || log "  NO CALIBRATION: cameras can be tested, tracking will not work"
 
@@ -164,6 +164,7 @@ start allocator "$VENDOR" /vendor/bin/hw/vendor.qti.hardware.display.allocator-s
 start sensors "$VENDOR" /odm/bin/hw/vendor.oculus.hardware.sensors@1.0-service
 waitlog sensors 40 "sensor HAL ready"
 start standins "$SYSTEM" /q2/q2islandhost "" ""
+start fidelity "$FIDELITY" /system_ext/bin/trackingfidelityservice   # tells the tracker what to track, and with it which cameras run
 start tracking "$TRACKER" /odm/bin/trackingservice
 
 controllers() {   # "<left|right> <id>:<serial>:<firmware>" for each connected controller, from the sensors service's log

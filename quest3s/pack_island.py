@@ -21,12 +21,14 @@ TRACKER = ["/q2/tracklib"] + SYSTEM + ["/odm/lib64", "/vendor/lib64"]
 # The tracker asks for libripcsystem.so, which no build has. And /odm's IPC manager works without Android's Java side (240 more libraries).
 LINKS = {"/q2/tracklib/libripcsystem.so": "/system_ext/lib64/libripcclient.oculus.so",
          "/q2/tracklib/libripcmanager.oculus.so": "/odm/lib64/libripcmanager.oculus.so"}
+FIDELITY = SYSTEM + [f"/apex/com.android.{a}/lib64" for a in ("art", "i18n", "os.statsd")]
 VENDOR = ["/odm/lib64", "/vendor/lib64", "/apex/com.android.vndk.v34/lib64", "/odm/lib64/hw", "/vendor/lib64/hw", BIONIC, "/system/lib64"]
 # One line per program: itself, then what it loads with dlopen (from its strings, and seen in its code).
 PROGRAMS = [(SYSTEM, p) for p in (
     "/system/bin/servicemanager", "/system/bin/hwservicemanager", "/system/bin/dumpsys", "/system/bin/lshal",
     "/system/bin/toolbox",
     "/system/bin/hw/android.system.suspend-service", "/system_ext/bin/hw/vendor.oculus.hardware.telemetry@1.0-service")] + [
+    (FIDELITY, "/system_ext/bin/trackingfidelityservice"),   # with Android's big libraries, for its settings
     (TRACKER, "/odm/bin/trackingservice libtrackingengines.so libossdk.oculus.so libripcsystem.so libripcmanager.oculus.so"
               " /odm/lib64/libosndk.libripcmanager.lazy.so libripcclient.oculus.so libhzos_trackingclient.meta.so libhzos_trackingclient_internal.meta.so"
               " libdl_android.so libsynx.so libeva.so libhexagon.so libcdsprpc.so"
@@ -38,26 +40,28 @@ PROGRAMS = [(SYSTEM, p) for p in (
              " libxrcamerahal.so libispcontroller.so camera.qcom.so com.qti.settings.halliday.so com.qti.chi.override.so com.qti.chiusecaseselector.so libgipp.so"
              " libipebpsstriping.so android.hardware.graphics.mapper@4.0-impl-qti-display.so libadreno_utils.so"
              " libcamxexternalformatutils.so /vendor/lib64/camera/components/*")]
-# Settings, models and DSP code. Left out: hand, body, face, keyboard and object models (150 MB); the tracker starts without them.
+# Settings, models and DSP code. Left out: the hand and body models (130 MB).
+MODELS = "input_tracking iot object_tracking scene_objects tkb facetracking".split()   # the tracker opens them below /system/etc, a link to /odm/etc
 TREES = """/system/bin/linker64 /system/bin/bootstrap/linker64 /system/bin/getprop /apex/com.android.runtime/bin/linker64
 /system/build.prop /system_ext/etc/build.prop /product/etc/build.prop /vendor/build.prop /odm/etc/build.prop
 /system/etc/task_profiles.json /system/etc/cgroups.json /vendor/etc/task_profiles.json /system/etc/xrs-hmdconfig.capnp.bin
 /system_ext/etc/passwd /system_ext/etc/group /vendor/etc/passwd /vendor/etc/group /odm/etc/passwd /odm/etc/group
 /odm/etc/trackingservice.cfg /odm/etc/sensorservice.cfg /odm/etc/thread_priority.cfg /odm/etc/versions_info.txt /odm/etc/build_flags.json
-/odm/etc/camera /odm/etc/cameramuxmode /odm/etc/input_tracking /vendor/etc/camera /vendor/etc/peripheralconfig
-/vendor/dsp/cdsp /vendor/lib/rfsa/adsp""".split()
+/odm/etc/camera /odm/etc/cameramuxmode /vendor/etc/camera /vendor/etc/peripheralconfig
+/vendor/dsp/cdsp /vendor/lib/rfsa/adsp""".split() + [f"/odm/etc/{m}" for m in MODELS]
 # Never in the archive: firmware images and the programs that write them, and everything with keys or TrustZone.
 DENY = re.compile(r"(?i)/firmware/|syncboss[^/]*\.bin|unwind-|-unwind|_archive|-archive|pdfu|caldera|coulee|jedi|hotplugd|fw_init|board_init"
                   r"|flashswap|vrsensorsctl|fwupdate|fwmgmt|maintenanceboot-service|charging_accessory|\.mbn$|\.tlv$|\.apex$|qsee|smcinvoke|trusted"
-                  r"|qmcl|sensorlock|keystore|keymint|keymaster|keybox|gatekeeper|attest|devicecert|/persist/")
+                  r"|qmcl|sensorlock(?!-V\d-ndk\.so$)|keystore|keymint|keymaster|keybox|gatekeeper|attest|devicecert|/persist/")
 # The HALs that run here. A lookup of a listed one that does not run waits for ever, and nobody may find an updater.
 KEEP = ("android.hidl.", "android.system.suspend", "android.hardware.sensors", "vendor.oculus.hardware.sensors",
         "vendor.oculus.hardware.telemetry", "android.hardware.graphics.allocator", "android.hardware.graphics.mapper",
         "vendor.qti.hardware.display.allocator", "vendor.qti.hardware.display.mapper")
-KEEP_ODM = ("oculus.internal.", "horizonos.perception.", "vendor.meta.parfait")   # served by the tracker and the sensors service
+KEEP_ODM = ("oculus.internal", "horizonos.perception.", "vendor.meta.parfait")   # served by the tracker and the sensors service
 
 APEXES = [("system__system_apex_com.android.runtime.apex", "system_system_apex_com.android.runtime.apex", "com.android.runtime"),
-          ("vendor__apex_com.android.vndk.current.on_vendor.apex", "vendor_apex_com.android.vndk.current.on_vendor.apex", "com.android.vndk.v34")]
+          ("vendor__apex_com.android.vndk.current.on_vendor.apex", "vendor_apex_com.android.vndk.current.on_vendor.apex", "com.android.vndk.v34"),
+          *((f"system__system_apex_com.android.{a}.apex", f"system_system_apex_com.android.{a}.apex", f"com.android.{a}") for a in ("art", "i18n", "os.statsd"))]
 
 
 def inventory(fw):
@@ -120,24 +124,25 @@ def main(fw, shim, host, out):
         below = [p for p in fs if p.startswith(t + "/") and fs[p][0] != "dir"]
         for p in below or [t]:
             take(p)
+    files.update(f"/system/etc/{m}" for m in MODELS)
 
     data = {}
     for p in fs:   # the manifests, cut down to what runs here
         if re.match(r"/(system|system_ext|vendor|odm)/etc/vintf/(manifest/)?[^/]*\.xml$", p) and "matrix" not in p:
-            keep = KEEP + (KEEP_ODM if p.startswith("/odm/") else ())
+            keep = KEEP + (KEEP_ODM if p.startswith("/odm/") or p.endswith(("/memorybroker_manifest.xml", "/trackingfidelity_manifest.xml")) else ())   # the tracker registers the first one too, or aborts
             text = open(fs[p][2], encoding="utf-8").read()
             text = re.sub(r"<hal\b.*?</hal>\s*", lambda m: m[0] if re.search(r"<name>\s*([^<\s]+)", m[0])[1].startswith(keep) else "", text, flags=re.S)
             if "<hal" in text or p.endswith("/vintf/manifest.xml"):
                 data[p] = text.encode()
     listed = b"".join(data.values())
-    assert b"ICameraProvider" in listed and b"IDomainPowerGate" in listed and b"ISystemSuspend" in listed, "manifests: a HAL that runs here is missing"
+    assert b"ICameraProvider" in listed and b"IDomainPowerGate" in listed and b"ISystemSuspend" in listed and b"IMemoryBrokerService" in listed, "manifests: a HAL that runs here is missing"
     assert not re.search(rb"(?i)hotplug|fwupdate|keystore|keymint|qsee|sensorlock|attest", listed), "manifests: a HAL that must not be found is listed"
     for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host)):
         data[name] = open(src, "rb").read()
     here = os.path.dirname(os.path.abspath(__file__))
     for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py")):
         data[name] = open(f"{here}/{src}", "rb").read().replace(b"\r\n", b"\n")
-    data["/q2/paths"] = "".join(f"{n}={':'.join(d)}\n" for n, d in (("SYSTEM", SYSTEM), ("VENDOR", VENDOR), ("TRACKER", TRACKER))).encode()
+    data["/q2/paths"] = "".join(f"{n}={':'.join(d)}\n" for n, d in (("SYSTEM", SYSTEM), ("FIDELITY", FIDELITY), ("VENDOR", VENDOR), ("TRACKER", TRACKER))).encode()
     assert b"Q2ISLAND-BLOCKED-FW" in data["/q2/libq2island.so"] and b"syncboss packet" in data["/q2/libq2island.so"], f"{shim}: not the Quest 3S build (-DQ3S)"
     assert b"\0/system/bin/linker64\0" in data["/q2/q2islandhost"], f"{host}: wrong loader path (Git Bash changes it: set MSYS_NO_PATHCONV=1)"
 
