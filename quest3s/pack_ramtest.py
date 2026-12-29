@@ -2,7 +2,7 @@
 """Make the Quest 3S RAM test image: 3S kernel + this port's Alpine ramdisk + quest3s/init-ramtest.
 
 usage: pack_ramtest.py --stock boot.img --base boot_steamos_desk204_phaseb4_caps_mmu.img --out boot_q3s_ramtest.img
-                       [--kernel Image --modules q3smodules.tar.gz] [--firmware <vendor/firmware>] [--add files.tar.gz]
+                       [--kernel Image --modules q3smodules.tar.gz] [--firmware <vendor/firmware>] [--add files.tar.gz]...
                        [--steamos q3nbd --base boot_steamos_usb.img]
 
 For `fastboot boot` only, never flash it. The drivers come from the vendor_boot partition on the headset, so
@@ -71,7 +71,7 @@ def steamos(q3nbd):
     here = os.path.dirname(os.path.abspath(__file__))
     port = os.path.join(here, "..", "image")
     text = lambda *f: open(os.path.join(*f), "rb").read().replace(b"\r\n", b"\n")
-    return [("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
+    return [("lib/modules/modules.load.late", text(here, "modules.load.late"), 0o100644), ("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
             ("init.q2", text(port, "src", "init", "init"), 0o100755),
             ("usr/share/q2gpu.tar.gz", open(os.path.join(port, "prebuilt", "q2gpu.tar.gz"), "rb").read(), 0o100644)]
 
@@ -102,14 +102,14 @@ if __name__ == "__main__":
     ap.add_argument("--kernel")
     ap.add_argument("--modules")
     ap.add_argument("--firmware")
-    ap.add_argument("--add")
+    ap.add_argument("--add", action="append", default=[])
     ap.add_argument("--steamos", metavar="q3nbd")
     a = ap.parse_args()
     if bool(a.kernel) != bool(a.modules):
         ap.error("--kernel and --modules go together")
     init = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "init-ramtest"), "rb").read().replace(b"\r\n", b"\n")
     kernel, extra = built(a.kernel, a.modules) if a.kernel else (None, [])
-    extra += (gpu_firmware(a.firmware) if a.firmware else []) + (unpacked(a.add) if a.add else [])
+    extra += (gpu_firmware(a.firmware) if a.firmware else []) + [f for t in a.add for f in unpacked(t)]
     extra += steamos(a.steamos) if a.steamos else []
     img = pack(open(a.stock, "rb").read(), open(a.base, "rb").read(), init, kernel, extra, bool(a.steamos))
     with open(a.out, "wb") as f:

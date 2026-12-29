@@ -5668,11 +5668,17 @@ def serve(fd, info):
         os.unlink('/run/q2kms.taken'); fail('q2blit / qscreen would not stop')
     conarr = (ctypes.c_uint32 * 1)(con['id'])
     t0 = time.time()
-    try:
-        ioctl(fd, IOWR(0xA2, 104), struct.pack('<QIIIIIII', ctypes.addressof(conarr), 1, crtc, fb, 0, 0, 0, 1) + mraw)
-    except OSError as e:
-        os.unlink('/run/q2kms.taken'); fail('hand-over refused: %s' % e)
-    P('kmsd: hand-over in %.0f ms (same mode as the bootloader: %s)' % (1000 * (time.time() - t0), m['name']))
+    if q3s:   # its driver refuses this call (EINVAL); the mode goes with the two planes below
+        rb = ctypes.create_string_buffer(mraw, 68); cp = getprops(fd, crtc, 0xcccccccc)
+        blob = struct.unpack_from('<I', ioctl(fd, IOWR(0xBD, 16), struct.pack('<QII', ctypes.addressof(rb), 68, 0)), 12)[0]
+        switch_on = {crtc: [(cp['MODE_ID'][0], blob), (cp['ACTIVE'][0], 1)],
+                     con['id']: [(getprops(fd, con['id'], 0xc0c0c0c0)['CRTC_ID'][0], crtc)]}
+    else:
+        try:
+            ioctl(fd, IOWR(0xA2, 104), struct.pack('<QIIIIIII', ctypes.addressof(conarr), 1, crtc, fb, 0, 0, 0, 1) + mraw)
+        except OSError as e:
+            os.unlink('/run/q2kms.taken'); fail('hand-over refused: %s' % e)
+        P('kmsd: hand-over in %.0f ms (same mode as the bootloader: %s)' % (1000 * (time.time() - t0), m['name']))
     pls = {p['id']: p for p in info['planes']}
     split = False
     pairs = ((58, 80), (58, 83))
@@ -5689,10 +5695,12 @@ def serve(fd, info):
                         (pp['CRTC_W'][0], W // 2), (pp['CRTC_H'][0], H)]
             if 'zpos' in pp: req[pid].append((pp['zpos'][0], 0))
         try:
-            atomic(fd, req, 0x0100); atomic(fd, req, 0)
+            if q3s: req.update(switch_on)
+            atomic(fd, req, 0x0100 | (0x0400 if q3s else 0)); atomic(fd, req, 0x0400 if q3s else 0)
             P('kmsd: two planes (%d left, %d right)' % (l, r)); split = (l, r); break
         except OSError as e:
             P('kmsd: planes %d+%d: %s' % (l, r, e))
+    if q3s and not split: os.unlink('/run/q2kms.taken'); fail('no two planes take the mode %s' % m['name'])
     try:
         if q3s: raise OSError('not read on a Quest 3S')
         en, ht, vt = intf_timing()
