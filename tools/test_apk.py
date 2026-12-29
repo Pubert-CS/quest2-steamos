@@ -97,7 +97,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual(apk.app_id('/x/TestApk.apk'), apk.app_id('/y/TestApk.apk'))
 
     def test_staged_apk_keeps_its_own_data(self):
-        for title in ('Monkoza-dev', 'TestApk'):
+        for title in ('FirstApp', 'SecondApp'):
             number = apk.app_id(apk.HOME / 'Downloads' / (title + '.apk'))
             staged = apk.HOME / 'Applications' / f'q2-{number}' / 'game.apk'
             self.assertEqual(apk.app_id(staged), number)
@@ -157,6 +157,23 @@ class Launcher(unittest.TestCase):
                 apk.stage(source, dest, cache)
                 self.assertEqual(dest.read_bytes(), b'new')
 
+    def test_pack_eyes_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            setting = Path(tmp) / 'apk-pack-eyes'
+            first, second = apk.app_id('/x/First.apk'), apk.app_id('/y/Second.apk')
+            loader, other_loader = apk.PACK_EYES_LOADER, '0' * len(apk.PACK_EYES_LOADER)
+            self.assertFalse(apk.pack_eyes(first, loader, setting))   # off by default
+            setting.write_text(f'{first}\n{second}\n')
+            self.assertTrue(apk.pack_eyes(first, loader, setting))
+            self.assertFalse(apk.pack_eyes(apk.app_id('/z/Third.apk'), loader, setting))  # only listed apps
+            self.assertFalse(apk.pack_eyes(first, other_loader, setting))
+            self.assertFalse(apk.pack_eyes(first, '', setting))
+            setting.write_text(f'{second}\n')
+            self.assertFalse(apk.pack_eyes(first, loader, setting))   # removing the line disables it
+            self.assertTrue(apk.pack_eyes(second, loader, setting))
+            setting.unlink()
+            self.assertFalse(apk.pack_eyes(second, loader, setting))  # removing the file disables it
+
     def test_scale_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -168,6 +185,9 @@ class Launcher(unittest.TestCase):
                 apk.install_layer(True, True, folder, folder / 'out', apk.eye_scale(scale))
                 data = json.loads((folder / 'out/XrApiLayer_Q2_quest.json').read_text())
                 self.assertEqual(data['q2_eye_scale'], expected)
+                self.assertIs(data['q2_pack_eyes'], False)
+            apk.install_layer(True, True, folder, folder / 'out', 1.0, packed=True)
+            self.assertIs(json.loads((folder / 'out/XrApiLayer_Q2_quest.json').read_text())['q2_pack_eyes'], True)
 
     def test_lepton_patch_matches_init(self):
         self.assertEqual((ROOT / 'tools/q2apps/lepton-patch.sh').read_text(encoding='utf-8'), make_lepton_patch.script())

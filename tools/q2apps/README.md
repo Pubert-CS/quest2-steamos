@@ -46,6 +46,12 @@ Install **Lepton Development** from the Steam library once. Then open Files in t
 - the APK's Oculus OpenXR loader is replaced by SteamVR's, by build ID, with Lepton's own replacement list
 - an OpenXR layer (`image/src/questapk`) covers what Meta's OVRPlugin expects of the runtime: its name, foveated and `RGBA8` eye images, and tracking spaces SteamVR does not have
 
+An experimental compatibility workaround (`q2_pack_eyes`) is off by default. To opt in one app, add its decimal app ID to `/var/lib/q2/apk-pack-eyes`, one per line; it is used only if the APK's OpenXR loader also matches the known compatible build. The app ID is the number after `q2-` in `/home/steamos/Applications`, or, before the first start, can be computed from the file name:
+
+    python3 -c 'import sys, zlib; from pathlib import Path; print(zlib.crc32(Path(sys.argv[1]).stem.encode()) | 0x80000000)' /home/steamos/Downloads/Game.apk
+
+Remove that line (or the file) and start the app again to disable it. App IDs and save data do not change.
+
 `lepton-patch.sh` is made from the image's `init` by `tools/make_lepton_patch.py` and redoes the port's Lepton edits, which are otherwise missing until a reboot after Steam installs or updates Lepton.
 
 Limits: apps that need the Meta account, store or platform services do not work, nor do passthrough, hand and body tracking through Meta extensions. Memory is tight: large games swap.

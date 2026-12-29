@@ -25,6 +25,7 @@ HERE = Path(__file__).resolve().parent
 LAYER = Path('/usr/share/q2quest')
 UNIT = 'q2-apk-game'
 EYE_SCALE = 0.85
+PACK_EYES_LOADER = 'fb0a743ce293707a6d1a94e5fef2bc87b60ee8aa'
 AS_USER = ['runuser', '-u', 'steamos', '--']
 # Lepton moves itself to its own process group, which a service's main process may not do; TERM lets it close Android
 WRAPPER = 'trap "kill -TERM \\$c; wait \\$c" TERM; "$0" "$@" & c=$!; wait $c'
@@ -82,6 +83,16 @@ def eye_scale(file=Path('/var/lib/q2/apkscale')):
     except (OSError, ValueError):
         return EYE_SCALE
     return value if .5 <= value <= 1 else EYE_SCALE
+
+
+def pack_eyes(number, loader, file=Path('/var/lib/q2/apk-pack-eyes')):
+    """Experimental GLES workaround, only for opted-in apps with a known compatible loader."""
+    if loader != PACK_EYES_LOADER:
+        return False
+    try:
+        return str(number) in file.read_text().split()
+    except (OSError, UnicodeError):
+        return False
 
 
 def install_layer(oculus, needed, source=HERE, target=LAYER, scale=1.0, packed=False):
@@ -188,9 +199,7 @@ def launch(path):
     folder = HOME / 'Applications' / f'q2-{number}'
     sp.run(['systemctl', 'stop', UNIT], stderr=sp.DEVNULL)
     sp.run(['systemctl', 'reset-failed', UNIT], stderr=sp.DEVNULL)
-    # Only the two tested Unity builds on this headset use the GLES workaround.
-    packed = number in (2162708352, 3437692726) and found[2] == 'fb0a743ce293707a6d1a94e5fef2bc87b60ee8aa'
-    install_layer(oculus, found[1] == '1', scale=eye_scale(), packed=packed)
+    install_layer(oculus, found[1] == '1', scale=eye_scale(), packed=pack_eyes(number, found[2]))
     # Steam replaces Lepton's scripts when it updates it; the port's edits otherwise come back only at the next boot
     sp.run(['bash', str(HERE / 'lepton-patch.sh')], check=True)
     sp.run([*AS_USER, 'mkdir', '-p', str(folder), *(str(STEAM / f'steamapps/{d}/{number}') for d in ('compatdata', 'shadercache'))],
