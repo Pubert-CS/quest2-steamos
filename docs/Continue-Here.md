@@ -21,10 +21,10 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## Next steps
 
-1. **Controllers: no motion data.** The right one is registered, but the tracker counts 0 samples ("Imu Arrival"), while Quest OS gets 500 a second. First question: do the packets (type 0x8f) reach `/dev/syncboss_stream0`? The stand-in now sends the right hand number, hardware version and sensor name; not run with that yet.
+1. **Somebody has to pick them up.** Motion data, vibration and the button reader work with the right controller lying still (`island-inner.sh live`). Wake the left one, hold both in front of the cameras, press everything: `ctlinput.txt` shows the buttons, `metapose.txt` the positions. The parser of `hands()` fits Meta's real report, but was never needed yet.
 2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. Then start it with SteamOS, and SteamVR.
 3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again, and the GPU at 690 MHz.
-4. gamescope on the panel, HEVC/VP9/AV1, colour cameras, a stronger charger, a USB device.
+4. gamescope on the panel, colour cameras, a stronger charger, a USB device.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.
 
@@ -37,6 +37,7 @@ Private files with this headset's calibration (serial number inside, never commi
 | 3D windows stay black | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it; see "Desktop on the GPU" in the driver table |
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
+| Controllers connected, but 0 motion samples | Meta's library threw them away without its update file; see "Meta's tracking" in the driver table |
 | The GPU picture path falls back to the CPU | Its self-test compared the one pixel under the mouse pointer; it now looks around the middle |
 
 ## Frame rate of the desktop (goal: 60 pictures a second, reached 2026-12-29)

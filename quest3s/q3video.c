@@ -1,7 +1,8 @@
 /* Tests the Quest 3S video chip. It takes only dma-buf memory, so ffmpeg's v4l2m2m codecs cannot use it.
  * q3video IN.h264 WIDTH HEIGHT > OUT.nv12      decoder (/dev/video32). IN: Annex B, an access unit delimiter before each
  *   picture, no B frames: ffmpeg -i X -c:v libx264 -bf 0 -bsf:v h264_metadata=aud=insert -f h264 IN.h264
- * q3video IN.nv12 WIDTH HEIGHT enc > OUT.h264  encoder (/dev/video33)
+ *   IN.hevc: the same with -c:v libx265 -x265-params bframes=0 -bsf:v hevc_metadata=aud=insert. IN.ivf: VP9 or AV1.
+ * q3video IN.nv12 WIDTH HEIGHT enc|hevc > OUT  encoder (/dev/video33), H.264 or HEVC
  * clang --target=aarch64-linux-android30 -static q3video.c */
 #include <errno.h>
 #include <fcntl.h>
@@ -45,17 +46,21 @@ int main(int argc, char **argv)
 	FILE *f = fopen(argv[1], "rb");
 	if (v < 0 || heap < 0 || !f) { perror("open"); return 1; }
 	static uint8_t s[128 << 20]; size_t n = fread(s, 1, sizeof(s), f), at = 0;
+	const char *end = strrchr(argv[1], '.'), *mark = "\0\0\0\1\x09";   /* the start of an access unit delimiter */
+	uint32_t code = V4L2_PIX_FMT_H264; int ivf = !enc && end && !strcmp(end, ".ivf");
+	if (enc ? !strcmp(argv[4], "hevc") : end && !strcmp(end, ".hevc")) code = V4L2_PIX_FMT_HEVC, mark = "\0\0\0\1\x46";
+	if (ivf) code = !memcmp(s + 8, "VP90", 4) ? V4L2_PIX_FMT_VP9 : v4l2_fourcc('A', 'V', '1', '0'), at = 32;   /* the driver's name for AV1 */
 
 	struct v4l2_event_subscription e = { .type = V4L2_EVENT_SOURCE_CHANGE };
 	if (!enc) DO(VIDIOC_SUBSCRIBE_EVENT, &e);
 	e.type = V4L2_EVENT_EOS; DO(VIDIOC_SUBSCRIBE_EVENT, &e);
 	struct v4l2_format fi = { .type = IN }, fo = { .type = OUT };
-	fi.fmt.pix_mp = (struct v4l2_pix_format_mplane){ .width = w, .height = h, .pixelformat = V4L2_PIX_FMT_H264, .num_planes = 1 };
+	fi.fmt.pix_mp = (struct v4l2_pix_format_mplane){ .width = w, .height = h, .pixelformat = code, .num_planes = 1 };
 	fi.fmt.pix_mp.plane_fmt[0].sizeimage = 2 << 20;
 	if (enc) fi.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
 	DO(VIDIOC_S_FMT, &fi);
 	fo.fmt.pix_mp = (struct v4l2_pix_format_mplane){ .width = w, .height = h, .pixelformat = V4L2_PIX_FMT_NV12, .num_planes = 1 };
-	if (enc) fo.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
+	if (enc) fo.fmt.pix_mp.pixelformat = code;
 	DO(VIDIOC_S_FMT, &fo);
 	if (enc) DO(VIDIOC_G_FMT, &fi);
 	/* the encoder reads the colours after a multiple of 32 rows */
@@ -70,8 +75,9 @@ int main(int argc, char **argv)
 	for (int idle = 0; idle < 20; ) {
 		while (at < n && free_in && (ready || !enc)) {   /* one picture for each free buffer; the encoder's output has to run first */
 			size_t to = at + (enc ? one : 5), used;
-			while (!enc && to + 5 < n && memcmp(s + to, "\0\0\0\1\x09", 5)) to++;
-			if (to + 5 >= n) to = n;
+			if (ivf) { uint32_t size; memcpy(&size, s + at, 4); at += 12; to = size > n - at ? n : at + size; }   /* size, time, picture */
+			else while (!enc && to + 5 < n && memcmp(s + to, mark, 5)) to++;
+			if (!ivf && to + 5 >= n) to = n;
 			int i = __builtin_ctz(free_in);
 			if (enc) for (int j = 0; j < h * 3 / 2; j++) memcpy(bufs[0][i].p + (j < h ? j : rows + j - h) * line, s + at + j * w, w);
 			else memcpy(bufs[0][i].p, s + at, to - at);
