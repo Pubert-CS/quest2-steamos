@@ -33,7 +33,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Microphones | Not supported | Their power switch belongs to the TrustZone app `sensorlock`, which does not load outside Quest OS. Left alone on purpose | |
 | Head motion sensor | Works | 792 of 800 samples a second in Meta's tracker; 490 a second and 1.003 g at rest with our own reader. Closed by Meta's service, the SyncBoss goes to sleep in 67 ms | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
 | Controllers | Partly | Tried with the right one; the left one was not awake. It connects by itself. Motion: 500 samples a second in Meta's tracker, all on time, 3.3 ms old. Vibration works, measured with its own motion sensor (0.002 g at rest, 0.096 g during the second that was asked for). Battery, stick, triggers and buttons are read, but only at rest: nobody has pressed one. No position yet: it was not in front of the cameras | see "Meta's tracking" |
-| Cameras (6) | Partly | The four tracking cameras (`og0ve1b`) deliver pictures: 46 a second each, no picture lost, brightness controlled, judged "good" by Meta's tracker. The two colour cameras (`imx471`) stay off, nothing has asked for them. Only Meta's programs can use the cameras; the SyncBoss starts them, not Linux | `camera`, Meta's services |
+| Cameras (6) | Partly | The four tracking cameras (`og0ve1b`) deliver pictures: 46 a second each, no picture lost, brightness controlled, judged "good" by Meta's tracker. The two colour cameras (`imx471`, 2328x1748) deliver 60 a second for a minute with `quest3s/q3camera.c`, next to the tracking: all 18 buffers filled, two different views, colour, changing. Judged by numbers only, nobody has looked at a picture. Missing: ordinary Linux programs see no camera, everything goes through Meta's services; the SyncBoss starts the cameras, not Linux | `camera`, Meta's services |
 | Video decoder | Works | H.264, HEVC, VP9 and AV1, 1280x720: 60 of 60 pictures each, bit for bit the same as in software (`quest3s/q3video.c`). The same with 3840x2160 in H.264, HEVC and VP9, and in 10 bit in HEVC, VP9 and AV1. Speed not measured. It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are | `msm_video`, `vpu33_4v` |
 | Video encoder | Works | H.264 and HEVC, 1280x720: 60 pictures in, 60 out, 48.6 and 48.7 dB from the original (`quest3s/q3video.c`). Its output has to run before the first picture, or its firmware crashes (the driver recovers) | same |
 | Buttons | Not tested | Power, volume up, volume down and the 3S's extra button are there. The port's button program now knows their names and starts on the 3S: volume, Steam's power menu, switching off after 8 s. Nobody has pressed one yet: `/opt/q3s/check` (`quest3s/check.py`) asks for each of them, for the lens slider, the controllers and moving the headset, and writes down what came; the extra button does nothing | `pmic_pwrkey`, `pmic_resin`, `gpio-keys` |
@@ -60,7 +60,7 @@ On the 3S everything the port calls `q2...` is called `q3s...` (`q2steam` is `q3
 
 ## Meta's tracking
 
-`quest3s/pack_island.py` packs 638 files of the headset's own firmware (353 MB, 154 MB packed) with the start script; how to build it: `docs/BUILDING.md`. On the headset:
+`quest3s/pack_island.py` packs 641 files, nearly all from the headset's own firmware (353 MB, 154 MB packed) with the start script; how to build it: `docs/BUILDING.md`. On the headset:
 
 ```
 mkdir -p /opt/q3s/meta && tar -xzf q3s-meta.tar.gz -C /opt/q3s/meta
@@ -79,6 +79,17 @@ What it took on a 3S, in the order it failed:
 - The hands are numbered 0 = right, 1 = left (the Quest 2 has it the other way round).
 - Nothing a controller sent reached the tracker: `libsyncboss.so` drops it until it has compared the controller's firmware with Meta's update file, and that file is left out on purpose. The preload library now lets it through (`syncboss_init` in `shim.c`), but only after the headset's own firmware check has passed. The controller has exactly the version of this Quest OS build (210.21.65535); `run.txt` warns about any other. The sensors service still lists it as "update-required"; all update blocks stay.
 - A controller packet's parts start at byte 20 (Quest 2: 24), their length has 6 bits and their type a sixth bit. The driver puts 12 bytes before each packet, and one `read()` can return several.
+
+- The colour cameras ended the sensors service: `libqmcl.so` (exposure, white balance) and `libcamxtintlessalgo.so` (lens shading) were missing.
+- `q3camera` stopped with "Failed to clone native_handle": our own `native_handle_clone()` in `shim.c` looked for libcutils where it was not.
+
+**Colour cameras.** While `island-inner.sh live` or SteamVR runs, this asks for their pictures for 10 s and counts them; it saves nothing:
+
+```
+. /opt/q3s/meta/q2/paths
+nsenter -t $(pgrep -f 'bin/hw/vendor.oculus.hardware.sensors@1.0-service' | head -1) -m /usr/bin/env -i PATH=/system/bin LD_PRELOAD=/q2/libq2island.so \
+  ANDROID_ROOT=/system ANDROID_DATA=/data LD_LIBRARY_PATH=$SYSTEM /usr/bin/chroot /run/q3s-island /q2/q3camera 10
+```
 
 **Calibration.** Copy these files, one by one and read-only, from the headset's `/persist` to the same place under `/opt/q3s/persist`. Nothing from `/persist/data` or `/persist/certificates`: those hold keys.
 

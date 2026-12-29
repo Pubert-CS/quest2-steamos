@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs the parts of Quest OS that Meta's tracking needs on a Quest 3S. Unpack the result into /opt/q3s/meta on SteamOS's disk.
 
-  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <out.tar.gz>
+  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <q3camera> <out.tar.gz>
 
 The firmware folder has 02_Filesystems/{Partitions,APEX} and 03_Metadata/fs_inventory in it and is only read. Needs pyelftools.
 The archive holds Meta's and Qualcomm's files: never put it in git or on a server.
@@ -82,7 +82,7 @@ def inventory(fw):
     return fs
 
 
-def main(fw, shim, host, out):
+def main(fw, shim, host, camera, out):
     fs, files, elfs = inventory(fw), set(), {}
 
     def take(path):
@@ -138,7 +138,7 @@ def main(fw, shim, host, out):
     listed = b"".join(data.values())
     assert b"ICameraProvider" in listed and b"IDomainPowerGate" in listed and b"ISystemSuspend" in listed and b"IMemoryBrokerService" in listed, "manifests: a HAL that runs here is missing"
     assert not re.search(rb"(?i)hotplug|fwupdate|keystore|keymint|qsee|sensorlock|attest", listed), "manifests: a HAL that must not be found is listed"
-    for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host)):
+    for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host), ("/q2/q3camera", camera)):
         data[name] = open(src, "rb").read()
     here = os.path.dirname(os.path.abspath(__file__))
     for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py"), ("/q2ctlinput.py", "../image/src/island/q2ctlinput.py")):
@@ -177,6 +177,6 @@ def main(fw, shim, host, out):
 
 if __name__ == "__main__":
     assert DENY.search("/odm/firmware/syncboss-app.bin") and DENY.search("/odm/bin/hw/hotplugd") and not DENY.search("/odm/lib64/libsyncboss.so")
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6:
         sys.exit(__doc__)
     main(*sys.argv[1:])
