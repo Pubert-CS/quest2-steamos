@@ -90,6 +90,26 @@ class Launcher(unittest.TestCase):
         self.assertGreaterEqual(apk.app_id('/x/TestApk.apk'), 1 << 31)
         self.assertEqual(apk.app_id('/x/TestApk.apk'), apk.app_id('/y/TestApk.apk'))
 
+    def test_staged_apk_keeps_its_own_data(self):
+        for title in ('Monkoza-dev', 'TestApk'):
+            number = apk.app_id(apk.HOME / 'Downloads' / (title + '.apk'))
+            staged = apk.HOME / 'Applications' / f'q2-{number}' / 'game.apk'
+            self.assertEqual(apk.app_id(staged), number)
+        for folder in ('q2-1000000000', 'q2-4294967296', 'q2-bad'):
+            self.assertEqual(apk.app_id(apk.HOME / 'Applications' / folder / 'game.apk'), apk.app_id('game.apk'))
+
+    def test_scale_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            scale = folder / 'apkscale'
+            (folder / 'libXrApiLayer_Q2_quest.so').write_bytes(b'x')
+            (folder / 'XrApiLayer_Q2_quest.json').write_text('{"api_layer": {}}')
+            for raw, expected in [('0.7', .7), ('0.85', .85), ('1.0', 1), ('nan', .85), ('2', .85)]:
+                scale.write_text(raw)
+                apk.install_layer(True, True, folder, folder / 'out', apk.eye_scale(scale))
+                data = json.loads((folder / 'out/XrApiLayer_Q2_quest.json').read_text())
+                self.assertEqual(data['q2_eye_scale'], expected)
+
     def test_lepton_patch_matches_init(self):
         self.assertEqual((ROOT / 'tools/q2apps/lepton-patch.sh').read_text(encoding='utf-8'), make_lepton_patch.script())
 

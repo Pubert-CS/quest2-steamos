@@ -103,7 +103,14 @@ def install_layer(oculus, needed, source=HERE, target=LAYER, scale=1.0):
 
 
 def app_id(path):
-    return zlib.crc32(Path(path).stem.encode()) | 0x80000000   # the range Steam uses for non-Steam games
+    path = Path(path)
+    # Files can open an already staged APK. Hashing "game" here would
+    # give every staged title the same Android data directory.
+    if path.name == 'game.apk' and path.parent.parent == HOME / 'Applications':
+        match = re.fullmatch(r'q2-([0-9]{10})', path.parent.name)
+        if match and 0x80000000 <= int(match[1]) <= 0xffffffff:
+            return int(match[1])
+    return zlib.crc32(path.stem.encode()) | 0x80000000   # the range Steam uses for non-Steam games
 
 
 def limits(text):
