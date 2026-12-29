@@ -1673,6 +1673,20 @@ echo "$(date '+%F %T') launch: $*" >> "$PROTON_LOG_DIR/launches.txt" 2>/dev/null
 exit $rc
 Q2LAUNCHWRAP
 chmod 755 /usr/local/bin/q2launchwrap
+cat > /usr/local/bin/q2fdm <<'Q2FDM'
+#!/bin/sh
+# desk-452: foveation for one game: Valve's layer has the edges of each eye drawn coarser.  Launch options: q2fdm lo %command%
+# (or med, hi).  These are the variables Steam uses for it; disable_offsets: there is no eye tracking, sharp in the middle.
+# Not in q2launchwrap: Steam starts games past it (desk-439).
+L=lo; case "$1" in lo|med|hi) L=$1; shift;; esac
+if [ -e /usr/share/vulkan/explicit_layer.d/VkLayer_VALVE_fdm_injection.json ]; then
+  export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection" FDM_DEBUG=enable,disable_offsets FOVE_LEVEL=$L
+  unset DISABLE_VULKAN_FDM_INJECTION_LAYER
+else L="not possible, this SteamOS lacks VK_LAYER_VALVE_fdm_injection"; fi
+echo "$(date '+%F %T') foveation of game $SteamGameId: $L" 2>/dev/null >> /var/log/q2/proton-fix.txt
+exec "$@"
+Q2FDM
+chmod 755 /usr/local/bin/q2fdm
 touch /var/log/q2/proton-log.txt /var/log/q2/kwin-nested.txt /var/log/q2/proton-fix.txt && chmod 666 /var/log/q2/proton-log.txt /var/log/q2/kwin-nested.txt /var/log/q2/proton-fix.txt /var/log/q2/proton-fix.txt
 # desk-307: a program killed by a signal (crash) is named in the kernel log - OneShot vanished without a trace
 echo 1 > /proc/sys/kernel/print-fatal-signals 2>/dev/null
@@ -1811,8 +1825,6 @@ while [ \$k -lt 30 ]; do
   fi
   # desk-448: Proton starts Xalia (gamepad control for launcher windows, with a .NET of its own: 53 MB next to Beat Saber) with every game
   [ -e /var/lib/q2/xalia ] || export PROTON_USE_XALIA=0
-  # desk-446: Valve's foveation layer (coarser towards the edges), for testing: /var/lib/q2/gamefdm = 1 on, 0 off, no file: as Steam decides
-  case "\$(cat /var/lib/q2/gamefdm 2>/dev/null)" in 1) export STEAM_LAUNCH_WRAPPER_FDM=1;; 0) export STEAM_LAUNCH_WRAPPER_FDM=0 DISABLE_VULKAN_FDM_INJECTION_LAYER=1;; esac
   # desk-318 (opt-in: touch /var/lib/q2/steamsentinel): SteamOS's gamescope session gives Steam two sentinel files; with them set,
   # Steam's power menu Shut Down / Restart write the file and the client exits (seen on another SteamOS port, not verified here).
   # The code after the exit below then runs systemctl poweroff / reboot (polkit rule above lets user steamos do that).

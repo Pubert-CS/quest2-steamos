@@ -78,6 +78,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `noworkerpin` | off | Let the kernel's helper threads (disk checksums, writing, freeing memory) run on the compositor's cores 6 and 7 too, and the GPU's "done" messages on slow cores. Restart to apply |
 | `nontsync` | off | Don't load `ntsync` (threads of Windows games wait in the kernel instead of through `wineserver`, since desk-451). Restart to apply. For one game: launch options `PROTON_NO_NTSYNC=1 %command%` |
 | `novrmem` | off | Give SteamVR's programs their 256 MB upload buffers back (over 1 GB in total). Restart SteamVR to apply |
+| `nosemwake` | off | Look for finished pictures of other programs 4000 times a second, as before desk-452, instead of being woken up. Restart SteamVR and Steam to apply |
 | `rpmerge`       | off     | Merge the compositor's one-draw render passes (from Quest1-SteamOS). Leave it off with KGSL: it made frames much slower |
 | `deskres` (`WxH`) | `1280x720` | Resolution of the desktop view ("+" in Steam) |
 | `vrenv`         | none    | Shell lines sourced before SteamVR starts, to add environment variables (for profiling) |
@@ -120,7 +121,6 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `nolaunchwrap`    | Start games without `q2launchwrap` (no game logs, no fixes) |
 | `gamelog`         | Proton writes a log for every game (slower; off by default since desk-446). See [PROTON.md](PROTON.md) |
 | `xalia`           | Let Proton start Xalia, which makes launcher windows usable with a gamepad (needs about 50 MB next to every game). Restart Steam to apply |
-| `gamefdm` (`0` or `1`) | **Untested.** Valve's foveation layer for games (edges drawn coarser): `1` on, `0` off, no file: as Steam decides. Restart Steam to apply |
 | `norubyfix`       | Don't patch Proton's `ucrtbase.dll` for Ruby games          |
 | `noucrtfix`       | Skip the prefix repair for Ruby games                         |
 | `nonullsink`      | Don't try to add a silent sound output                        |
