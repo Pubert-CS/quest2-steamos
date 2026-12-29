@@ -6,14 +6,14 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 - **Nothing has been flashed.** Everything so far ran from RAM with `fastboot boot`.
 - **The RAM test works (2026-12-29).** Stock kernel, all 128 recovery drivers, root shell on a USB serial port, no writes to storage. The hardware report is on the PC in `quest3s/report-2026-12-29/` (not in git: it holds the serial number).
-- **Screen:** the panel lights up from our Linux. With the default panel ("sharp DVT") the picture was scrambled. This headset has "sharp EOS", which the bootloader names on the kernel command line (`msm_drm.dsi_display0=`). `init-ramtest` now passes that on; the driver then binds the right panel after 1 s and `qscreen -t` runs without errors. Whether the picture is clean is waiting for a look through the lenses.
+- **Screen: works (2026-12-29).** `qscreen -t -r 270` shows a clean, readable test card from our Linux at 90 Hz. The picture was scrambled until `qscreen` sent it as two planes, left and right half, like Meta's recovery and `q2kmsd`. One 1920-wide plane scrambles it, although the driver counts no underruns. `init-ramtest` also passes on the panel name from the kernel command line (`msm_drm.dsi_display0=`, "sharp EOS" here); before that the driver set up "sharp DVT".
 - Quest OS starts normally after a RAM test (`reboot -f`), with nothing written to storage.
 - RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`. Built and checked offline (`tools/test_quest3s.py`).
 - Kernel build: `.github/workflows/build-quest3s-kernel.yml`, starts when its files change on `3S`. Run 1 (52490836412) got through most of the tree but failed: Meta's drivers need the output outside the source tree (`O=../out`), and two camera/video functions were over the stack warning limit. Run 2 (52495890294) stopped at `make mrproper`, now `git clean`. Look at run 3.
 
 ## Next steps
 
-1. Confirm the test card on the panel and its rotation. To repeat the RAM test: `fastboot boot quest3s/boot_q3s_ramtest.img`, blue then green LED, serial port on the PC (115200). It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
+1. Have the 270 degree rotation confirmed through the lenses (it is what Meta's recovery uses, `ROTATION_LEFT`). To repeat the RAM test: `fastboot boot quest3s/boot_q3s_ramtest.img`, blue then green LED, serial port on the PC (115200). It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
 2. Run the kernel workflow and fix what doesn't build. Then the same RAM test with the new `Image` and `q3smodules.tar.gz`.
 3. SteamOS from a USB drive, with `q2_rootdev` unset, before anything touches `userdata`.
 4. Display (`q2kmsd`), then GPU, SteamVR, tracking, sound, Wi-Fi and Bluetooth.
@@ -44,7 +44,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 - Anything put behind `vendor_boot`'s ramdisk has to start with 4 zero bytes (or be LZ4 "legacy" itself).
 - `panic=10` did not bring the headset back after that hang: hold the power button.
 - Never run `q2logo`, `q2charge` or `qscreen -S` on a 3S as they are: they write to the Quest 2 splash address `0x9c000000`. The 3S splash is at `0xbfc00000`, 0x7e90000 bytes.
-- The bootloader leaves the panel at 90 Hz. A legacy SETCRTC with exactly that mode fails with EINVAL ("active without enabled"); `qscreen` retries with another mode name. `q2kmsd` may need the same.
+- The bootloader leaves the panel at 90 Hz. A legacy SETCRTC with exactly that mode fails with EINVAL ("active without enabled"). An atomic commit with `MODE_ID`, `ACTIVE` and both planes works, also after the output was off.
 - Load drivers with their options from `/proc/cmdline`: `insmod` ignores them, `modprobe` reads them. Each headset can have another panel.
 - `msm_drm` waits `/sys/class/firmware/timeout` seconds for a panel file before the display appears.
 - Copying over the serial port: send at most about 24 KB at a time with a checksum; a 190 KB `base64` lost a few KB.
