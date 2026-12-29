@@ -17,13 +17,14 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | `quest3s/q3nbd.c`, `tools/q3s_serve.py` | The disk from the PC, and the headset's log into `quest3s/logs/` |
 | `quest3s/remote.py`, `tools/q3s_remote.py` | The headset's desktop in a window on the PC, with mouse and keyboard |
 | `quest3s/pack_island.py`, `quest3s/island-inner.sh` | Meta's tracking services: the archive with their files, and the script that runs them, as a 75 s test or `live` |
+| `tools/q3s_rates.py`, `tools/q3s_gpucompare.py` | Measure all refresh rates; compare what the GPU draws with a PC graphics card |
 | `tools/test_quest3s.py` | Checks all of it without a headset |
 
 ## Next steps
 
 1. **Somebody has to pick them up.** Motion data, vibration and the button reader work with the right controller lying still (`island-inner.sh live`). Wake the left one, hold both in front of the cameras, press everything: `ctlinput.txt` shows the buttons, `metapose.txt` the positions. The parser of `hands()` fits Meta's real report, but was never needed yet.
 2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. Then start it with SteamOS, and SteamVR.
-3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again, and the GPU at 690 MHz.
+3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again.
 4. gamescope on the panel, colour cameras, a stronger charger, a USB device.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.

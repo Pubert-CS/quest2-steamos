@@ -182,6 +182,13 @@ def test_controller_packets():
     assert (left.name, left.btn) == ("left", 1)
 
 
+def test_gpu_compare():
+    """tools/q3s_gpucompare.py: rounding is no difference, a wrong pixel is."""
+    from q3s_gpucompare import compare
+    a = bytes(400)
+    assert compare(a, bytes([1]) * 400) == (0, 1) and compare(a, bytes([0, 0, 9, 0]) + bytes(396))[0] == .01
+
+
 def test_mcu_block():
     """The packets that change a chip's firmware: the kernel patch and the preload library of Meta's programs refuse the same ones."""
     def refused(path, name, end):
