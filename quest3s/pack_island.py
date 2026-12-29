@@ -142,6 +142,7 @@ def main(fw, shim, host, out):
     here = os.path.dirname(os.path.abspath(__file__))
     for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py")):
         data[name] = open(f"{here}/{src}", "rb").read().replace(b"\r\n", b"\n")
+    data["/q2metapose"] = open(f"{here}/../image/prebuilt/island/q2metapose", "rb").read()   # the one in the USB image is older and does not find the pose
     data["/q2/paths"] = "".join(f"{n}={':'.join(d)}\n" for n, d in (("SYSTEM", SYSTEM), ("FIDELITY", FIDELITY), ("VENDOR", VENDOR), ("TRACKER", TRACKER))).encode()
     assert b"Q2ISLAND-BLOCKED-FW" in data["/q2/libq2island.so"] and b"syncboss packet" in data["/q2/libq2island.so"], f"{shim}: not the Quest 3S build (-DQ3S)"
     assert b"\0/system/bin/linker64\0" in data["/q2/q2islandhost"], f"{host}: wrong loader path (Git Bash changes it: set MSYS_NO_PATHCONV=1)"

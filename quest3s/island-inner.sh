@@ -1,15 +1,20 @@
 #!/bin/bash
-# Quest 3S: Meta's own head and controller tracking next to SteamOS, as a 75 s test.
-#   bash /opt/q3s/meta/island-inner.sh        log folder: /var/log/q3s/island-<date>        stop early: systemctl stop q3s-meta-test
+# Quest 3S: Meta's own head and controller tracking next to SteamOS.
+#   bash /opt/q3s/meta/island-inner.sh        75 s test with a report
+#   bash /opt/q3s/meta/island-inner.sh live   runs until it is stopped; the pose goes to /dev/shm/q2pose, which SteamVR's driver reads
+#   stop: systemctl stop q3s-meta             log folder: /var/log/q3s/island-<date>
 # Meta's programs run in a small Android root in RAM: their files from /opt/q3s/meta (quest3s/pack_island.py), copies of the
 # headset's calibration from /opt/q3s/persist, only the device files listed below, and a read-only /sys. No disk of the headset
 # is reachable from there, and no chip may get firmware from it: see "firmware blocks".
 set -u
 M=$(dirname "$(readlink -f "$0")")
-if [ "${1:-}" != inside ]; then
-  # systemd gives the test its own mounts and kills everything in it when this script ends, however that happens
-  systemd-run --unit q3s-meta-test --collect --wait --pipe -p PrivateMounts=yes -p KillMode=mixed -p TimeoutStopSec=30 -p RuntimeMaxSec=400 \
-    -p LimitNOFILE=32768 -p LimitMEMLOCK=infinity -p Nice=-10 /bin/bash "$M/island-inner.sh" inside; rc=$?
+MODE=${1:-test}
+if [ "${2:-}" != inside ]; then
+  # systemd gives this its own mounts and kills everything in it when the script ends, however that happens
+  RUN=(systemd-run --unit q3s-meta --collect -p PrivateMounts=yes -p KillMode=mixed -p TimeoutStopSec=30
+    -p LimitNOFILE=32768 -p LimitMEMLOCK=infinity -p Nice=-10)
+  [ "$MODE" = live ] && exec "${RUN[@]}" /bin/bash "$M/island-inner.sh" live inside
+  "${RUN[@]}" --wait --pipe -p RuntimeMaxSec=400 /bin/bash "$M/island-inner.sh" test inside; rc=$?
   fuser -v /dev/syncboss* 2>&1 && echo "still in use: restart the headset before the next test"
   exit $rc
 fi
@@ -36,8 +41,15 @@ abort() { log "ABORT: $*"; exit 1; }
 # Any sign of a firmware update stops everything at once.
 FWPAT='Q2ISLAND-BLOCKED-FW|update firmware|updatefirmware\b|fw update|firmware update|flashing|swd update|spl update|captouch update|(MCU|firmware|SPL|app) version mismatch'
 KPAT='(\b|_)swd(\b|_)|update_firmware|syncboss[^ ]*\.bin|_archive|pdfu'
-watchdog() {
-  local hit; hit=$(LC_ALL=C grep -hiE -m3 "$FWPAT" $O/*.log; LC_ALL=C grep -hiE -m3 "$KPAT" $O/dmesg.txt)
+declare -A SEEN
+watchdog() {   # looks at what the logs got since the last call; a log is emptied at 20 MB
+  local hit="" f p n
+  for f in $O/*.log $O/dmesg.txt; do
+    n=$(stat -c %s $f 2>/dev/null) || continue; [ $n = "${SEEN[$f]:-0}" ] && continue
+    p=$FWPAT; [ $f = $O/dmesg.txt ] && p=$KPAT
+    hit+=$(tail -c +$((${SEEN[$f]:-0} > 300 ? ${SEEN[$f]} - 300 : 1)) $f | LC_ALL=C grep -aiE -m3 "$p"); SEEN[$f]=$n
+    [ $n -lt 20000000 ] || { : > $f; SEEN[$f]=0; }
+  done
   [ -z "$hit" ] && return
   [ ${#PID[@]} = 0 ] || kill -KILL ${PID[@]} 2>/dev/null
   abort "a message about firmware, everything stopped: $hit"
@@ -72,7 +84,7 @@ tool() { local lp=$1; shift; timeout 10 env -i $ENVIRONMENT LD_LIBRARY_PATH=$lp 
 start() {   # start <name> <library folders> <program> [arguments]
   local n=$1 lp=$2; shift 2
   watchdog
-  ( exec env -i $ENVIRONMENT LD_LIBRARY_PATH=$lp /usr/bin/chroot $R "$@" ) > $O/$n.log 2>&1 &
+  ( exec env -i $ENVIRONMENT LD_LIBRARY_PATH=$lp /usr/bin/chroot $R "$@" ) >> $O/$n.log 2>&1 &
   PID[$n]=$!; log "started $n: $*"; sleep .7
   alive $n || abort "$n ended at once: $(tail -n 5 $O/$n.log)"
 }
@@ -144,7 +156,7 @@ chmod 666 $R/q2/props
 [ "$(tool "$SYSTEM" /system/bin/getprop q3s.guard 2>$O/guard.txt)" = yes ] || abort "the preload library does not work, so updates would not be refused: $(tail -n 3 $O/guard.txt)"
 log "  no images, SWD covered, /sys read-only, preload library works"
 
-stdbuf -oL dmesg -W > $O/dmesg.txt 2>&1 & LOGGERS=$!
+stdbuf -oL dmesg -W >> $O/dmesg.txt 2>&1 & LOGGERS=$!
 python3 $M/q2logd.py $R/dev/socket/logdw $O/logcat.log > $O/logd.txt 2>&1 & LOGGERS="$LOGGERS $!"
 sleep .5; for p in $LOGGERS; do kill -0 $p || abort "the logs do not run, so nobody would see an update: $(cat $O/dmesg.txt $O/logd.txt)"; done
 
@@ -167,20 +179,30 @@ start standins "$SYSTEM" /q2/q2islandhost "" ""
 start fidelity "$FIDELITY" /system_ext/bin/trackingfidelityservice   # tells the tracker what to track, and with it which cameras run
 start tracking "$TRACKER" /odm/bin/trackingservice
 
-controllers() {   # "<left|right> <id>:<serial>:<firmware>" for each connected controller, from the sensors service's log
-  awk '/Syncboss input [0-9a-f]+ hardware/{for(i=1;i<=NF;i++) if($i=="input"){full[substr($(i+1),1,8)]=$(i+1)}}
+controllers() {   # "<left|right> <id>:<serial>:<firmware>:<hardware>" for each connected controller, from the sensors service's log
+  awk '/Syncboss input [0-9a-f]+ hardware/{for(i=1;i<=NF;i++) if($i=="input"){k=substr($(i+1),1,8); full[k]=$(i+1); if($NF~/^0x/) hw[k]=$NF}}
     /^ *id +:/{id=substr($NF,1,8)} /^ *serial +:/{sn[id]=$NF} /^ *fw ver +:/{fw[id]=$NF} /^ *handedness +:/{h[id]=$NF}
-    END{for(i in h) if(length(full[i])==16) printf "%s %s:%s:%s\n", h[i], full[i], (sn[i]?sn[i]:"unknown"), (fw[i]?fw[i]:"0.0.0")}' $O/sensors.log
+    END{for(i in h) if(length(full[i])==16) printf "%s %s:%s:%s:%s\n", h[i], full[i], (sn[i]?sn[i]:"unknown"), (fw[i]?fw[i]:"0.0.0"), hw[i]}' $O/sensors.log
 }
-log "== 75 s: put the headset on or turn it slowly in a lit room, press a button on both controllers and hold them in view"
-T0=$SECONDS; told=""; dead=" "
-while [ $((SECONDS-T0)) -lt 75 ]; do
-  sleep 1; watchdog
+hands() {   # q2metapose asks which controller is which: Meta's own report says it
+  [ -e /run/q2metactl.need ] || return; rm -f /run/q2metactl.need
+  tool "$SYSTEM" /system/bin/dumpsys tracking 2>/dev/null | awk '
+    /ControllerTrackerHost|ControllerTracker/{c=1} /(^|[^A-Za-z])Right --/{h="Right"} /(^|[^A-Za-z])Left --/{h="Left"}
+    h!="" && match($0,/trans=\([^)]*\)/){t=substr($0,RSTART+7,RLENGTH-8); gsub(/,/," ",t); print h, t; h=""}' > /run/q2metactl.tmp && mv /run/q2metactl.tmp /run/q2metactl.hands
+}
+if [ $MODE = live ]; then
+  $M/q2metapose ${PID[tracking]} > /dev/null 2>&1 & LOGGERS="$LOGGERS $!"
+  log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt). Stop: systemctl stop q3s-meta"
+else log "== 75 s: put the headset on or turn it slowly in a lit room, press a button on both controllers and hold them in view"; fi
+T0=$SECONDS; told=""; both=""; dead=" "
+while [ $MODE = live ] || [ $((SECONDS-T0)) -lt 75 ]; do
+  sleep 1; watchdog; hands
   for n in "${!PID[@]}"; do alive $n || [[ $dead == *" $n "* ]] || { dead="$dead$n "; log "$n ENDED: $(tail -n 6 $O/$n.log)"; }; done
   [[ $dead == *" sensors "* || $dead == *" tracking "* ]] && break
-  if [ -z "$told" ]; then   # Meta's tracker takes controllers only once both are connected
-    l=$(controllers | sed -n 's/^left/0/p'); r=$(controllers | sed -n 's/^right/1/p')
-    [ -n "$l" ] && [ -n "$r" ] && { printf '%s\n' "$l" "$r" > $R/q2/ctl-late.tmp; mv $R/q2/ctl-late.tmp $R/q2/ctl-late; told=1; log "both controllers connected"; }
+  if [ -z "$both" ] && [ $((SECONDS % 3)) = 0 ]; then   # each controller is announced to the tracker once it has connected
+    c=$(controllers | sed -n 's/^right/0/p; s/^left/1/p' | sort)   # 0 is right on a Quest 3S
+    [ -z "$c" ] || [ "$c" = "$told" ] || { echo "$c" > $R/q2/ctl-late.tmp; mv $R/q2/ctl-late.tmp $R/q2/ctl-late; told=$c
+      [ "$(echo "$c" | wc -l)" = 2 ] && both=1; log "controllers connected: $(echo "$c" | sed 's/^0.*/right/; s/^1.*/left/' | tr '\n' ' ')"; }
   fi
   for s in 30 60; do [ $((SECONDS-T0)) -lt $s ] || [ -d $O/${s}s ] || snapshot ${s}s; done
 done
