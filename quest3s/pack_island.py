@@ -35,7 +35,7 @@ PROGRAMS = [(SYSTEM, p) for p in (
     (VENDOR, "/vendor/bin/cdsprpcd libcdsp_default_listener.so"),
     (VENDOR, "/vendor/bin/hw/vendor.qti.hardware.display.allocator-service libadreno_utils.so libcamxexternalformatutils.so"),
     (VENDOR, "/odm/bin/hw/vendor.oculus.hardware.sensors@1.0-service libdeviceid.so libxrcameratal.so libxrcamerahal_adapter.so"
-             " libxrcamerahal.so libispcontroller.so camera.qcom.so com.qti.chi.override.so com.qti.chiusecaseselector.so libgipp.so"
+             " libxrcamerahal.so libispcontroller.so camera.qcom.so com.qti.settings.halliday.so com.qti.chi.override.so com.qti.chiusecaseselector.so libgipp.so"
              " libipebpsstriping.so android.hardware.graphics.mapper@4.0-impl-qti-display.so libadreno_utils.so"
              " libcamxexternalformatutils.so /vendor/lib64/camera/components/*")]
 # Settings, models and DSP code. Left out: hand, body, face, keyboard and object models (150 MB); the tracker starts without them.
@@ -139,6 +139,7 @@ def main(fw, shim, host, out):
         data[name] = open(f"{here}/{src}", "rb").read().replace(b"\r\n", b"\n")
     data["/q2/paths"] = "".join(f"{n}={':'.join(d)}\n" for n, d in (("SYSTEM", SYSTEM), ("VENDOR", VENDOR), ("TRACKER", TRACKER))).encode()
     assert b"Q2ISLAND-BLOCKED-FW" in data["/q2/libq2island.so"] and b"syncboss packet" in data["/q2/libq2island.so"], f"{shim}: not the Quest 3S build (-DQ3S)"
+    assert b"\0/system/bin/linker64\0" in data["/q2/q2islandhost"], f"{host}: wrong loader path (Git Bash changes it: set MSYS_NO_PATHCONV=1)"
 
     bad = [p for p in files | set(data) if DENY.search(p)]
     assert not bad, f"must not be in the archive: {bad}"

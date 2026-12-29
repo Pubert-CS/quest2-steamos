@@ -1,6 +1,6 @@
 #!/bin/bash
 # Quest 3S: Meta's own head and controller tracking next to SteamOS, as a 75 s test.
-#   bash /opt/q3s/meta/island-inner.sh        log folder: /var/log/q3s/island-<date>        stop early: systemctl stop q3s-island
+#   bash /opt/q3s/meta/island-inner.sh        log folder: /var/log/q3s/island-<date>        stop early: systemctl stop q3s-meta-test
 # Meta's programs run in a small Android root in RAM: their files from /opt/q3s/meta (quest3s/pack_island.py), copies of the
 # headset's calibration from /opt/q3s/persist, only the device files listed below, and a read-only /sys. No disk of the headset
 # is reachable from there, and no chip may get firmware from it: see "firmware blocks".
@@ -8,7 +8,7 @@ set -u
 M=$(dirname "$(readlink -f "$0")")
 if [ "${1:-}" != inside ]; then
   # systemd gives the test its own mounts and kills everything in it when this script ends, however that happens
-  systemd-run --unit q3s-island --collect --wait --pipe -p PrivateMounts=yes -p KillMode=mixed -p TimeoutStopSec=30 -p RuntimeMaxSec=400 \
+  systemd-run --unit q3s-meta-test --collect --wait --pipe -p PrivateMounts=yes -p KillMode=mixed -p TimeoutStopSec=30 -p RuntimeMaxSec=400 \
     -p LimitNOFILE=32768 -p LimitMEMLOCK=infinity -p Nice=-10 /bin/bash "$M/island-inner.sh" inside; rc=$?
   fuser -v /dev/syncboss* 2>&1 && echo "still in use: restart the headset before the next test"
   exit $rc

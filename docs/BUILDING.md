@@ -61,6 +61,7 @@ What it does:
 Two small programs, built with the Android NDK (its `clang`), then the archive. `<firmware>` is the extracted Quest OS firmware. The archive holds Meta's and Qualcomm's files: keep it out of git and off the internet.
 
 ```
+export MSYS_NO_PATHCONV=1    # Git Bash on Windows would change /system/bin/linker64
 F="--target=aarch64-linux-android30 -O2 -w -DQ3S -nostdlib -fuse-ld=lld -Wl,-z,max-page-size=4096"
 S="-Limage/src/island/stub -l:libc.so -l:libdl.so"
 clang $F -fPIC -shared -Wl,-soname,libq2island.so -Wl,--hash-style=both -o libq2island.so image/src/island/shim.c $S
