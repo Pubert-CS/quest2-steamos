@@ -477,7 +477,7 @@ static bool read_ctl(int slot, double o[16])
 		for (int i = 0; i < 16; i++) t[i] = d[i];
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
 		if (__atomic_load_n(g_ctl, __ATOMIC_ACQUIRE) == s0) {
-			if (t[0] <= 0) break;
+			if (t[0] <= 0) { have[slot] = false; return false; }      // slot cleared: the hand is gone (not a failed read)
 			for (int i = 0; i < 16; i++) o[i] = last[slot][i] = t[i];
 			have[slot] = true; return true;
 		}
@@ -754,9 +754,14 @@ public:
 	void Update(const double qh[4], const double hp[3])
 	{
 		if (id == k_unTrackedDeviceIndexInvalid) return;
+		// q2ctl updates once per controller packet (a normal gap is a few 2 ms ticks).  When the counter stops (controller
+		// lost / off), holding the last trigger, stick, buttons and frozen pose for 2 s left games with stuck input and a
+		// controller still reported as tracked: drop stale input and held tracking after 0.1 s instead.
+		enum { CTL_STALE_TICKS = 50 };
 		double o[16]; bool have = read_ctl(slot, o);
-		if (have && o[0] != lastcnt) { lastcnt = o[0]; stale = 0; } else if (stale < 100000) stale++;
-		bool btn = have && stale < 1000;                   // buttons fresh within 2 s (a failed read reuses the last data)
+		if (have && o[0] != lastcnt) { lastcnt = o[0]; stale = 0; }
+		else { if (!have) lastcnt = -1; if (stale < 100000) stale++; }   // cleared slot: next packet is fresh even if its count restarts
+		bool btn = have && stale < CTL_STALE_TICKS;         // controller data fresh within 0.1 s
 		double m[14]; bool meta;
 		{ Lock lk(&g_poselock); meta = g_mctl_ok[slot]; for (int i = 0; i < 14; i++) m[i] = g_mctl[slot][i]; }   // desk-251: pose from Meta's tracker (q2metapose)
 		// desk-397: a benchmark (tools/q2laserbench.py) can take the right hand over even while the real controller is
