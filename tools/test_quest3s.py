@@ -100,6 +100,7 @@ def test_names():
         assert p.rename(old) == new, p.rename(old)
     port = open(os.path.join(R, "image", "src", "init", "init"), "rb").read().replace(b"\r\n", b"\n")
     init = p.rename(port)
+    assert b"oculus_quest2_controller_" in port and b"oculus_quest_plus_controller_" not in port, "the Quest 2 keeps its own controller model"
     assert p.rename(init) == init and b"\nexec switch_root" in init
     assert subprocess.run(["sh", "-n"], input=init, capture_output=True).stderr == b""
     lines = list(zip(port.split(b"\n"), init.split(b"\n"), strict=True))
@@ -122,7 +123,8 @@ def test_names():
     paths = {w for d in programs for w in re.findall(rb"/(?:dev|run|tmp|opt|usr|var|data)/[\w./-]*", d) if b"/q2" in w}
     lost = {w for w in paths if p.rename(w) != w and p.rename(w) in text and not re.match(rb"/var/(lib|log)/q2|/usr/share/q2vr/", w)}
     assert len(paths) > 40 and not lost, lost
-    assert "usr/share/q3svr/driver_q2hmd.so" in port and "usr/share/q3svr/q3sbtattach" in port and "init" not in port
+    assert b"\0Touch Plus (Left)\0" in port["usr/share/q3svr/driver_q2hmd.so"] and b"oculus_quest2_controller_" not in text
+    assert "usr/share/q3svr/q3sbtattach" in port and "init" not in port
 
 
 def test_old_names():
@@ -222,7 +224,7 @@ def test_check():
             words, step = told[0], turn[0]
             if kind == "away":
                 return
-            person.down = {115} if "VOLUME UP" in words else {114} if "VOLUME DOWN" in words else {116} if "POWER" in words else {172} if "extra" in words else set()
+            person.down = {114} if kind == "blurred" and "= no" in words else {115} if "VOLUME UP" in words else {114} if "VOLUME DOWN" in words else {116} if "POWER" in words else {172} if "extra" in words else set()
             person.at = min(1, person.at + 0.05) if "lenses" in words else 0
             for hand, c in enumerate(ctl):
                 mine = check.HANDS[hand].upper() + " controller" in words
@@ -247,13 +249,14 @@ def test_check():
     with tempfile.TemporaryDirectory() as d:
         check.CTL, check.POSE = os.path.join(d, "ctl"), os.path.join(d, "pose")
         good, count, notes = go("away")
-        assert (good, count) == (0, 27) and sum(n.endswith("not tried") for n in notes) == 19, notes
+        assert (good, count) == (0, 30) and sum(n.endswith("not tried") for n in notes) == 19, notes
         good, count, notes = go("there")
-        assert (good, count) == (27, 27), notes
+        assert (good, count) == (30, 30), notes
         assert "extra button: yes, key 172" in notes and any(re.fullmatch(r"left position: yes, 2\d cm, turned 0 degrees", n) for n in notes), notes
         assert go("there", "left controller", "left position")[:2] == (2, 2)
         good, _, notes = go("mixed")
-        assert good == 25 and "left X: NO, came instead: Y" in notes, notes
+        assert go("blurred", "sharp", "single", "straight")[:2] == (0, 3)
+        assert good == 28 and "left X: NO, came instead: Y" in notes, notes
 
 
 def test_gpu_compare():

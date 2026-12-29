@@ -30,8 +30,22 @@ RULE = re.compile(rb"(" + KEEP + rb") | (?<![\w.])(?: q2 | (\[q\])2 )", re.X)
 TEXTS = (   # right on a Quest 2, wrong here
     (b"hostname quest2", b"hostname quest3s"),
     (b"type on the USB keyboard", b"type in the window on the PC (tools/q3s_remote.py)"),
+    (b"oculus_quest2_controller_", b"oculus_quest_plus_controller_"),   # SteamVR's own model of the 3S's controllers
     (b"Display (splash fb): 1920x3664 (qscreen)", b"Panel: 1920x3664"),
 )
+
+DRIVER = (   # the names SteamVR shows; compiled, so a new one can not be longer
+    (b"Quest 2 Touch (Left)", b"Touch Plus (Left)"),
+    (b"Quest 2 Touch (Right)", b"Touch Plus (Right)"),
+    (b"Quest 2 (SteamOS)", b"Quest 3S SteamOS"),
+)
+
+
+def driver(data):
+    for old, new in DRIVER:
+        assert data.count(old + b"\0") == 1, f"driver_q2hmd.so: {old} is not there once"
+        data = data.replace(old + b"\0", new.ljust(len(old) + 1, b"\0"))
+    return data
 
 
 def rename(data):
@@ -79,7 +93,7 @@ def tools(archives):
     while archives := archives.lstrip(b"\0"):
         z = zlib.decompressobj(31)
         for name, data, mode in cpio(z.decompress(archives)):
-            out[rename(b"/" + name.encode())[1:].decode()] = data if b"\0" in data else rename(data), mode
+            out[rename(b"/" + name.encode())[1:].decode()] = driver(data) if name.endswith("/driver_q2hmd.so") else data if b"\0" in data else rename(data), mode
         archives = z.unused_data
     out.pop("init", None)   # an older one of the port
     return [(n, *f) for n, f in out.items()]
