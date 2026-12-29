@@ -1127,9 +1127,18 @@ MODE=1;   case "$CMD" in *q2_dmode=0*) MODE=0;; esac
 # Canvas size: the lenses only show the middle of each 1832x1920 eye image, so use a smaller desktop centred in each eye
 # with black margins.  Tune from the kernel cmdline: q2_vw=1200 q2_vh=900 (size), q2_ox=/q2_oy= (offset inside the eye).
 arg() { for w in $CMD; do case "$w" in $1=*) echo "${w#*=}";; esac; done | tail -n 1; }
+# IPD slider position and the calibrated horizontal lens offset, same sensor/calibration/formula as q2vrd and driver_q2hmd:
+# LENS_IN = (0.06340085 - IAD[pos]) / 2, divided by PITCH (0.06018085 m / 1832 px) -> +82 / +6 / -70 px toward the nose.
+IPDRAW=$(cat /sys/bus/i2c/devices/2-0056/adc_raw_value /sys/bus/iio/devices/iio:device*/in_voltage_ipd_sensor_input 2>/dev/null | head -n 1)
+IPDAUTO=$(cd /var/lib/q2/ipdcal 2>/dev/null && awk -v r="$IPDRAW" 'FNR == 1 { a[++n] = $1 + 0 }
+  END { if (n < 3 || r !~ /^[0-9]+$/ || (a[2] - a[1]) * (a[3] - a[2]) <= 0) exit
+        t = (r - a[1]) / (a[3] - a[1]); if (t < -0.25 || t > 1.25) exit
+        print (r - (a[1] + a[2]) / 2) * (a[3] - a[1]) < 0 ? 1 : (r - (a[2] + a[3]) / 2) * (a[3] - a[1]) < 0 ? 2 : 3 }' IPD_MIN_ADC IPD_MID_ADC IPD_MAX_ADC 2>/dev/null)
+IPDPOS=$(cat /var/lib/q2/ipdpos 2>/dev/null | tr -cd 123 | head -c 1); IPDPOS=${IPDPOS:-${IPDAUTO:-2}}; echo "$IPDPOS" > /run/q2ipdpos
+case "$IPDPOS" in 1) LENSD=82;; 3) LENSD=-70;; *) LENSD=6;; esac
 VW=$(arg q2_vw); VH=$(arg q2_vh); OXA=$(arg q2_ox); OYA=$(arg q2_oy)
 [ -n "$VW" ] || VW=1832; [ -n "$VH" ] || VH=1920
-W=$VW; H=$VH; BLITARGS="-w $VW -h $VH -b 1060d0"
+W=$VW; H=$VH; BLITARGS="-w $VW -h $VH -b 000000"
 [ -n "$OXA" ] && BLITARGS="$BLITARGS -x $OXA"; [ -n "$OYA" ] && BLITARGS="$BLITARGS -y $OYA"
 if [ "$MODE" = 0 ]; then W=3664; H=1920; BLITARGS=""; fi
 case "$CMD" in *q2_full=1*) W=1832; H=1920; BLITARGS="";; esac
@@ -1139,7 +1148,9 @@ if [ "$MODE" != 0 ] && [ -n "$BLITARGS" ] && [ "$(arg q2_warp)" != 0 ]; then
   MONA=$(arg q2_mon); [ -z "$MONA" ] && MONA=95
   BLITARGS="$BLITARGS -s $MONA"
   [ -n "$(arg q2_tmax)" ] && BLITARGS="$BLITARGS -t $(arg q2_tmax)"
-  [ -n "$(arg q2_d)" ] && BLITARGS="$BLITARGS -d $(arg q2_d)"
+  LENSDARG=$(arg q2_d); [ -n "$LENSDARG" ] || LENSDARG=$LENSD
+  BLITARGS="$BLITARGS -d $LENSDARG"
+  L "lens: IPD slider position $IPDPOS -> display lens offset ${LENSDARG}px (lens model: 0.06340085 - IAD, 82/6/-70 px)"
 fi
 L "starting desktop: Xvfb ${W}x${H}, blit mode $MODE ($BLITARGS), colors $SWAP"
 
@@ -1412,6 +1423,20 @@ touch /tmp/q2glenv.done
 [ -e /var/lib/q2/kmstest ] && CMD="$CMD q2_steam=0"   # KMS test image: no Steam
 case "$CMD" in *q2_steam=0*) ;; *) if [ -e /etc/q2-nosteam ]; then echo "q2-steam: suppressed by /etc/q2-nosteam (2D tracking test)" > /dev/kmsg; else ( /usr/bin/q2steam & ); fi ;; esac
 
+# Boot animation covers the panel in pure black while SteamVR starts/stops: keep the recovery terminal off-screen until it
+# lets go ("desktop"), the animator exits, or a short grace passes when the service is absent (Ctrl+Alt+T and USB PC mode
+# stay available for emergencies).
+if [ -e /opt/q2apps/bootanim.py ] && systemctl is-active -q q2-bootanim.service 2>/dev/null; then
+  n=0; while [ $n -lt 25 ] && [ ! -s /run/q2bootanim.state ]; do sleep 0.2; n=$((n+1)); done
+  [ -s /run/q2bootanim.state ] && L "boot animation owns the panel; xterm waits for the desktop"
+  while [ -s /run/q2bootanim.state ]; do
+    p=$(cat /run/q2bootanim.state 2>/dev/null)
+    case "$p" in ''|*[!0-9]*) break;; esac
+    kill -0 "$p" 2>/dev/null || break
+    sleep 0.2
+  done
+  [ -s /run/q2bootanim.state ] && case "$(cat /run/q2bootanim.state 2>/dev/null)" in *[!0-9]*) L "boot animation released the panel; starting xterm";; esac
+fi
 fails=0
 while [ $fails -lt 4 ]; do
   t0=$(cut -d. -f1 /proc/uptime)

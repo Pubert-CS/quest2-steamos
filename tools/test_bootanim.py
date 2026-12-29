@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""bootanim.py without a headset: the frame file, the frame shown at a time, and when the logo comes and goes."""
+"""bootanim.py without a headset: the frame file, the frame shown at a time, when the logo comes and goes, the calibrated
+per-eye lens layout, pure black compositing, and the startup display/console wiring in image/src/init/init."""
 import struct,sys,tempfile,zlib
 from pathlib import Path
+ROOT=Path(__file__).parent.parent
 sys.path.insert(0,str(Path(__file__).parent/'q2apps'))
 import bootanim as b
 def file(p,n,loop,cut=0):
@@ -16,6 +18,42 @@ with tempfile.TemporaryDirectory() as t:
     Path(t,'uistyle').write_text('quest\n');assert b.movie(t).loop==0
     Path(t,'bootanim-quest.q2a').unlink();assert b.movie(t).loop==3   # the other one rather than none
     Path(t,'bootanim-steam.q2a').unlink();assert b.movie(t) is None
+    # calibrated lens model: +82 / +6 / -70 px and IPD selection match driver_q2hmd/q2vrd
+    assert [round(b.lens_offset_px(i)) for i in (1,2,3)]==[82,6,-70]
+    up,down=(300,512,800),(800000,512000,300000)
+    assert [b.pick_ipd('',r,up)[0] for r in (290,405,407,640,660,810)]==[1,1,2,2,3,3]
+    assert [b.pick_ipd('',r,down)[0] for r in (810000,660000,640000,407000,405000,290000)]==[1,1,2,2,3,3]
+    assert b.pick_ipd('3','500',up)==(3,'override') and b.pick_ipd('','x',up)==(2,'default') and b.pick_ipd('','5000',up)==(2,'default')
+    # per-eye layout: both eyes place the logo on their own lens centre; lenses are offset in opposite directions
+    for pos,want in ((1,82),(2,6),(3,-70)):
+        L=b.per_eye_layout(480,480,pos)
+        assert L['offset_px']==want and len(L['eyes'])==2
+        assert L['eyes'][0]['lens'][0]==b.EW/2+want and L['eyes'][1]['lens'][0]==b.EW/2-want
+        assert (L['eyes'][0]['lens'][0]-b.EW/2)*(L['eyes'][1]['lens'][0]-b.EW/2)<0 if want else True
+        for e in L['eyes']:
+            sx,sy=e['source'];assert abs(sx-b.EW/2)<1e-9 and abs(sy-L['center'][1])<1e-9
+        assert abs(L['origin'][0]-(b.EW-480)//2)<=1 and L['origin'][1]<(b.EH-480)//2   # lens is above eye-panel centre
+        assert b.EH*0.5-100<L['center'][1]<b.EH*0.5-80   # source shift for the lens height above panel centre
+    # pure black canvas outside the frame, and the frame lands at the lens-aligned origin
+    frame=bytes([10,20,30,0])*16
+    x,y=b.per_eye_layout(4,4,2,64,64)['origin'];c=b.compose_black(64,64,4,4,frame,x,y)
+    want=bytearray(64*64*4)
+    for row in range(4):want[((y+row)*64+x)*4:((y+row)*64+x+4)*4]=frame[row*16:row*16+16]
+    assert c==bytes(want) and c[:(y*64+x)*4]==bytes((y*64+x)*4)   # every pixel outside the frame is pure black
+    # blitargs parsing and bounded diagnostics log
+    Path(t,'q2blitargs').write_text('-m 1 -w 1832 -h 1920 -b 000000 -v -s 95 -t 240 -d -70 -f rgb\n')
+    assert b.read_blitargs(t+'/q2blitargs')=={'warp':True,'-w':1832,'-h':1920,'-s':95,'-t':240,'-d':-70}
+    old=b.LOG_PATH;b.LOG_PATH=str(Path(t,'logs/bootanim.txt'))
+    try:
+        b.log('lens test');assert 'bootanim: lens test' in Path(b.LOG_PATH).read_text()
+    finally:b.LOG_PATH=old
+# characterisation of the startup display path: black margin/canvas, lens -d, and xterm held until bootanim releases
+init=(ROOT/'image/src/init/init').read_text(encoding='utf-8')
+desk=init.split("cat > $NR/usr/bin/q2desktop <<'Q2DESK_EOF'\n",1)[1].split('\nQ2DESK_EOF\n',1)[0]
+for s in ('BLITARGS="-w $VW -h $VH -b 000000"','LENSD=82','LENSD=-70','LENSD=6',
+          'BLITARGS="$BLITARGS -d $LENSDARG"','/run/q2bootanim.state','xterm -fa Monospace'):
+    assert s in desk,s
+assert 'q2usbpc' in init and 'serial_shell' in init
 def run(r,steps):
     return [r.step(*s) for s in steps]
 r=b.Rule(0,True)   # boot: stopped, starting, on; then a restart; then off for good
