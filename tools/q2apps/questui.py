@@ -3,7 +3,7 @@ Steam's own is there).
 
 Everything is drawn here with cairo; nothing is copied from Meta.  panel.py shows the picture in SteamVR.
 """
-import io,json,math,os,queue,re,shutil,struct,subprocess as sp,threading,time,zipfile
+import io,json,math,os,queue,re,shutil,struct,subprocess as sp,tempfile,threading,time,zipfile
 from pathlib import Path
 import cairo
 import camera
@@ -17,6 +17,8 @@ GAP=20
 CARD=(CW-2*GAP)/3
 runtime=Path('/run/user/1000')
 STEAM=Path.home()/'.local/share/Steam'
+STYLE_PATH=Path.home()/'.config'/'q2'/'uistyle'   # per-user live preference; legacy /var/lib/q2/uistyle is the fallback
+LEGACY_STYLE=Path('/var/lib/q2/uistyle')
 ENV=dict(os.environ)      # for the programs the panel starts, before panel.py adds its Vulkan settings
 THEMES={'quest':dict(BG='28353e',TILE='3a4852',TILE2='51606b',LOW='07161f',BLUE='0a78f0',TEXT='f5f8fa',SOFT='bcc8cf',DIM='91a0a9'),
         'steam':dict(BG='0e141b',TILE='23262e',TILE2='3d4450',LOW='0b0f14',BLUE='1a9fff',TEXT='dcdedf',SOFT='b8bcbf',DIM='8b929a')}
@@ -26,7 +28,7 @@ FONT='Noto Sans'
 TABS=(('Apps','App Library'),('Quick','Quick settings'),('Camera','Camera'),('Gallery','Gallery'),('Files','Files'),('Display','Settings'))
 PICTURES=('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov')
 # file in /var/lib/q2, name, note, choices, value when there is no file.  settings.py (root) writes them.
-SETTINGS=(('uistyle','Menu style','The menus and bar around you. Restarts SteamVR',(('quest','Quest'),('steam','Steam')),'quest'),
+SETTINGS=(('uistyle','Menu style','The menus and bar around you. Applies at once',(('quest','Quest'),('steam','Steam')),'quest'),
           ('ctlstyle','Controllers','How they look in your hands. Match follows the menu style',(('match','Match'),('quest','Quest'),('steam','Steam')),'match'),
           ('xrmode','Quest app mode','OpenXR for APKs from their next start. Match follows the menu style',(('match','Match'),('oculus','Oculus'),('steamvr','SteamVR')),'match'),
           ('apkscale','Quest app resolution','For APKs from their next start. Lower runs smoother',(('1.0','100 %'),('0.85','85 %'),('0.7','70 %')),'0.85'),
@@ -37,6 +39,35 @@ SETTINGS=(('uistyle','Menu style','The menus and bar around you. Restarts SteamV
 def stat(file,default='?'):
     try:return Path(file).read_text().strip()
     except OSError:return default
+def style_at(path):
+    try:v=Path(path).read_text(encoding='utf-8').strip()
+    except (OSError,UnicodeError):return None
+    return v if v in THEMES else None
+def read_style(path=None,legacy=None):
+    """The saved menu style: per-user ~/.config/q2/uistyle first, then the older /var/lib/q2/uistyle, else quest."""
+    path=STYLE_PATH if path is None else path
+    legacy=LEGACY_STYLE if legacy is None else legacy
+    return style_at(path) or style_at(legacy) or 'quest'
+def save_style(style,path=None):
+    """Write the style atomically in the user's ~/.config; failures raise OSError and leave the old file intact."""
+    if style not in THEMES:raise ValueError('Unknown menu style')
+    path=STYLE_PATH if path is None else Path(path)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix='.'+path.name+'.',suffix='.tmp',dir=str(path.parent))
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            f.write(style+'\n');f.flush();os.fsync(f.fileno())
+        os.replace(tmp,path)
+    except BaseException:
+        try:os.unlink(tmp)
+        except OSError:pass
+        raise
+    try:
+        d=os.open(str(path.parent),os.O_RDONLY)
+        try:os.fsync(d)
+        finally:os.close(d)
+    except OSError:pass
+    return path
 def size(n):
     for unit in ('B','KB','MB'):
         if n<1000:return '%.0f %s'%(n,unit)
@@ -97,12 +128,11 @@ class Panel:
         self.lastpinch=False
         self.at=None
         self.listed=(-9,[])
-        self.style=stat('/var/lib/q2/uistyle','quest');self.style=self.style if self.style in THEMES else 'quest'
+        self.style=read_style()
         self.away=False       # Steam's page is open
         self.want=False       # a page was chosen: show the window
         self.shut=False       # the window was closed, the Quest bar stays
-        self.sure=-9          # when a change of style was asked for the first time
-        self.bar=[[],-1,{},False,time.monotonic()]   # the Quest bar's targets, focus, glow, moving, stamp
+        self.reset_bar()      # the Quest bar's targets, focus, glow, moving, stamp
         self.volume=None;self.muted=False;self.wifi=None;self.mic=None
         self.cache={}
         self.asked={}
@@ -112,6 +142,8 @@ class Panel:
         self.changed=threading.Event()
         threading.Thread(target=self.worker,daemon=True).start()
         threading.Thread(target=self.watch,daemon=True).start()
+    def reset_bar(self):
+        self.bar=[[],-1,{},False,time.monotonic()]   # the Quest bar's targets, focus, glow, moving, stamp
     # ---- what the panel shows about the headset, read beside the drawing
     def run(self,*args):
         try:return sp.run(args,stdout=sp.PIPE,stderr=sp.DEVNULL,timeout=4,env=ENV).stdout.decode('utf8','replace')
@@ -170,20 +202,31 @@ class Panel:
     # ---- actions
     def navigate(self,path):
         self.tab='Files';self.page=0;self.folder=path;self.preview=None;self.message=''
+    def set_style(self,style):
+        """Switch the interface live; the preference is saved per user before it changes."""
+        if style not in THEMES:self.message='Unknown menu style';return False
+        if style==self.style:return True
+        try:save_style(style)
+        except (OSError,ValueError,UnicodeError) as e:
+            self.message=('Could not save menu style: '+str(e))[:58];return False
+        self.style=style
+        self.shut=False;self.away=False;self.want=False
+        self.focus=-1;self.glow={};self.targets=[];self.reset_bar()
+        self.asked.pop('uistyle',None)
+        self.message='Menu style: '+dict(SETTINGS[0][3])[style]
+        self.changed.set()
+        return True
     def setting(self,key):
         if key=='uistyle':
-            other='steam' if self.style=='quest' else 'quest';name=dict(SETTINGS[0][3])[other]
-            if time.monotonic()-self.sure>6:
-                self.sure=time.monotonic();self.message='Press again for %s style. SteamVR restarts and closes games'%name;return
-            self.sure=-9;self.asked[key]=other;self.message='Switching to %s style, about a minute'%name
-        elif key=='restart':self.message='Restarting SteamVR...'
+            self.set_style('steam' if self.style=='quest' else 'quest');return
+        if key=='restart':self.message='Restarting SteamVR...'
         else:
             choices,default=next(([v for v,_ in c],d) for k,_,_,c,d in SETTINGS if k==key)
             now=self.asked.get(key) or stat('/var/lib/q2/'+key,'') or default
             self.asked[key]=choices[(choices.index(now)+1)%len(choices) if now in choices else 0]
             self.message=''
         tmp=runtime/'q2-set.tmp'
-        tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key in ('restart','uistyle') else ''))
+        tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key=='restart' else ''))
         tmp.replace(runtime/'q2-set')
     def start_apk(self,path):
         if hasattr(self,'resume') and self.resume(path):return

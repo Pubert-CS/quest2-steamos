@@ -22,6 +22,7 @@ sys.modules['camera'] = types.SimpleNamespace(PHOTO=home / 'Pictures', VIDEO=hom
 sys.path.insert(0, str(Path(__file__).parent / 'q2apps')); sys.dont_write_bytecode = True
 import questui as q
 
+q.STYLE_PATH = home / '.config/q2/uistyle'; q.LEGACY_STYLE = home / 'legacy-uistyle'
 (home / 'run').mkdir(); q.runtime = home / 'run'
 apps = home / '.local/share/Steam/steamapps'; (apps / 'common/Lepton').mkdir(parents=True)
 for i, (n, f) in enumerate((('Beat Saber', 4), ('Half Done', 1026), ('Lepton 11', 4), ('Proton 10', 4))):
@@ -59,9 +60,41 @@ for _ in range(len(ui.targets) + len(ui.bar[0])): seen.append(ui.chosen()); ui.m
 assert seen == [t[4] for t in ui.targets + ui.bar[0]] and ui.focus == 0 and ui.bar[1] == -1; ui.move(-1); assert ui.chosen() == ui.bar[0][-1][4]
 ui.bar[1] = -1
 
-# the style changes only when it is asked for twice, with a restart, and the other settings stay
-click('Display') if ui.style == 'steam' else ui.activate('Display'); click(('set', 'uistyle')); assert not (q.runtime / 'q2-set').exists() and 'Press again' in ui.message
-click(('set', 'uistyle')); assert (q.runtime / 'q2-set').read_text() == 'uistyle steam\nrestart now\n'; ui.asked.clear()
+# Menu style switches live on one press, saves per user, and asks for no SteamVR restart or settings request.
+ui.style = 'quest'; ui.activate('Display'); ui.draw(); ui.asked.clear(); (q.runtime / 'q2-set').unlink(missing_ok=True)
+for target in ('steam', 'quest'):
+    click(('set', 'uistyle'))
+    assert ui.style == target and (q.STYLE_PATH.read_text() == target + '\n')
+    assert not (q.runtime / 'q2-set').exists() and 'uistyle' not in ui.asked
+    assert not any(w in ui.message.lower() for w in ('restart', 'press again', 'minute')), ui.message
+assert q.STYLE_PATH == home / '.config/q2/uistyle'
+assert 'Restart' not in q.SETTINGS[0][2] and 'restart' not in q.SETTINGS[0][2].lower()
+# A fresh start reads the saved preference, and invalid/missing user files fall back to the legacy path, then quest.
+ui.set_style('steam'); assert q.Panel().style == 'steam'
+user = home / 'style-case/uistyle'; legacy = home / 'style-case/legacy'
+q.save_style('quest', user); assert user.read_text() == 'quest\n' and not list(user.parent.glob('.*.tmp'))
+legacy.write_text('steam\n'); assert q.read_style(user, legacy) == 'quest' and q.read_style(user.parent / 'missing', legacy) == 'steam'
+user.write_text('bogus\n'); assert q.read_style(user, legacy) == 'steam'
+legacy.write_text('bogus\n'); assert q.read_style(user, legacy) == 'quest'
+bad_dir = home / 'style-dir'; bad_dir.mkdir(); assert q.read_style(bad_dir, legacy) == 'quest'
+# Failed atomic replace leaves the previous preference intact and no temporary file behind.
+user.write_text('steam\n'); real_replace = q.os.replace
+def no_replace(a, b): raise OSError('disk full')
+q.os.replace = no_replace
+try:
+    try: q.save_style('quest', user); assert False
+    except OSError as e: assert 'disk full' in str(e)
+finally: q.os.replace = real_replace
+assert user.read_text() == 'steam\n' and not list(user.parent.glob('.*.tmp'))
+# A write failure in the panel reports it and leaves the live style alone.
+old_path = q.STYLE_PATH; bad_parent = home / 'not-a-directory'; bad_parent.write_text('x')
+q.STYLE_PATH = bad_parent / 'uistyle'; ui.style = 'quest'
+try:
+    assert ui.set_style('steam') is False and ui.style == 'quest' and 'Could not save menu style' in ui.message
+    assert not (q.runtime / 'q2-set').exists()
+finally: q.STYLE_PATH = old_path
+assert ui.set_style('not-a-style') is False and ui.style == 'quest'
+ui.style = 'quest'; ui.activate('Display'); ui.asked.clear()
 
 names = [a[0] for a in ui.apps()]
 assert names[:3] == ['Beat Saber', 'Half Done', 'My Game'] and 'Lepton 11' not in names and 'Proton 10' not in names, names
@@ -170,3 +203,142 @@ assert not (q.runtime/'q2-apk').exists() and not launched
 ui.resume=lambda path:False;ui.start_apk(apk)
 assert (q.runtime/'q2-apk').read_text()==str(apk) and launched[-1][1]==apk
 (q.runtime/'q2-apk').unlink();print('panel resume: ok')
+
+# ---- Live Menu style switching in the running panel overlays (mocked OpenVR table).
+import panel as pv
+class FakeSurface:
+    def __init__(s, w, h): s.w, s.h = w, h; s.data = bytearray(w * h * 4)
+    def get_width(s): return s.w
+    def get_height(s): return s.h
+    def get_stride(s): return s.w * 4
+    def get_data(s): return s.data
+    def flush(s): pass
+class FakeVk:
+    def __init__(s): s.inits = []; s.updates = []; s.error = 0
+    def q2tex_init(s, slot, w, h, data):
+        if slot in s.inits: return -3
+        s.inits.append(slot); return s.error
+    def q2tex_update(s, slot, ptr, stride):
+        s.updates.append(slot); return s.error
+class FakeOverlay(pv.Overlay):
+    def __init__(s):
+        s.main = pv.u(1); s.bar = None; s.vk = FakeVk(); s.slots = {}
+        s.placed = 0; s.wide = .67; s.others = {}; s.looked = 0
+        s.test_handle = None; s.steam = b'valve.steam.gamepadui.main'
+        s.created = []; s.destroyed = []; s.shows = []; s.alpha_calls = []
+        s.alpha = {}; s.vis = set(); s.placed_calls = 0
+        s.next = 20
+        s._by_key = {pv.key: 1, s.steam: 90, b'valve.steam.gamepadui.bar': 91, b'valve.steam.gamepadui.floatingfooter': 92}
+        s._by_handle = {v: k for k, v in s._by_key.items()}
+        s.alpha = {1: 1.0, 90: 1.0, 91: 1.0, 92: 1.0}; s.vis = {91, 92}
+        s.raw = lambda *a: 0
+        s.settex = lambda h, t: 0
+    def _h(s, x): return getattr(x, 'value', x)
+    def fn(s, index, ret, *types):
+        def call(*args):
+            if index == 0:
+                k = args[0].encode() if isinstance(args[0], str) else args[0]
+                h = s._by_key.get(k)
+                if h is None: return 2
+                pv.c.cast(args[1], pv.c.POINTER(pv.c.c_uint64))[0] = h; return 0
+            if index == 1:
+                k = args[0].encode() if isinstance(args[0], str) else args[0]
+                if k in s._by_key: return 8
+                h = s.next; s.next += 1
+                s._by_key[k] = h; s._by_handle[h] = k; s.created.append(k); s.alpha[h] = 1.0
+                pv.c.cast(args[2], pv.c.POINTER(pv.c.c_uint64))[0] = h; return 0
+            if index == 3:
+                h = s._h(args[0]); k = s._by_handle.pop(h, None)
+                if k is None: return 2
+                del s._by_key[k]; s.destroyed.append(k); s.alpha.pop(h, None); s.vis.discard(h); return 0
+            if index == 11: return 0
+            if index == 16:
+                h = s._h(args[0]); v = float(args[1]); s.alpha[h] = v; s.alpha_calls.append((h, v)); return 0
+            if index == 22: return 0
+            if index == 43:
+                h = s._h(args[0]); s.vis.add(h); s.shows.append(h); return 0
+            if index == 44:
+                h = s._h(args[0]); s.vis.discard(h); return 0
+            if index == 45: return s._h(args[0]) in s.vis
+            if index in (50, 52): return 0
+            raise AssertionError(index)
+        return call
+    def place_bar(s): s.placed_calls += 1; return True
+    def confirm(s): pass
+    def show(s, name):
+        name = name.encode() if isinstance(name, str) else name
+        s.shows.append(name)
+    def submit(s, handle, surf): pv.Overlay.submit(s, handle, FakeSurface(16, 16))
+    def events(s, handle=None, height=None): return iter(())
+    def dashboard(s): return True
+    def selected(s, h): return False
+    def handle(s, name): return pv.Overlay.handle(s, name)
+
+# Both styles expose Menu style as a reachable UI target; switching resets stale focus and bar state.
+q.save_style('quest', q.STYLE_PATH)
+vui = q.Panel(); assert vui.style == 'quest'
+api = FakeOverlay(); view = pv.PanelView(api, vui); view.start()
+assert api.bar is not None and api._by_key[pv.BARKEY] == api.bar.value
+assert api.created == [pv.BARKEY] and len(api._by_key) == 5
+assert api.vk.inits == [1, 0] and api.vk.updates == [1, 0]
+view.update(True, time.monotonic())
+assert api.bar.value in api.vis
+# stale pointer/bar focus must not carry into the other interface
+vui.focus = 1; vui.bar[1] = 2; vui.shut = True
+for tab in ('Quick', 'Display'):
+    vui.activate(tab); vui.draw()
+    assert any(t[4] == ('set', 'uistyle') for t in vui.targets), tab
+# Live Quest -> Steam: destroy the Quest bar exactly once, restore Steam's bar, show Steam's dashboard,
+# keep our panel overlay registered as the return tab and redraw it in Steam colours.
+vui.activate(('set', 'uistyle'))
+assert vui.style == 'steam' and vui.focus == -1 and vui.bar[1] == -1 and not vui.shut
+assert view.switch(True, time.monotonic()) is True
+assert not view.quest and api.bar is None and pv.BARKEY not in api._by_key
+assert api.destroyed == [pv.BARKEY] and api.created == [pv.BARKEY]
+assert api._by_key[pv.key] == 1 and api._by_key[api.steam] == 90
+assert api.shows and api.shows[-1] == api.steam
+assert api.alpha[1] == 1.0 and api.alpha[91] == 1.0 and api.alpha[92] == 1.0
+assert 91 in api.vis and 92 in api.vis
+assert len(api.vk.inits) == 2
+# Steam mode still exposes our Steam-styled panel tab's Menu style target to return to Quest.
+vui.draw(); assert any(t[4] == ('set', 'uistyle') for t in vui.targets)
+vui.activate('Quick'); vui.draw(); assert any(t[4] == ('set', 'uistyle') for t in vui.targets)
+x, y, w, h, _ = next(t for t in vui.targets if t[4] == ('set', 'uistyle')); vui.point(x + w / 2, y + h / 2, True)
+assert vui.style == 'quest' and q.STYLE_PATH.read_text() == 'quest\n'
+assert view.switch(True, time.monotonic()) is True
+assert view.quest and api.bar is not None and api._by_key[pv.BARKEY] == api.bar.value
+assert api.created == [pv.BARKEY, pv.BARKEY] and api.destroyed == [pv.BARKEY] and api._by_key[pv.key] == 1
+assert api.shows[-1] == pv.key
+assert api.alpha[91] == 0.0 and api.alpha[92] == 0.0 and 91 not in api.vis and 92 not in api.vis
+assert len(api.vk.inits) == 2 and api.vk.updates.count(1) >= 2   # the bar's Vulkan slot is reused, not leaked
+view.update(True, time.monotonic()); assert api.bar.value in api.vis
+# Repeated bidirectional switches: one bar overlay at most, same main overlay, no extra Vulkan slots.
+for target in ('steam', 'quest', 'steam', 'quest', 'steam', 'quest'):
+    assert vui.set_style(target) is True
+    assert view.switch(True, time.monotonic()) is True
+    if target == 'quest': view.update(True, time.monotonic())
+    assert sum(1 for k in api._by_key if k == pv.BARKEY) == (1 if target == 'quest' else 0)
+    assert api._by_key[pv.key] == 1
+    assert len(api.vk.inits) == 2
+assert api.created.count(pv.BARKEY) == 1 + 1 + 3 and api.destroyed.count(pv.BARKEY) == 1 + 3
+# Closing the Quest dashboard hides its bar without destroying it; reopening shows the same overlay.
+view.update(False, time.monotonic()); assert api.bar.value not in api.vis and view.shown is False
+view.update(True, time.monotonic()); assert api.bar.value in api.vis and view.shown is True
+# A stale overlay left under our key is replaced, never duplicated.
+stale = FakeOverlay(); stale._by_key[pv.BARKEY] = 77; stale._by_handle[77] = pv.BARKEY
+stale.make_bar(); assert stale.destroyed == [pv.BARKEY] and len([k for k in stale._by_key if k == pv.BARKEY]) == 1
+assert stale._by_key[pv.BARKEY] != 77 and stale.bar.value == stale._by_key[pv.BARKEY]
+# Panel shutdown tears the Quest bar down too.
+view.close(); assert api.bar is None and pv.BARKEY not in api._by_key
+# Restart in Steam mode: no Quest bar exists yet, but the Steam-styled panel tab still reaches Menu style
+# and creates the Quest UI live when selected.
+q.save_style('steam', q.STYLE_PATH); sui = q.Panel(); assert sui.style == 'steam'
+sapi = FakeOverlay(); sview = pv.PanelView(sapi, sui); sview.start()
+assert sapi.bar is None and sapi.created == [] and sapi.vk.inits == [0]
+sui.activate('Quick'); sui.draw(); x, y, w, h, _ = next(t for t in sui.targets if t[4] == ('set', 'uistyle'))
+sui.point(x + w / 2, y + h / 2, True); assert sui.style == 'quest'
+assert sview.switch(True, time.monotonic()) and sview.quest
+assert sapi.created == [pv.BARKEY] and sapi._by_key[pv.BARKEY] == sapi.bar.value
+assert sapi.alpha[91] == 0.0 and sapi.alpha[92] == 0.0 and 91 not in sapi.vis
+assert len(sapi.vk.inits) == 2
+print('panel live style: ok')
