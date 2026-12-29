@@ -75,6 +75,7 @@ Its kernel and `init` are replaced during the build.
 | Wi-Fi driver | `qcacld-3.0` in the same kernel tree | same workflow |
 | Sound modules | `techpack/audio` in the same kernel tree | same workflow |
 | GPU kernel driver (`q2msm.ko`) | `kernel/q2msm/` (mainline drm/msm, adapted) | `build-q2msm` |
+| Thread waits of Windows games (`ntsync-*.ko`) | `kernel/ntsync/` (Linux 6.14) | `kernel/ntsync/build.sh`, once per kernel; writes to `image/prebuilt/`. A new kernel needs a new one: check with `tools/check_module.py` |
 | GPU userspace (`/opt/q2gpu`) | Mesa `4e1e46921e` + `patches/turnip-q2-drm.py` + `patches/turnip-q2-async.py` + `patches/turnip-q2-flushpass.py` + `patches/turnip-q2-querysleep.py` + `patches/turnip-q2-syncmerge.py` | `build-q2gpu` |
 | Boot script | `image/src/init/init` | copied into the boot image by `build.sh` |
 | SteamVR driver | `image/src/hmd/driver_q2hmd.cpp` | `build-q2tools`, or `REBUILD=1 sh build.sh` |

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The launch progress of panel.py and the memory change of vrmem.py, without a headset."""
-import ast,os,struct,sys,tempfile,time,unittest
+"""The launch progress of panel.py, the memory change of vrmem.py and q2fdm (foveation), without a headset."""
+import ast,os,shutil,struct,subprocess,sys,tempfile,time,unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'q2apps'))
@@ -55,4 +55,22 @@ class Memory(unittest.TestCase):
                 (d/'off').touch();self.assertEqual(vrmem.apply(d,d/'off'),['lib original']);self.assertEqual((d/'lib').read_bytes(),old)
                 (d/'off').unlink();(d/'lib').write_bytes(old+b'x');self.assertEqual(vrmem.apply(d,d/'off'),[])   # another version
             finally:vrmem.FILES=keep
+@unittest.skipUnless(os.name=='posix' and shutil.which('sh'),'needs a Linux shell')
+class Foveation(unittest.TestCase):
+    def start(self,*args,layer=True,**env):
+        """what a game gets: layers, FDM_DEBUG, FOVE_LEVEL, off switch, its own arguments; and what the log says"""
+        text=(ROOT.parent/'image/src/init/init').read_text(encoding='utf8').split("<<'Q2FDM'\n")[1].split('\nQ2FDM\n')[0]
+        with tempfile.TemporaryDirectory() as d:
+            for a in ('/var/log/q2/','/usr/share/vulkan/explicit_layer.d/'):self.assertIn(a,text);text=text.replace(a,d+'/')
+            if layer:(Path(d)/'VkLayer_VALVE_fdm_injection.json').touch()
+            game=['sh','-c','echo "$VK_INSTANCE_LAYERS|$FDM_DEBUG|$FOVE_LEVEL|$DISABLE_VULKAN_FDM_INJECTION_LAYER|$1"; exit 7','game','an argument']
+            r=subprocess.run(['sh','-c',text,'q2fdm',*args,*game],env={'PATH':os.environ['PATH'],**env},stdout=subprocess.PIPE,text=True)
+            self.assertEqual(r.returncode,7);return r.stdout.strip().split('|'),(Path(d)/'proton-fix.txt').read_text().strip()
+    def test_levels(self):
+        both='VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection'
+        for args,level in (((),'lo'),(('lo',),'lo'),(('med',),'med'),(('hi',),'hi')):
+            got,log=self.start(*args,SteamGameId='620980',DISABLE_VULKAN_FDM_INJECTION_LAYER='1')
+            self.assertEqual(got,[both,'enable,disable_offsets',level,'','an argument']);self.assertTrue(log.endswith('game 620980: '+level))
+        self.assertEqual(self.start('lo',VK_INSTANCE_LAYERS='x')[0][0],'x:'+both)
+        got,log=self.start('lo',layer=False);self.assertEqual(got,['','','','','an argument']);self.assertIn('not possible',log)
 if __name__=='__main__':unittest.main()

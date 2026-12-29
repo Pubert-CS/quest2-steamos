@@ -8,6 +8,7 @@ on:
     paths:
       - image/src/layer/**
       - tools/test_layer_leak.c
+      - tools/test_layer_sync.c
       - .github/workflows/build-q2layer.yml
   workflow_dispatch:
 
@@ -45,6 +46,11 @@ jobs:
         run: |
           clang -w -g -Iimage/src/layer -Ivkh/include tools/test_layer_leak.c -lpthread -o /tmp/leak
           for tw in 0 1; do Q2VR_TW=$tw timeout 60 /tmp/leak 2>/tmp/leak.txt || { tail -5 /tmp/leak.txt; exit 1; }; done
+
+      - name: Pictures go from one program to another, none gets lost
+        run: |
+          clang -w -g -O1 -Iimage/src/layer -Ivkh/include tools/test_layer_sync.c -lpthread -o /tmp/sync
+          timeout 60 /tmp/sync 2>/tmp/sync.txt || { tail -5 /tmp/sync.txt; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

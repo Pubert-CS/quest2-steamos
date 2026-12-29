@@ -10,7 +10,7 @@ SRC=Path('/opt/q2apps/runtime')
 DST=Path('/usr/share/q2vr')
 FILES={ # installed path: (sha256 of the image's own file, sha256 of the matched one)
     'libq2vrdisplay.so':('28e35c227c2fd1bff2d06487ec53639ad4f18b6b8c74727888c770c7a4e045ac',
-                         'b72fb974ada68034f9b6bab2a76c06075863e428d5e4049e96ec551f57849024'),
+                         'c8aecd6da7972c2b625bd26f4652e80ef5e19b67da9adf43e2afc36dfefaad77'),
     'island/q2metapose':('7c1f3d5731cb207f8a7c62ce4206c0a77039c6ae0087bf5a829d71e3b3cb1231',
                          'ecf1c0c5e9a398e1fd385743fa1f49dd41e9dae60101ecd13bdead6a14e2f84c'),
 }

@@ -1624,16 +1624,18 @@ static VKAPI_ATTR void VKAPI_CALL q_GetDeviceQueue2(VkDevice dv, const VkDeviceQ
 }
 static void note_waits1(uint32_t n, const VkSubmitInfo *s);
 static void note_waits2(uint32_t n, const VkSubmitInfo2 *s);
+static void note_signals1(uint32_t n, const VkSubmitInfo *s);
+static void note_signals2(uint32_t n, const VkSubmitInfo2 *s);
 static void bsem_after1(uint32_t n, const VkSubmitInfo *s);
 static void bsem_after2(uint32_t n, const VkSubmitInfo2 *s);
 static void bsem_before1(uint32_t n, const VkSubmitInfo *s);
 static void bsem_before2(uint32_t n, const VkSubmitInfo2 *s);
 static VKAPI_ATTR VkResult VKAPI_CALL q_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f)
-{ struct dev *d = dev_of(q); note_waits1(n, s); bsem_before1(n, s); struct qlk_e *L = qlk(q, "app submit"); VkResult r = d->QueueSubmit(q, n, s, f); qulk(L); if (!r) bsem_after1(n, s); return r; }
+{ struct dev *d = dev_of(q); note_waits1(n, s); bsem_before1(n, s); struct qlk_e *L = qlk(q, "app submit"); VkResult r = d->QueueSubmit(q, n, s, f); qulk(L); if (!r) { bsem_after1(n, s); note_signals1(n, s); } return r; }
 static VKAPI_ATTR VkResult VKAPI_CALL q_QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f)
-{ struct dev *d = dev_of(q); note_waits2(n, s); bsem_before2(n, s); struct qlk_e *L = qlk(q, "app submit2"); VkResult r = d->QueueSubmit2(q, n, s, f); qulk(L); if (!r) bsem_after2(n, s); return r; }
+{ struct dev *d = dev_of(q); note_waits2(n, s); bsem_before2(n, s); struct qlk_e *L = qlk(q, "app submit2"); VkResult r = d->QueueSubmit2(q, n, s, f); qulk(L); if (!r) { bsem_after2(n, s); note_signals2(n, s); } return r; }
 static VKAPI_ATTR VkResult VKAPI_CALL q_QueueSubmit2KHR(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f)
-{ struct dev *d = dev_of(q); note_waits2(n, s); bsem_before2(n, s); struct qlk_e *L = qlk(q, "app submit2"); VkResult r = d->QueueSubmit2KHR(q, n, s, f); qulk(L); if (!r) bsem_after2(n, s); return r; }
+{ struct dev *d = dev_of(q); note_waits2(n, s); bsem_before2(n, s); struct qlk_e *L = qlk(q, "app submit2"); VkResult r = d->QueueSubmit2KHR(q, n, s, f); qulk(L); if (!r) { bsem_after2(n, s); note_signals2(n, s); } return r; }
 // desk-190: wait for the queue to drain WITHOUT holding its lock (an empty submit with a fence, then wait on the fence),
 // so other threads can keep submitting - including the work this wait may depend on.
 static VKAPI_ATTR VkResult VKAPI_CALL q_QueueWaitIdle(VkQueue q)
@@ -2405,13 +2407,42 @@ static PFN_vkVoidFunction rm_proc(struct dev *d, const char *name)
 // desk-189: 256 slots overflowed ~20 s after Steam's web UI joined VR ("too many shared semaphores", then vrcompositor
 // segfaulted).  Now 4096 slots, loops only up to the highest slot in use, entries of a destroyed device are dropped,
 // failures are returned as errors (never a silently unshared semaphore), and the live count is logged every 10 s.
+// desk-452: no more looking 4000 times a second, which still cost up to 0.25 ms on each side of every hand-off.  After a
+// submit that will signal a shared semaphore, a thread sleeps in the driver until the GPU is there, writes the counter and
+// rings a bell all processes share (a futex in /dev/shm/q2sembell); the others sleep on it.  Android's Turnip knows only the
+// counter and cannot ring.  So whoever rings also writes down up to which value (ctr[1]) and which bell (ctr[2]); progress
+// without that, or that no thread waited for, brings the looking back for a second.
+// /var/lib/q2/nosemwake (SteamVR and Steam see it, that is enough) or Q2VR_SEMWAKE=0: always look.
 #define MAXSEM 4096
-struct ssem { struct dev *d; VkSemaphore sem; volatile uint64_t *ctr; int fd; volatile uint64_t wval, wtime; };
+struct ssem { struct dev *d; VkSemaphore sem; volatile uint64_t *ctr; int fd; volatile uint64_t wval, wtime; int busy, gone; };
 static struct ssem ssems[MAXSEM];
 static int g_semhi;   // slots [0, g_semhi) may be in use
 static unsigned long g_sem_new, g_sem_imp, g_sem_del, g_sem_fail;
 static qmutex g_semlock;
 static int g_semthr;
+#ifdef __aarch64__
+#define SYS_FUTEX 98
+#else
+#define SYS_FUTEX 202
+#endif
+#define BELL "/dev/shm/q2sembell"
+static volatile uint32_t *g_bell; static uint64_t g_bellid;   // 0: no bell, look
+#define SEMQ 64
+static struct { VkSemaphore sem; uint64_t v; } g_semq[SEMQ];  // submitted, no thread waits for it yet
+static int g_semqn, g_semwaiters;
+static qcond g_semcv, g_semidle;
+static unsigned long g_sem_told, g_sem_found; static uint64_t g_semfound;   // when looking last found something
+static void bell_open(void)
+{
+	int f = open("/var/lib/q2/nosemwake", 0); if (f >= 0) { close(f); return; }
+	if (!envi("Q2VR_SEMWAKE", 1)) return;
+	f = open(BELL, Q_O_RDWR | Q_O_CLOEXEC); if (f < 0) f = open(BELL, Q_O_RDWR | Q_O_CREAT | Q_O_CLOEXEC, 0666);
+	void *m = f >= 0 && !ftruncate(f, 4096) ? mmap(0, 4096, 3, 1, f, 0) : (void *)-1; if (f >= 0) close(f);
+	if (m == (void *)-1) { qlog("shared semaphores: no " BELL " - looking every 250 us instead"); return; }
+	uint64_t none = 0, id = now_ns() << 22 | getpid();
+	g_bellid = __atomic_compare_exchange_n((uint64_t *)m + 1, &none, id, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? id : none;
+	g_bell = m;
+}
 static uint64_t sem_local(struct ssem *e)
 {
 	uint64_t v = 0;
@@ -2419,43 +2450,53 @@ static uint64_t sem_local(struct ssem *e)
 	if (f) f(e->d->dev, e->sem, &v);
 	return v;
 }
-static int sem_sync(struct ssem *e)   // 1: something was copied over
+static void sem_sync(struct ssem *e)   // g_semlock held: copy the higher of the two values over
 {
 	uint64_t l = sem_local(e), sh = __atomic_load_n(e->ctr, __ATOMIC_ACQUIRE), sh0 = sh;
+	int told = g_bell && (l > sh ? e->busy > 0 : __atomic_load_n(e->ctr + 1, __ATOMIC_ACQUIRE) >= sh && e->ctr[2] == g_bellid);
+	if (l > sh && g_bell) {   // before the counter: who sees the new value also sees these
+		uint64_t m = __atomic_load_n(e->ctr + 1, __ATOMIC_ACQUIRE); e->ctr[2] = g_bellid;
+		while (l > m) if (__atomic_compare_exchange_n(e->ctr + 1, &m, l, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
+	}
 	while (l > sh) { if (__atomic_compare_exchange_n(e->ctr, &sh, l, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break; }
+	if (l > sh0 && g_bell) { __atomic_add_fetch(g_bell, 1, __ATOMIC_SEQ_CST); syscall(SYS_FUTEX, g_bell, 1 /*WAKE*/, 0x7fffffff, 0, 0, 0); }
 	if (sh > l) {
 		VkSemaphoreSignalInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, 0, e->sem, sh };
 		PFN_vkSignalSemaphore f = e->d->SignalSemaphore ? e->d->SignalSemaphore : e->d->SignalSemaphoreKHR;
 		if (f) f(e->d->dev, &si);
 	}
-	return l != sh0;
+	if (l == sh0) return;
+	if (told) g_sem_told++; else { g_sem_found++; g_semfound = now_ns(); }
 }
 static void ssem_free(struct ssem *e)   // g_semlock held
 {
 	if (!e || !e->ctr) return;
+	int n = 0; for (int i = 0; i < g_semqn; i++) if (g_semq[i].sem != e->sem) g_semq[n++] = g_semq[i];
+	g_semqn = n; e->gone = 1; while (e->busy) pthread_cond_wait(&g_semidle, &g_semlock);   // a waiter looks up every 4 ms at the latest
 	munmap((void *)e->ctr, 4096); if (e->fd >= 0) close(e->fd);
-	e->ctr = 0; e->sem = 0; e->d = 0; e->fd = -1; e->wval = 0; e->wtime = 0; g_sem_del++;
+	e->ctr = 0; e->sem = 0; e->d = 0; e->fd = -1; e->wval = 0; e->wtime = 0; e->gone = 0; g_sem_del++;
 	while (g_semhi > 0 && !ssems[g_semhi - 1].ctr) g_semhi--;
 }
 static void *sem_thread(void *arg)
 {
-	(void)arg; uint64_t moved = now_ns(), rep = moved; unsigned long ln = ~0ul, li = ~0ul, ld = ~0ul, lf = ~0ul;
+	(void)arg; uint64_t rep = now_ns(), moved, said = 1; unsigned long ln = ~0ul, li = ~0ul, ld = ~0ul, lf = ~0ul;
 	// desk-406: 250 us instead of 1 ms (Q2VR_SEMPOLL_US).  Each hand-off between processes waits up to one interval
 	// here and one on the other side (Android Turnip), so an app frame that finished just before the compositor's
 	// deadline was often seen ~2 ms late and shown a refresh later (Open Brush: 40-50 % mis-presented)
 	long iv = envi("Q2VR_SEMPOLL_US", 250); if (iv < 50) iv = 50; if (iv > 5000) iv = 5000;
 	for (;;) {
-		uint64_t now = now_ns();
+		uint64_t now = now_ns(); uint32_t bell = g_bell ? __atomic_load_n(g_bell, __ATOMIC_ACQUIRE) : 0;
 		pthread_mutex_lock(&g_semlock);
 		int live = 0;
-		for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].d && ssems[i].d->key) { if (sem_sync(&ssems[i])) moved = now; live++; }
-		unsigned long n = g_sem_new, im = g_sem_imp, de = g_sem_del, fa = g_sem_fail;
+		for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].d && ssems[i].d->key) { sem_sync(&ssems[i]); live++; }
+		moved = g_semfound; unsigned long n = g_sem_new, im = g_sem_imp, de = g_sem_del, fa = g_sem_fail;
 		pthread_mutex_unlock(&g_semlock);
 		if (now - rep >= 10000000000ull) {
 			rep = now;
 			if (n != ln || im != li || de != ld || fa != lf)
 				qlog("shared semaphores: %d live (slots up to %d of %d); total %lu created, %lu imported, %lu released, %lu failed", live, g_semhi, MAXSEM, n, im, de, fa);
 			ln = n; li = im; ld = de; lf = fa;
+			if (g_bell && g_sem_told + g_sem_found >= said) { said = 4 * (g_sem_told + g_sem_found); qlog("shared semaphores: %lu hand-overs announced, %lu found by looking", g_sem_told, g_sem_found); }
 			{ int late = 0; uint64_t tn = now_ns(); pthread_mutex_lock(&g_semlock);
 			  for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].wval > __atomic_load_n(ssems[i].ctr, __ATOMIC_ACQUIRE) && tn - ssems[i].wtime > 2000000000ull) late++;
 			  pthread_mutex_unlock(&g_semlock);
@@ -2463,7 +2504,9 @@ static void *sem_thread(void *arg)
 		}
 		// desk-440: 4000 wake-ups a second in every process that shares a semaphore, also when nothing is drawn (Steam's
 		// idle web UI processes).  Nothing moved for a second: 2 ms, until something does.
-		sleep_ns(now - moved > 1000000000ull && iv < 2000 ? 2000000 : iv * 1000);
+		long ns = now > moved + 1000000000ull && iv < 2000 ? 2000000 : iv * 1000;
+		struct qtimespec t = { 0, ns };
+		if (g_bell) syscall(SYS_FUTEX, g_bell, 0 /*WAIT*/, bell, &t, 0, 0); else sleep_ns(ns);
 	}
 	return 0;
 }
@@ -2493,6 +2536,51 @@ static void note_waits2(uint32_t n, const VkSubmitInfo2 *s)
 	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < s[i].waitSemaphoreInfoCount; k++) note_wait(s[i].pWaitSemaphoreInfos[k].semaphore, s[i].pWaitSemaphoreInfos[k].value);
 	pthread_mutex_unlock(&g_semlock);
 }
+static void *sem_waiter(void *arg)
+{
+	(void)arg; pthread_mutex_lock(&g_semlock);
+	for (;;) {
+		if (!g_semqn) { pthread_cond_wait(&g_semcv, &g_semlock); continue; }
+		VkSemaphore sem = g_semq[0].sem; uint64_t v = g_semq[0].v; VkResult r = VK_TIMEOUT; struct ssem *e;
+		g_semqn--; for (int i = 0; i < g_semqn; i++) g_semq[i] = g_semq[i + 1];
+		while (r == VK_TIMEOUT && (e = ssem_find(sem)) && !e->gone && __atomic_load_n(e->ctr, __ATOMIC_ACQUIRE) < v) {
+			PFN_vkWaitSemaphores f = e->d->WaitSemaphores ? e->d->WaitSemaphores : e->d->WaitSemaphoresKHR; VkDevice dv = e->d->dev;
+			VkSemaphoreWaitInfo wi = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, 0, 0, 1, &sem, &v };
+			e->busy++; pthread_mutex_unlock(&g_semlock);
+			r = f(dv, &wi, 4000000);
+			pthread_mutex_lock(&g_semlock);
+			if (r == VK_SUCCESS) sem_sync(e);
+			if (!--e->busy && e->gone) pthread_cond_broadcast(&g_semidle);
+		}
+	}
+	return 0;
+}
+static void sem_queue(VkSemaphore sem, uint64_t v)   // g_semlock held
+{
+	struct ssem *e = ssem_find(sem);
+	if (!e || g_semqn == SEMQ || !(e->d->WaitSemaphores || e->d->WaitSemaphoresKHR)) return;
+	// three: the pictures of one queue finish in order, another queue's may come first
+	while (g_semwaiters < 3) { qthread t; if (pthread_create(&t, 0, sem_waiter, 0)) break; pthread_detach(t); g_semwaiters++; }
+	g_semq[g_semqn].sem = sem; g_semq[g_semqn++].v = v; pthread_cond_broadcast(&g_semcv);
+}
+static void note_signals1(uint32_t n, const VkSubmitInfo *s)
+{
+	if (!g_bell) return;
+	pthread_mutex_lock(&g_semlock);
+	for (uint32_t i = 0; i < n; i++) {
+		const VkTimelineSemaphoreSubmitInfo *tl = 0;
+		for (const VkBaseInStructure *p = s[i].pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) tl = (const void *)p;
+		if (tl && tl->pSignalSemaphoreValues) for (uint32_t k = 0; k < s[i].signalSemaphoreCount && k < tl->signalSemaphoreValueCount; k++) sem_queue(s[i].pSignalSemaphores[k], tl->pSignalSemaphoreValues[k]);
+	}
+	pthread_mutex_unlock(&g_semlock);
+}
+static void note_signals2(uint32_t n, const VkSubmitInfo2 *s)
+{
+	if (!g_bell) return;
+	pthread_mutex_lock(&g_semlock);
+	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < s[i].signalSemaphoreInfoCount; k++) sem_queue(s[i].pSignalSemaphoreInfos[k].semaphore, s[i].pSignalSemaphoreInfos[k].value);
+	pthread_mutex_unlock(&g_semlock);
+}
 // stall report: shared semaphores whose last waited value is still ahead of the shared counter
 static void report_sem_waits(const char *tag)
 {
@@ -2513,13 +2601,13 @@ static void report_sem_waits(const char *tag)
 }
 static void ssem_init(void)
 {
-	if (!g_semthr) { pthread_mutex_init(&g_semlock, 0); g_semthr = 1; qthread t; pthread_create(&t, 0, sem_thread, 0); }
+	if (!g_semthr) { pthread_mutex_init(&g_semlock, 0); pthread_cond_init(&g_semcv, 0); pthread_cond_init(&g_semidle, 0); bell_open(); g_semfound = now_ns(); g_semthr = 1; qthread t; pthread_create(&t, 0, sem_thread, 0); }
 }
 static struct ssem *ssem_add(struct dev *d, VkSemaphore sem, volatile uint64_t *ctr, int fd)   // g_semlock held
 {
 	struct ssem *e = 0;
 	for (int i = 0; i < MAXSEM; i++) if (!ssems[i].ctr) { e = &ssems[i]; if (i >= g_semhi) g_semhi = i + 1; break; }
-	if (e) { e->d = d; e->sem = sem; e->ctr = ctr; e->fd = fd; e->wval = 0; e->wtime = 0; }
+	if (e) { e->d = d; e->sem = sem; e->ctr = ctr; e->fd = fd; e->wval = 0; e->wtime = 0; e->busy = e->gone = 0; }
 	else { g_sem_fail++; qlog("too many shared semaphores (%d in use) - refusing", MAXSEM); }
 	return e;
 }
@@ -2792,7 +2880,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL q_GetSemaphoreCounterValueKHR(VkDevice dv,
 static VkResult hsignal(struct dev *d, PFN_vkSignalSemaphore f, VkDevice dv, const VkSemaphoreSignalInfo *si)
 {
 	VkResult r = f(dv, si);
-	if (g_semthr) { pthread_mutex_lock(&g_semlock); struct ssem *e = ssem_find(si->semaphore); if (e) sem_sync(e); pthread_mutex_unlock(&g_semlock); }
+	if (g_semthr) { pthread_mutex_lock(&g_semlock); struct ssem *e = ssem_find(si->semaphore); if (e) { e->busy++; sem_sync(e); e->busy--; } pthread_mutex_unlock(&g_semlock); }
 	(void)d; return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL q_SignalSemaphore(VkDevice dv, const VkSemaphoreSignalInfo *si)

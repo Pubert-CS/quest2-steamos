@@ -58,6 +58,8 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
 sys.path.insert(0, str(BASE))
+sys.path.append(str(ROOT / 'tools'))
+import check_module
 import package_boot_a as pba
 from make_pkg import sh_check
 # Use the EXACT serial script proven live on this headset (bound UDC -> COM6 at kernel t=10.47s in ram_q1q2_serial):
@@ -69,6 +71,7 @@ sha = lambda b: hashlib.sha256(b).hexdigest()
 INIT_BASE_COMMIT = 'c45545c'   # image/src/init/init as it was when final_prod_210's init was made from it
 GPTFIX_BIN = pba.GPTFIX_BIN
 GPTFIX_SHA = pba.GPTFIX_SHA
+NTSYNC = f'usr/share/q2vr/ntsync-{pba.EXPECTED_KERNEL_RELEASE}.ko'
 
 SERIAL_SH = _PROVEN_SERIAL_SH
 
@@ -464,6 +467,7 @@ def main():
         'sbin/q2gptfix_boot_a': (GPTFIX_BIN.read_bytes(), 0o100755),
         'usr/bin/q2charge': ((ROOT / 'image/prebuilt/q2charge').read_bytes(), 0o100755),
         'usr/share/q2vr/libq2vdec.so': ((ROOT / 'image/prebuilt/libq2vdec.so').read_bytes(), 0o100755),   # desk-441: PC VR
+        NTSYNC: ((ROOT / 'image/prebuilt' / Path(NTSYNC).name).read_bytes(), 0o100644),   # desk-451: thread waits of Windows games in the kernel
     }
 
     init_base = pba.patch_init(merge_main_init(prod_init))
@@ -487,6 +491,7 @@ def main():
 
     k2, t2, new_rd_raw, _ = pba.unpack_boot(new_img)
     assert k2 == kernel and t2 == tail and sha(k2) == pba.BASE_KERN_SHA
+    check_module.check(k2, adds[NTSYNC][0])
     assert new_img[:16] == raw[:16] and new_img[20:576] == raw[20:576] and new_img[608:1636] == raw[608:1636] and new_img[1644:4096] == raw[1644:4096]
     assert b'q2_rootdev=userdata' in new_img[:4096] and len(new_img) <= pba.LIMIT
     nent = pba.verify_cpio_integrity(old_rd_raw, new_rd_raw, init_new, puts, adds)

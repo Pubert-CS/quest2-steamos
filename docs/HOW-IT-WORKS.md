@@ -72,7 +72,7 @@ SteamVR runs unmodified from the SteamOS image. Three pieces make it work on the
   - The compositor wants a real display (`VK_KHR_display`, "direct mode"). The layer provides one. Its swapchain images *are* `q2kmsd`'s scanout buffers (linear images on the same dma-bufs), so a present is just a cache flush and a page-flip request. If that can't be used, the frame is copied into a scanout buffer on the GPU instead.
   - It produces the compositor's vsync: ticks locked to the real page-flip times, `vblead` ahead of the panel refresh, so the compositor finishes in time for the refresh it aims at. SteamVR then predicts the head pose `photonms` past the tick.
   - The buffer that was on the panel is kept back for one more flip, because the display engine still reads its lower (right-eye) half after the flip.
-  - Cross-process timeline semaphores (Steam's VR panels) are emulated through shared memory.
+  - Cross-process timeline semaphores (Steam's VR panels, the pictures of games) are emulated through shared memory. Whoever finishes a picture wakes the others up through `/dev/shm/q2sembell` (since desk-452).
   - An experimental timewarp (`tw` = 1) can re-aim each finished frame at the newest head pose with a compute shader (`q2warp.comp`); it is off by default because it resamples the picture.
 - **Compositor tuning:** the classic renderer, no tiling, its own high-priority GPU ring and the two fastest CPU cores (6 and 7).
 
