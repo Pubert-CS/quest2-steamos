@@ -8,6 +8,115 @@ int __android_log_print(int p, const char *t, const char *f, ...) { (void) p; (v
 void glEnable(GLenum x) { (void) x; }
 void glDisable(GLenum x) { (void) x; }
 #define CALL XRAPI_ATTR XrResult XRAPI_CALL
+static unsigned copies, deleted, generated, gen_calls, delete_fail;
+void glGetIntegerv(GLenum n, GLint *v) { assert(n == GL_TEXTURE_BINDING_2D_ARRAY); *v = 7; }
+void glGenTextures(GLsizei n, GLuint *v) { ++gen_calls; generated += n; for (int i=0;i<n;i++) v[i]=100+i; }
+void glBindTexture(GLenum t, GLuint v) { assert(t == GL_TEXTURE_2D_ARRAY); }
+void glTexStorage3D(GLenum t, GLsizei levels, GLenum fmt, GLsizei w, GLsizei h, GLsizei d) {
+   assert(t==GL_TEXTURE_2D_ARRAY && levels==1 && w==1024 && h==1216 && d==2 && fmt==GL_SRGB8_ALPHA8);
+}
+void glTexParameteri(GLenum t, GLenum p, GLint v) { assert(t == GL_TEXTURE_2D_ARRAY); }
+void glDeleteTextures(GLsizei n, const GLuint *v) {
+   assert(n==2 && v[0]==100 && v[1]==101); deleted += n;
+}
+void glCopyImageSubData(GLuint a, GLenum t, GLint l, GLint x, GLint y, GLint z,
+                        GLuint b, GLenum u, GLint m, GLint dx, GLint dy, GLint dz,
+                        GLsizei w, GLsizei h, GLsizei d) {
+   assert(a==101 && b==91 && z==(int)copies && dx==z*1024 && w==1024 && h==1216 && d==1);
+   assert(x==0 && y==0 && l==0 && m==0 && dy==0 && dz==0);
+   assert(t==GL_TEXTURE_2D_ARRAY && u==GL_TEXTURE_2D);
+   ++copies;
+}
+static int bad_image_type;
+static CALL mock_images(XrSwapchain sc, uint32_t cap, uint32_t *n, XrSwapchainImageBaseHeader *out) {
+   *n=2;
+   if (cap) for (unsigned i=0;i<2;i++) {
+      ((struct gles_image*)out)[i].type = bad_image_type && i==1 ? XR_TYPE_UNKNOWN : XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+      ((struct gles_image*)out)[i].image=90+i;
+   }
+   return XR_SUCCESS;
+}
+static CALL mock_release(XrSwapchain sc, const XrSwapchainImageReleaseInfo *info) {
+   assert(copies==2); return XR_SUCCESS;
+}
+static CALL mock_acquire(XrSwapchain sc, const XrSwapchainImageAcquireInfo *info, uint32_t *index) {
+   *index=0; return XR_SUCCESS;
+}
+static CALL mock_delete(XrSwapchain sc) { return delete_fail ? XR_ERROR_RUNTIME_FAILURE : XR_SUCCESS; }
+static CALL mock_swapchain(XrSession s, const XrSwapchainCreateInfo *info, XrSwapchain *out) {
+   assert(info->width==2048 && info->height==1216 && info->arraySize==1 && info->format==GL_SRGB8_ALPHA8);
+   *out=(XrSwapchain)3; return XR_SUCCESS;
+}
+static CALL mock_frame(XrSession s, const XrFrameEndInfo *info) {
+   const XrCompositionLayerProjection *p=(void*)info->layers[0];
+   for (int i=0;i<2;i++) {
+      assert(p->views[i].subImage.imageArrayIndex==0);
+      assert(p->views[i].subImage.imageRect.offset.x==5+i*1024);
+   }
+   assert(info->layers[1]->type==XR_TYPE_COMPOSITION_LAYER_QUAD);
+   return XR_SUCCESS;
+}
+static CALL mock_frame_one(XrSession s, const XrFrameEndInfo *info) {
+   const XrCompositionLayerProjection *p=(void*)info->layers[0];
+   assert(p->viewCount==1 && p->views[0].subImage.imageArrayIndex==0);
+   assert(p->views[0].subImage.imageRect.offset.x==5+1024);
+   return XR_SUCCESS;
+}
+static void test_pack(void) {
+   assert(json_true("{\"q2_pack_eyes\" : true}", "\"q2_pack_eyes\""));
+   assert(json_true("{\"q2_pack_eyes\":true}", "\"q2_pack_eyes\""));
+   assert(!json_true("{\"q2_pack_eyes\": false}", "\"q2_pack_eyes\""));
+   assert(!json_true("{\"x\": \"q2_pack_eyes\"}", "\"q2_pack_eyes\""));
+   eyes.handle=(XrSwapchain)3; eyes.width=1024; eyes.height=1216;
+   next_images=mock_images; next_release=mock_release; next_frame=mock_frame;
+   struct gles_image im[2]={{XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR},{XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR}};
+   uint32_t n=0;
+   assert(!images(eyes.handle,0,&n,NULL) && n==2 && !gen_calls);
+   bad_image_type=1;
+   assert(images(eyes.handle,2,&n,(void*)im)==XR_ERROR_RUNTIME_FAILURE && !gen_calls && !eyes.count);
+   bad_image_type=0;
+   assert(!images(eyes.handle,2,&n,(void*)im) && im[1].image==101 && gen_calls==1 && generated==2);
+   assert(!images(eyes.handle,2,&n,(void*)im) && im[0].image==100 && im[1].image==101 && gen_calls==1);
+   eyes.pending=1; eyes.queue[0]=1;
+   assert(!release_eye(eyes.handle,NULL) && !eyes.pending && copies==2);
+   XrCompositionLayerProjectionView v[2]={0};
+   for (int i=0;i<2;i++) {
+      v[i].subImage.swapchain=eyes.handle;
+      v[i].subImage.imageArrayIndex=i;
+      v[i].subImage.imageRect.offset.x=5;
+      v[i].subImage.imageRect.extent.width=512;
+      v[i].subImage.imageRect.extent.height=608;
+   }
+   XrCompositionLayerProjection p={.type=XR_TYPE_COMPOSITION_LAYER_PROJECTION,.viewCount=2,.views=v};
+   XrCompositionLayerBaseHeader quad={.type=XR_TYPE_COMPOSITION_LAYER_QUAD};
+   const XrCompositionLayerBaseHeader *layers[]={(void*)&p,&quad};
+   XrFrameEndInfo info={.layerCount=2,.layers=layers};
+   assert(!frame(NULL,&info) && v[1].subImage.imageArrayIndex==1 && v[1].subImage.imageRect.offset.x==5);
+   v[0].subImage.imageRect.offset.x=1024;
+   assert(frame(NULL,&info)==XR_ERROR_VALIDATION_FAILURE);
+   v[0].subImage.imageRect.offset.x=5;
+   next_frame=mock_frame_one;
+   p.viewCount=1; v[0].subImage.imageArrayIndex=1;
+   assert(!frame(NULL,&info) && v[0].subImage.imageArrayIndex==1 && v[0].subImage.imageRect.offset.x==5);
+   p.viewCount=2; next_frame=mock_frame;
+   /* create packs RGBA8 stereo into one wide sRGB texture; destroy clears both */
+   pack_eyes=1; memset(&eyes,0,sizeof eyes); plain_count=0;
+   next_swapchain=mock_swapchain; next_acquire=mock_acquire; next_delete=mock_delete;
+   XrSwapchainCreateInfo ci={.type=XR_TYPE_SWAPCHAIN_CREATE_INFO,.width=1024,.height=1216,
+      .format=GL_RGBA8,.sampleCount=1,.faceCount=1,.mipCount=1,.arraySize=2};
+   XrSwapchain sc=0;
+   assert(!create_swapchain(NULL,&ci,&sc) && sc==(XrSwapchain)3);
+   assert(eyes.handle==(XrSwapchain)3 && eyes.width==1024 && eyes.height==1216);
+   assert(plain_count==1 && plain[0]==(XrSwapchain)3);
+   assert(!images(eyes.handle,2,&n,(void*)im) && im[0].image==100 && im[1].image==101);
+   plain[plain_count++]=(XrSwapchain)99;
+   delete_fail=1; assert(delete_eye(eyes.handle)==XR_ERROR_RUNTIME_FAILURE && eyes.handle==(XrSwapchain)3 && plain_count==2);
+   delete_fail=0; assert(!delete_eye(eyes.handle) && !eyes.handle && !eyes.count && plain_count==1 && plain[0]==(XrSwapchain)99);
+   assert(deleted==2);
+   pack_eyes=0; plain_count=0; memset(&eyes,0,sizeof eyes);
+   next_swapchain=NULL; next_acquire=NULL; next_delete=NULL;
+   next_images=NULL; next_release=NULL; next_frame=NULL;
+}
 static char seen[4000]; static int spaces_made[8], made, floor_ok = 1, refuse_floor, applied, stopped, live = 1; static float levels[600];
 static CALL f_props(XrInstance i, XrInstanceProperties *o) { (void) i; strcpy(o->runtimeName, "SteamVR/OpenXR"); return 0; }
 static CALL f_space(XrSession s, const XrReferenceSpaceCreateInfo *i, XrSpace *o) { (void) s; int t = i->referenceSpaceType; (void) o;
@@ -51,6 +160,7 @@ static XrResult start(const char *const *names, unsigned n)
 static void pause_ms(int ms) { struct timespec t = { ms / 1000, ms % 1000 * 1000000L }; nanosleep(&t, NULL); }
 int main(void)
 {
+   test_pack();
    /* SteamVR mode: nothing of it is switched on, the rest as before */
    const char *plain_names[] = { "XR_KHR_opengl_es_enable", "XR_EXT_local_floor" };
    assert(!start(plain_names, 2) && !strcmp(seen, "XR_KHR_opengl_es_enable XR_EXT_local_floor "));

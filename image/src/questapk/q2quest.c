@@ -26,7 +26,7 @@
 #include <string.h>
 #include <time.h>
 #include <android/log.h>
-#include <GLES3/gl3.h>
+#include <GLES3/gl32.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_loader_negotiation.h>
 
@@ -427,16 +427,37 @@ static XRAPI_ATTR XrResult XRAPI_CALL get_properties(XrInstance instance, XrInst
    return r;
 }
 
+#include "packed.h"
+
 /* "q2_eye_scale": 0.9 in the manifest, which is mounted into the container; 1 without it */
+static int json_true(const char *text, const char *key)
+{
+   size_t len = strlen(key);
+   for (const char *p = text; (p = strstr(p, key)); p += len) {
+      const char *q = p + len;
+      while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') ++q;
+      if (*q != ':')
+         continue;
+      do ++q; while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n');
+      if (!strncmp(q, "true", 4) &&
+          !((q[4] >= 'a' && q[4] <= 'z') || (q[4] >= 'A' && q[4] <= 'Z') ||
+            (q[4] >= '0' && q[4] <= '9') || q[4] == '_'))
+         return 1;
+   }
+   return 0;
+}
+
 static float read_scale(void)
 {
    char text[4096];
    float scale = 1;
+   pack_eyes = 0;
    FILE *f = fopen("/vendor/etc/openxr/1/api_layers/implicit.d/XrApiLayer_Q2_quest.json", "r");
    if (!f)
       return 1;
    text[fread(text, 1, sizeof text - 1, f)] = 0;
    fclose(f);
+   pack_eyes = json_true(text, "\"q2_pack_eyes\"");
    const char *at = strstr(text, "\"q2_eye_scale\"");
    if (!at || sscanf(at, "\"q2_eye_scale\" : %f", &scale) != 1 || !(scale >= 0.5f && scale <= 1))
       return 1;
@@ -474,7 +495,20 @@ static XRAPI_ATTR XrResult XRAPI_CALL create_swapchain(XrSession session, const 
    }
    if (info->format == GL_RGBA8)
       copy.format = GL_SRGB8_ALPHA8;
+   int packed = pack_eyes && !eyes.handle && next_images && next_release && next_frame && next_delete && next_acquire &&
+                info->arraySize == 2 && info->sampleCount == 1 && info->faceCount == 1 && info->mipCount == 1 &&
+                info->width > 0 && info->width <= 2048 && info->height > 0 &&
+                copy.format == GL_SRGB8_ALPHA8 && !info->createFlags;
+   if (packed) {
+      copy.width *= 2;
+      copy.arraySize = 1;
+   }
    XrResult r = next_swapchain(session, &copy, out);
+   if (packed && XR_SUCCEEDED(r)) {
+      eyes.handle = *out;
+      eyes.width = info->width;
+      eyes.height = info->height;
+   }
    if (XR_SUCCEEDED(r) && info->format == GL_RGBA8 && plain_count < MAX_PLAIN)
       plain[plain_count++] = *out;
    if (found)
@@ -488,6 +522,12 @@ static XRAPI_ATTR XrResult XRAPI_CALL create_swapchain(XrSession session, const 
 static XRAPI_ATTR XrResult XRAPI_CALL acquire_image(XrSwapchain swapchain, const XrSwapchainImageAcquireInfo *info, uint32_t *index)
 {
    XrResult r = next_acquire(swapchain, info, index);
+   if (XR_SUCCEEDED(r) && swapchain == eyes.handle) {
+      if (eyes.pending >= EYE_IMAGES)
+         return XR_ERROR_RUNTIME_FAILURE;
+      eyes.queue[(eyes.head + eyes.pending) % EYE_IMAGES] = *index;
+      ++eyes.pending;
+   }
    if (XR_SUCCEEDED(r) && plain_count) {   /* called on the game's render thread, before it draws */
       int is_plain = 0;
       for (unsigned i = 0; i < plain_count; i++)
@@ -532,6 +572,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL get_proc(XrInstance instance, const char *
       { "xrGetDeviceSampleRateFB", on[PCM], (PFN_xrVoidFunction) sample_rate },
       { "xrApplyHapticFeedback", (on[ENVELOPE] || on[PCM]) && next_haptic && next_stop, (PFN_xrVoidFunction) apply_haptic },
       { "xrStopHapticFeedback", (on[ENVELOPE] || on[PCM]) && next_haptic && next_stop, (PFN_xrVoidFunction) stop_haptic },
+      { "xrEnumerateSwapchainImages", pack_eyes && next_images, (PFN_xrVoidFunction) images },
+      { "xrReleaseSwapchainImage", pack_eyes && next_release, (PFN_xrVoidFunction) release_eye },
+      { "xrEndFrame", pack_eyes && next_frame, (PFN_xrVoidFunction) frame },
+      { "xrDestroySwapchain", pack_eyes && next_delete, (PFN_xrVoidFunction) delete_eye },
       { "xrDestroySession", next_end != NULL, (PFN_xrVoidFunction) destroy_session },
       { "xrDestroyInstance", next_destroy != NULL, (PFN_xrVoidFunction) destroy_instance },
       { "xrUpdateSwapchainFB", next_update != NULL, (PFN_xrVoidFunction) update_swapchain },
@@ -583,6 +627,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL create_instance(const XrInstanceCreateInfo
    next_space = NULL;
    next_views = NULL;
    eye_scale = read_scale();
+   memset(&eyes,0,sizeof eyes);
    plain_count = 0;
    memset(on, 0, sizeof on);
    next_haptic = NULL; next_stop = NULL; next_end = NULL; next_destroy = NULL; next_system = NULL;
@@ -618,6 +663,13 @@ static XRAPI_ATTR XrResult XRAPI_CALL create_instance(const XrInstanceCreateInfo
    free(names);
    if (XR_SUCCEEDED(r)) {
       next_proc(*instance, "xrGetInstanceProperties", (PFN_xrVoidFunction *) &next_properties);
+      next_images = NULL; next_release = NULL; next_frame = NULL; next_delete = NULL;
+      if (pack_eyes) {
+         next_proc(*instance, "xrEnumerateSwapchainImages", (PFN_xrVoidFunction *)&next_images);
+         next_proc(*instance, "xrReleaseSwapchainImage", (PFN_xrVoidFunction *)&next_release);
+         next_proc(*instance, "xrEndFrame", (PFN_xrVoidFunction *)&next_frame);
+         next_proc(*instance, "xrDestroySwapchain", (PFN_xrVoidFunction *)&next_delete);
+      }
       next_proc(*instance, "xrCreateSwapchain", (PFN_xrVoidFunction *) &next_swapchain);
       next_proc(*instance, "xrAcquireSwapchainImage", (PFN_xrVoidFunction *) &next_acquire);
       next_proc(*instance, "xrCreateReferenceSpace", (PFN_xrVoidFunction *) &next_space);
