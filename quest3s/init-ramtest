@@ -72,18 +72,33 @@ ls -lR /sys/class/udc /sys/class/typec /sys/class/drm /sys/class/leds /sys/class
 dmesg > dmesg.txt
 tar czf /tmp/report.tgz -C /tmp report; cd /
 
+# Valve's image has a btrfs feature of Linux 6.1, block-group-tree, that 5.10 can only read. SteamOS's own btrfstune takes it
+# out. Once: the PC keeps the change next to its image.
+writable_disk() {
+  [ $(($(dd if=/dev/nbd0 bs=1 skip=65716 count=1 2>/dev/null | od -An -tu1) & 8)) = 0 ] && return
+  R=/tmp/ro; T=/tmp/bt; mkdir -p $R $T/dev $T/proc $T/sys
+  mount -t btrfs -o ro /dev/nbd0 $R || { L "cannot read the disk"; return; }
+  for f in /usr/bin/btrfstune $(chroot $R ldd /usr/bin/btrfstune | grep -o '/[^ ]*'); do mkdir -p $T${f%/*}; cp -L $R$f $T$f; done
+  umount $R
+  for d in dev proc sys; do mount --bind /$d $T/$d; done
+  chroot $T /usr/bin/btrfstune --convert-from-block-group-tree /dev/nbd0 2>&1 | while read -r l; do L "btrfstune: $l"; done
+  for d in dev proc sys; do umount $T/$d; done; sync
+}
+
 steamos() {
   # Wi-Fi, sound, cameras, video, SyncBoss, when the image has their firmware (--add). q3s-sound.service starts the ADSP.
   if [ -e /lib/firmware/adsp.mdt ]; then
     for m in $(cat /lib/modules/modules.load.late); do insmod /lib/modules/$m || L "$m did not load"; done
     mdev -s
   fi
+  [ -x /bin/qscreen ] && qscreen -r 270 -k > /tmp/qscreen.log 2>&1 &   # the log as text, until the desktop is ready (q2kms)
   ip link set lo up; ip link set usb0 up
   L "SteamOS: waiting for tools/q3s_serve.py on the PC"
   min=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^q3s_minutes=//p')
   q3nbd usb0 10809 ${min:-60} || { L "no disk"; return; }
   kill $TIMER   # q3nbd restarts the headset from here on: when the PC or the cable is gone, or after q3s_minutes
   echo 1 > /proc/sys/kernel/panic_on_oops
+  writable_disk
   rm -f /usr/bin/qscreen /usr/bin/q2logo /usr/bin/q2charge /usr/share/q2modules.tar.gz /usr/share/q2audio.tar.gz   # for the Quest 2
   export _Q2P_DONE=1   # it does not ask whether the power button or a charger started the headset
   exec sh /init.q2

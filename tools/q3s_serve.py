@@ -140,8 +140,8 @@ def main():
     try:
         while answer(disk, link):
             pass
-    except ConnectionError:
-        pass
+    except OSError as e:   # reset, or nothing heard from the headset any more
+        print(e, flush=True)
     disk.flush()
     print(f'{time.strftime("%X")} ended, {disk.count * BLOCK >> 20} MiB of changes', flush=True)
 

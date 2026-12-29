@@ -3,6 +3,13 @@
 # the Quest 2 scripts know that they run on a Quest 3S.
 Q=$NR/opt/q3s; W=$NR/etc/systemd/system; mkdir -p $Q/firmware $Q/modules
 
+# On a disk that cannot be written the port leaves its fix-ups out, and Valve's own hardware services would start.
+[ "$ROOTMODE" = rw ] || fail "Quest 3S: the disk is not writable"
+# Valve's: the USB port's functions (SteamOS's disk hangs on that cable), updates, boot partitions, swap (it would go to the PC).
+# firewalld: suspected of cutting the disk's connection, which is older than its rules.
+for u in usb-gadget.service usb-gadget-init.service usb-gadget.target rauc.service atomupd.service steamos-boot.service \
+         swapfile.service home-swapfile.swap systemd-growfs-root.service firewalld.service; do ln -sf /dev/null $W/$u; done
+
 # Only the services that work here. The rest drives Quest 2 hardware: cameras, SyncBoss, Meta's tracker, power button, CPU
 # numbers of an 8-core chip.
 for l in $W/*.wants/q2-*; do
@@ -26,6 +33,18 @@ fi
 cp -ru /lib/firmware/. $Q/firmware/
 echo /opt/q3s/firmware > /sys/module/firmware_class/parameters/path
 
+# If the disk hangs, no program can be started any more. This one lives in RAM and then tells the serial port why.
+mkdir -p /run/q3s; cp /bin/busybox /lib/ld-musl-aarch64.so.1 /etc/q3s-watch /run/q3s/
+cat > $W/q3s-watch.service <<'UNIT'
+[Unit]
+Description=Quest 3S: says on the serial port why the disk hangs
+DefaultDependencies=no
+[Service]
+ExecStart=/run/q3s/ld-musl-aarch64.so.1 /run/q3s/busybox sh /run/q3s/q3s-watch
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=90
+UNIT
+
 cat > $W/q3s-console.service <<'UNIT'
 [Unit]
 Description=Quest 3S: root shell on the USB serial port
@@ -35,7 +54,7 @@ ExecStart=/usr/bin/agetty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color
 Restart=always
 RestartSec=1
 UNIT
-mkdir -p $W/sysinit.target.wants; ln -sf ../q3s-console.service $W/sysinit.target.wants/
+mkdir -p $W/sysinit.target.wants; ln -sf ../q3s-console.service ../q3s-watch.service $W/sysinit.target.wants/
 # Sound: the DSP plays only for Qualcomm's Android libraries, so a small Android root (--add, /android) holds them.
 if [ -d /android ]; then
   mkdir -p $Q/android; cp -a /android/. $Q/android/; cp /etc/q3s-sound $Q/sound; chmod 755 $Q/sound
@@ -53,4 +72,4 @@ UNIT
   ln -sf ../q3s-sound.service $W/multi-user.target.wants/
 fi
 log "Quest 3S: $(ls $W/*.wants | grep -c '^q[23]') services, drivers in /opt/q3s/modules"
-kill $CONSOLE; pkill getty; pkill bash   # the console of the boot image; q3s-console takes over
+kill $CONSOLE; pkill getty; pkill -9 bash   # the console of the boot image; q3s-console takes over
