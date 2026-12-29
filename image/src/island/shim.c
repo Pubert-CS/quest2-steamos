@@ -245,9 +245,17 @@ int sched_setaffinity(int pid, unsigned long size, const void *mask)
 // exact expected instructions and the exact error text are found at the expected places (= the same engine build
 // that was analysed); any other build is left untouched and logged.
 int open(const char *, int, ...); long read(int, void *, size_t); int close(int);
+#ifdef Q3S   /* the same place in the Quest 3S engine of Quest OS 4183210031400610 */
+#define TE_CALL 0x9a1820UL
+#define TE_TEST 0x9a1824UL
+#define TE_CODE 0x360010a0u
+#define TE_MSG  0xde6e9UL
+#else
 #define TE_CALL 0x8d5e40UL   /* blr x8          (calls the priority callback)            */
 #define TE_TEST 0x8d5e44UL   /* tbz w0,#0,fail  (callback said "no" -> abort path)        */
+#define TE_CODE 0x36000480u
 #define TE_MSG  0xa8111UL    /* "Failed to set thread priority for thread type ..."       */
+#endif
 static int te_state, te_tries;   /* 0 = not found yet, 1 = patched, 2 = different build / gave up */
 static unsigned long hexval(const char **p) { unsigned long v = 0; for (;;) { char c = **p; int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; if (d < 0) return v; v = v * 16 + d; (*p)++; } }
 static unsigned long te_base, te_xlo[8], te_xhi[8]; static int te_nx;
@@ -291,7 +299,7 @@ static void te_patch(void)
 	const char *got = (const char *)(base + TE_MSG);
 	for (int i = 0; want[i]; i++) if (got[i] != want[i]) { emit(5, "q2engine", "engine build differs (message) - not patched"); return; }
 	volatile unsigned *ins = (volatile unsigned *)(base + TE_TEST);
-	if (*(volatile unsigned *)(base + TE_CALL) != 0xd63f0100u || *ins != 0x36000480u) { emit(5, "q2engine", "engine build differs (code) - not patched"); return; }
+	if (*(volatile unsigned *)(base + TE_CALL) != 0xd63f0100u || *ins != TE_CODE) { emit(5, "q2engine", "engine build differs (code) - not patched"); return; }
 	unsigned long pg = (base + TE_TEST) & ~0xfffUL;
 	long mr = sys3(226, pg, 0x1000, 7);
 	if (mr < 0) { emit(5, "q2engine", "could not make the page writable - not patched"); return; }
@@ -332,3 +340,46 @@ q2nh_t *native_handle_clone(const q2nh_t *h)
 	for (int i = 0; i < h->numInts; i++) c->data[h->numFds + i] = h->data[h->numFds + i];
 	return c;
 }
+
+#ifdef Q3S
+// --- FIRMWARE BLOCK, Quest 3S (build with -DQ3S) ---
+// The sensors service imports only the first one (and syncboss_input_update_firmware above); the others are for whatever else may ask.
+#define REFUSE(f) long f(void) { return blocked(#f); }
+REFUSE(syncboss_input_unpair) REFUSE(syncboss_update_firmware) REFUSE(syncboss_reset_to_spl) REFUSE(syncboss_fwupdate_unlock)
+REFUSE(syncboss_write_provisioning_data) REFUSE(syncboss_hal_display_edp_bridge_update) REFUSE(syncboss_fpga_erase_flash)
+REFUSE(syncboss_fpga_prepare_write_flash) REFUSE(syncboss_fpga_prepare_write_sram) REFUSE(syncboss_fpga_complete_write_sram)
+REFUSE(syncboss_fpga_write) REFUSE(syncboss_fpga_reprogram) REFUSE(syncboss_fpga_control)
+// Every packet to the SyncBoss chip, the camera FPGA and the controllers leaves libsyncboss.so in one write() to /dev/syncboss0:
+// type, sequence number, length, data. The kernel passes all of them on, so the ones that change firmware, keys or pairing stop here.
+int mcu_change(const unsigned char *p, size_t n)
+{
+	switch (n ? p[0] : 0) {
+	case 0xbf: case 0xc3: case 0xc4: case 0xc5:          // unlock updates, write, prepare, restart into the updater
+	case 0x58: case 0x3d: case 0x6b: case 0xd1: return 1; // display bridge update, FPGA power and mode, factory mode, unpair
+	case 0xfb: return n < 7 || (p[6] != 0x03 && p[6] != 0x12 && p[6] != 0x20);   // FPGA: only read flash, read state, calibrate
+	case 3:                                              // "set data": the command is the first data byte
+		switch (n > 3 ? p[3] : 0) {
+		case 0xc3: case 0x86: case 0x27:                  // write firmware, provisioning data, debug shell
+		case 0x19: case 0x1a: case 0xe3: case 0xfd: return 1; // factory calibration of the controls, pairing keys
+		case 0x8f: case 0xe2: return n > 23 && (p[23] == 0x21 || p[23] == 0x23);   // to a controller: prepare update, update data
+		}
+	}
+	return 0;
+}
+long write(int fd, const void *b, size_t n)
+{
+	if (mcu_change(b, n)) {
+		static const char dev[] = "/dev/syncboss0", hex[] = "0123456789abcdef"; const unsigned char *p = b;
+		char l[32] = "/proc/self/fd/", to[sizeof dev] = ""; int k = 14; numout(l, &k, fd); l[k] = 0;
+		long r = sys4(78, -100, (long)l, (long)to, sizeof to);   // readlinkat
+		if (r < 0 || (r == sizeof dev - 1 && !scmp(to, dev))) {
+			char m[] = "syncboss packet .. .."; m[16] = hex[p[0] >> 4]; m[17] = hex[p[0] & 15];
+			if (n > 3) { m[19] = hex[p[3] >> 4]; m[20] = hex[p[3] & 15]; }
+			blocked(m); *__errno() = 1; return -1;             // EPERM
+		}
+	}
+	long r = sys3(64, fd, (long)b, (long)n);
+	if (r < 0) { *__errno() = (int)-r; return -1; }
+	return r;
+}
+#endif

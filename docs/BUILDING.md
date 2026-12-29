@@ -56,6 +56,20 @@ What it does:
 - `image/build.sh` (and `repack-init` when run on a release's `boot_steamos.img` / `boot_steamos_usb.img`) packs `image/src/island/q2island.sh`, `image/src/island/q2island-inner.sh` and the matching `q2islandhost` from `image/src/island/host.c` **together**, alongside `driver_q2hmd.so` and `libq2vrdisplay.so`. Single-controller announcement (each controller announced as it connects) and the one-time 60 s head-pose tracker restart (`desk-430`) are in this set, so those three tracker files must ship together.
 - `tools/package_main_210.py` (and `repack-init`'s `main_210_boot_steamos.img` built from `final_prod_210_v14_*_boot_steamos.img`) deliberately **keeps the `v14` tracker scripts and `q2islandhost` from `island_fix_2_10_rev2/v14/` byte for byte** and only replaces `init`, `usr/share/q2vr/driver_q2hmd.so`, `usr/share/q2vr/libq2vrdisplay.so` (driver and display layer always use the same lens model) and the pose reader `usr/share/q2vr/island/q2metapose`. It also adds the slot repair (`sbin/q2gptfix_boot_a`), because `fastboot flash boot_a` clears the slot's priority. It verifies this after packing. Do not copy `image/src/island/` scripts or `q2islandhost` into a `v14` 2.10 image.
 
+## Quest 3S: Meta's tracking test
+
+Two small programs, built with the Android NDK (its `clang`), then the archive. `<firmware>` is the extracted Quest OS firmware. The archive holds Meta's and Qualcomm's files: keep it out of git and off the internet.
+
+```
+F="--target=aarch64-linux-android30 -O2 -w -DQ3S -nostdlib -fuse-ld=lld -Wl,-z,max-page-size=4096"
+S="-Limage/src/island/stub -l:libc.so -l:libdl.so"
+clang $F -fPIC -shared -Wl,-soname,libq2island.so -Wl,--hash-style=both -o libq2island.so image/src/island/shim.c $S
+clang $F -fPIE -pie -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now -Wl,--hash-style=gnu -o q2islandhost island_fix_2_10_rev2/v14/host.c $S
+python -I quest3s/pack_island.py <firmware> libq2island.so q2islandhost q3s-meta.tar.gz
+```
+
+What to do with it on the headset: "Meta's tracking" in `docs/Quest3S-Drivers.md`.
+
 ## The base image
 
 `boot_steamos_desk204_phaseb4_caps_mmu.img` is a boot image from an earlier stage of the project. It stays frozen so builds start from the same point. It provides:

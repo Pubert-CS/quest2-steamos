@@ -16,13 +16,15 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | `quest3s/hardware.sh`, `sound.sh`, `q3stone.c` | Start battery, Wi-Fi and Bluetooth; the speakers |
 | `quest3s/q3nbd.c`, `tools/q3s_serve.py` | The disk from the PC, and the headset's log into `quest3s/logs/` |
 | `quest3s/remote.py`, `tools/q3s_remote.py` | The headset's desktop in a window on the PC, with mouse and keyboard |
+| `quest3s/pack_island.py`, `quest3s/island-inner.sh` | Meta's tracking services: the archive with their files, and a 75 s test. Not run on the headset yet |
 | `tools/test_quest3s.py` | Checks all of it without a headset |
 
 ## Next steps
 
-1. Meta's tracking services for the 3S (head tracking, cameras): review, merge, a 75 s test. Measure the desktop's frame rate again once Steam is signed in, and with a game.
+1. Meta's tracking services: copy the calibration files, run the 75 s test ("Meta's tracking" in `docs/Quest3S-Drivers.md`). First question: do the cameras give pictures without the TrustZone app `sensorlock`? Then a mode that keeps running, with a kernel that has the packet block of `q3s-no-mcu-flashing.patch`.
+   Measure the desktop's frame rate again once Steam is signed in, and with a game.
 2. Pack a new image and start it: `quest3s/hardware.sh` now switches Bluetooth's half off before Wi-Fi connects. Done by hand it worked; a start with it has not been seen.
-3. Run `quest3s/light.py` and the encoder part of `quest3s/q3video.c`.
+3. Lens slider, see 4; buttons: press them; the GPU at 690 MHz under load.
 4. Lens distance: Meta reads the slider from `in_magn_z_raw` of the `ak09973` and draws a line through three points, `/persist/IPD_{MIN,MID,MAX}{,_ADC}`, made for each headset. Its built-in points (300, 512, 800) do not fit the 3S, which reads about 5900. Until then the picture uses a fixed 63 mm; the middle of Meta's range is 63.4 mm.
 5. The owner signs in to Steam, then a game. gamescope on the panel, cameras, buttons, controllers, SteamVR.
 

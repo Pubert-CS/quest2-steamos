@@ -232,7 +232,22 @@ def test_loop():
     assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
-test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_log(); test_remote(); test_loop()
+def test_island():
+    """The tracking test stops for firmware images on the disk and for messages about updates, and for nothing else."""
+    s = open(os.path.join(R, "quest3s", "island-inner.sh"), encoding="utf-8").read()
+    names, said, kernel = (re.compile(re.search(x, s, re.M)[1], re.I) for x in (r"/opt/q3s/firmware \| grep -iE '(.*?)'", "^FWPAT='(.*)'", "^KPAT='(.*)'"))
+    for n in ("syncboss.bin", "syncboss-app.bin", "syncboss-unwind.bin", "ruby_archive.bin", "coulee_archive.tar", "unwind-elk-app.bin", "ovrfwupdate64.mbn"):
+        assert names.search("/opt/q3s/firmware/" + n), n
+    for n in ("odm/lib64/libsyncboss.so", "odm/etc/input_tracking/runtime/panther/ruby/release/model.ptl"):
+        assert not names.search("/opt/q3s/meta/" + n), n
+    for t in ("Q2ISLAND-BLOCKED-FW: refused syncboss packet 03 c3", "Update firmware for 0011 size: 5", "Controller 1 SPL version mismatch."):
+        assert said.search(t), t
+    for t in ("IPE UpdateFirmwareData failed.", "ABI version mismatch detected", "vendor.syncbosshal.fw_update_complete=true"):
+        assert not said.search(t), t
+    assert kernel.search("meta_swd spi0.0:swd@0: x") and not kernel.search("CAM swdog bark")
+
+
+test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_log(); test_remote(); test_loop(); test_island()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}

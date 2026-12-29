@@ -40,7 +40,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Light sensor | Partly | It answers 50 of 50 reads and says it is a VD6283 (0x70, 0xBD). `quest3s/light.py` measures the light, not run yet | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
-| Head tracking (6DoF) | Not tested | Meta's tracking services, as on the Quest 2 | |
+| Head tracking (6DoF) | Not tested | Meta's tracking services, as on the Quest 2; the test is written, see "Meta's tracking" | `quest3s/island-inner.sh`, `quest3s/pack_island.py` |
 
 ## SteamOS
 
@@ -55,6 +55,39 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 ## Names
 
 On the 3S everything the port calls `q2...` is called `q3s...` (`q2steam` is `q3ssteam`, `/var/lib/q2` is `/var/lib/q3s`), and "Quest 2" in its texts is "Quest 3S". `rename()` in `quest3s/pack_ramtest.py` does it while it packs the image, so the port's files in this repository stay as they are for the Quest 2. A name stays `q2` when a compiled program contains it (`/opt/q2...`, `/dev/shm/q2...`, four files in `/run`, the driver `q2hmd`, the layer `q2vrdisplay`), when it marks or backs up a file of SteamOS that the port changed (`.q2orig`, `# q2:`, `# Quest 2 port`), and in capitals (`Q2VR_LAYER`). `/var/lib/q2`, `/var/log/q2` and `/usr/share/q2vr` are links to the new folders, for the same programs. A disk with the old names is moved over at its first start. An image from before the rename must not be started on that disk afterwards: both sets of services would run.
+
+## Meta's tracking
+
+Not run on the headset yet. `quest3s/pack_island.py` packs 417 files of the headset's own firmware (270 MB, 111 MB packed) with the test script; how to build it: `docs/BUILDING.md`. On the headset:
+
+```
+mkdir -p /opt/q3s/meta && tar -xzf q3s-meta.tar.gz -C /opt/q3s/meta
+bash /opt/q3s/meta/island-inner.sh
+```
+
+It runs for 75 s, stops everything and leaves its logs in `/var/log/q3s/island-<date>`; `run.txt` ends with the results. There is no mode that keeps running yet.
+
+**Calibration.** Copy these files, one by one and read-only, from the headset's `/persist` to the same place under `/opt/q3s/persist`. Nothing from `/persist/data` or `/persist/certificates`: those hold keys.
+
+- `calibration/`: `camera_calibration.json`, `imu_calibration.json`, `rgb_calibration.json`, `af_calibration.json`; if there: `dtof_calibration.bin`, `proj_backscatter_limits.txt`, `online/online_calibration.json`
+- `pulsar/pulsar_host_address.bin`, if there
+- `IPD_MIN`, `IPD_MID`, `IPD_MAX`, `IPD_MIN_ADC`, `IPD_MID_ADC`, `IPD_MAX_ADC`
+
+**Do pictures arrive?** The driver's "Success" lines prove nothing. In `run.txt`, "camera receivers with pictures" lists the interrupts of `csid`/`ife` that grew between 30 s and 60 s. Each camera has its own receiver (a colour camera can take two), so four tracking cameras need at least four lines. A camera without pictures is named in `sensors.log`: `Camera <number> streaming stalled: no first frame received`. Cameras 0-3 are for tracking (front left, front right, side left, side right), 4 and 5 in colour.
+
+**What could change a chip's firmware, and what stops it.** The preload library is `image/src/island/shim.c`, built with `-DQ3S`. A message about an update kills everything at once.
+
+| Way | Stopped by |
+| --- | --- |
+| `swd/update_firmware` and the other files of that folder (only `hotplugd` uses them) | kernel patch; `/dev/null` over the files; `/sys` read-only; `hotplugd` and the images not packed |
+| `hotplugd`, `fw_init`, `board_init`, `flashswap.sh`, charger and maintenance updaters | not packed, not in the HAL lists; the test refuses to start when one is on the disk |
+| `updateFirmware` for controllers (the sensors service calls `syncboss_input_update_firmware`) | preload library: function refused, packets refused; images not there |
+| `syncboss_update_firmware`, `reset_to_spl`, `fwupdate_unlock`, the three forced controller updates, FPGA flash, display bridge | the same |
+| Packets written to `/dev/syncboss0` directly: unlock, prepare, write, restart into the updater, controller registers 0x21 and 0x23, FPGA writes, debug shell, provisioning, pairing keys | **preload library only** (`mcu_change()`). The kernel passes every packet on, so a program outside the test is not stopped |
+| `vendor.syncbosshal.fw_update_complete`, `persist.vendor.syncbosshal.disable_fw_version_check` | set to "nothing to update" and "check"; with a wrong version the service stops, it does not update |
+| `/dev/ttyACM0` (second way to a SyncBoss), backlight chip (`bootload`) | not among the sandbox's device files; `/sys` read-only |
+
+**Known risk.** All six cameras get their 2.9 V through a switch (GPIO 7, says the device tree) that belongs to the TrustZone app `sensorlock`, like the microphones. If it is off without that app, no camera gives a picture, and this port does not start that app.
 
 ## Drivers left out on purpose
 
@@ -73,7 +106,7 @@ On the 3S everything the port calls `q2...` is called `q3s...` (`q2steam` is `q3
 | --- | --- | --- |
 | `config/quest3s.fragment` | What systemd and SteamOS need; no LTO; network block device; game controllers | Boots; the disk from the PC works, game controllers not tried |
 | `q3s-dmabuf-sync-file.patch` | Linux 6.0's sync-file calls, which gamescope and Vulkan windows use | Yes |
-| `q3s-no-mcu-flashing.patch` | Refuses firmware updates of the SyncBoss and the controllers | No |
+| `q3s-no-mcu-flashing.patch` | Refuses firmware updates of the SyncBoss over its debug wires (SWD). It does not stop updates sent as packets through `/dev/syncboss0`: see "Meta's tracking" | No |
 | `q3s-bluetooth-qca6490.patch` | Bluetooth setup in the newer chips' format | Yes |
 | `q3s-ncm-lost-timer.patch` | The USB network lost its last packets under load, and SteamOS's disk hung | No, `qmult` 50 avoids it until then |
 

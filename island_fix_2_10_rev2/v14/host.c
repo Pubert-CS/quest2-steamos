@@ -159,6 +159,11 @@ static AIBinder_Class *ctClass;
 static AIBinder *(*check)(const char *);
 static int (*pos)(const AParcel *);
 static int (*seek)(AParcel *,int);
+#ifdef Q3S        // built with -DQ3S for the Quest 3S
+#define MODEL 2   // RUBY
+#else
+#define MODEL 0   // JEDI
+#endif
 static int report(struct ctl *c) {
     int idx=(int)(c-C);
     if (idx<0 || idx>=2 || evfd[idx][1]<0 || !c->id || !c->serial[0]) return -1;
@@ -174,7 +179,7 @@ static int report(struct ctl *c) {
     r|=Wstr(a,"0x08",4);
     r|=Wstr(a,c->serial,(int)__builtin_strlen(c->serial));
     r|=Wstr(a,"",0);
-    r|=Wi32(a,100); r|=Wi32(a,1); r|=Wi32(a,0); r|=Wi32(a,0); // CONNECTED_ACTIVE, JEDI, detached
+    r|=Wi32(a,100); r|=Wi32(a,1); r|=Wi32(a,MODEL); r|=Wi32(a,0); // CONNECTED_ACTIVE, model, detached
     int end=pos(a);
     r|=seek(a,start); r|=Wi32(a,end-start); r|=seek(a,end);
     r|=Wpfd(a,evfd[idx][1]);
@@ -260,6 +265,9 @@ __attribute__((used)) int q2main(int argc, char **argv)
 	dprintf(1, "addService permission: %d\n", SMadd(Bnew(permCls, 0), "permission"));
 	AIBinder_Class *ribCls = Cdef("oculus.internal.IRuntimeIpcBroker", noc, nod, ribTx);
 	dprintf(1, "addService RuntimeIpcBroker: %d\n", SMadd(Bnew(ribCls, 0), "RuntimeIpcBroker"));
+#ifdef Q3S   // here the libraries ask for it under this name
+	dprintf(1, "addService IRuntimeIpcBroker: %d\n", SMadd(Bnew(ribCls, 0), "oculus.internal.IRuntimeIpcBroker/default"));
+#endif
     // On 52371960023100150, the tracking process publishes its own domain gate.
     // One-way, empty parcels. Method 2 enters standby, then method 1 starts tracking.
     G(pos,"AParcel_getDataPosition"); G(seek,"AParcel_setDataPosition");
