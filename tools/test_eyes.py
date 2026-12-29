@@ -10,9 +10,9 @@ for f in ('image/src/hmd/driver_q2hmd.cpp', 'q1_on_q2/src/driver_q2hmd_q1.cpp', 
     px = [(centre - d) / 2 / (0.06018085 / 1832) for d in iad]
     assert all(abs(a - b) < 1 for a, b in zip(px, (82, 6, -70))), (f, px)      # vendor.display.cac_ipd_adjust_0..2
 init = open('image/src/init/init', encoding='utf-8').read()
-if os.name == 'posix':
+if shutil.which('sh'):
     fragment = init[init.index('LEFT_LOWER=0'):init.index('L "speed: render scale')]
-    for path in ('/proc/cmdline', '/proc/device-tree/model', '/run/q2-left-lower', '/var/lib/q2/eyeswap'):
+    for path in ('/proc/cmdline', '/proc/device-tree/model', '/run/q2-left-lower', '/var/lib/q2/eyeswap', '/opt/q3s'):
         fragment = fragment.replace(path, './' + os.path.basename(path))
     with tempfile.TemporaryDirectory() as tmp:
         for hw, model, override, expected in [
@@ -21,7 +21,10 @@ if os.name == 'posix':
             ('hollywood', 'Hollywood', '1', '1'),
             ('hollywood', 'Other', '', '0'),
             ('hollywood2', 'Hollywood', '', '0'),
+            ('anorak', 'panther', '', '1'),   # Quest 3S: the last ones, its folder stays
+            ('anorak', 'panther', '0', '0'),
         ]:
+            if model == 'panther': os.makedirs(tmp + '/q3s', exist_ok=True)
             with open(tmp + '/cmdline', 'w') as f: f.write('androidboot.hardware=' + hw)
             with open(tmp + '/model', 'wb') as f: f.write(model.encode() + b'\0')
             with open(tmp + '/eyeswap', 'w') as f: f.write(override)

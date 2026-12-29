@@ -2,7 +2,7 @@
  * qscreen - put text on the Quest 2 display from userspace (no fbdev, no kernel rebuild).
  *
  * Talks to the downstream msm_drm/SDE driver through /dev/dri/card0 with raw DRM ioctls:
- * dumb buffer -> framebuffer -> legacy SETCRTC on the DSI connector, then renders text
+ * dumb buffer -> framebuffer -> two planes (or legacy SETCRTC) on the DSI connector, then renders text
  * (ANSI escapes stripped) into the buffer, once for each eye half of the panel.
  *
  *   qscreen -l            list connectors/modes and exit
@@ -267,6 +267,56 @@ static void dump_modes(const struct drm_mode_modeinfo *m, int n)
 
 static void *xcalloc(size_t n, size_t sz) { void *p = calloc(n ? n : 1, sz); if (!p) { perror("calloc"); exit(1); } return p; }
 
+#ifndef QS_FAKE
+static uint32_t prop_id(uint32_t obj, uint32_t type, const char *name)
+{
+	uint32_t ids[256]; uint64_t vals[256];
+	struct drm_mode_obj_get_properties g = { .props_ptr = (uintptr_t)ids, .prop_values_ptr = (uintptr_t)vals,
+		.count_props = 256, .obj_id = obj, .obj_type = type };
+	if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &g) < 0) return 0;
+	for (uint32_t i = 0; i < g.count_props && i < 256; i++) {
+		struct drm_mode_get_property p = { .prop_id = ids[i] };
+		if (!xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &p) && !strcmp(p.name, name)) return ids[i];
+	}
+	return 0;
+}
+
+/* Left and right half of the buffer on a plane each, like Meta's recovery. One plane is one display pipe at about 1 pixel
+ * per clock, too slow for 1920 pixels per line at 90 Hz: it underruns, and with DSC that scrambles the whole picture. */
+static int set_split(uint32_t conn, uint32_t crtc, uint32_t crtc_bit, uint32_t fb_id, struct drm_mode_modeinfo *mode)
+{
+	struct drm_set_client_cap cap = { DRM_CLIENT_CAP_ATOMIC, 1 };
+	struct drm_mode_create_blob blob = { .data = (uintptr_t)mode, .length = sizeof *mode };
+	uint32_t pl[64], objs[4] = { conn, crtc }, cnt[4] = { 1, 2, 11, 11 }, ids[25], n = 0, np = 2;
+	uint64_t vals[25];
+	struct drm_mode_get_plane_res pr = { .plane_id_ptr = (uintptr_t)pl, .count_planes = 64 };
+	if (xioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, &cap) < 0 || xioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0 ||
+	    xioctl(fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob) < 0) return -1;
+	for (uint32_t i = 0; i < pr.count_planes && i < 64 && np < 4; i++) {
+		struct drm_mode_get_plane g = { .plane_id = pl[i] };
+		if (!xioctl(fd, DRM_IOCTL_MODE_GETPLANE, &g) && (g.possible_crtcs & crtc_bit)) objs[np++] = pl[i];
+	}
+	if (np < 4) { errno = ENODEV; return -1; }
+#define P(obj, type, name, val) (ids[n] = prop_id(obj, DRM_MODE_OBJECT_##type, name), vals[n++] = (val))
+	P(conn, CONNECTOR, "CRTC_ID", crtc);
+	P(crtc, CRTC, "MODE_ID", blob.blob_id); P(crtc, CRTC, "ACTIVE", 1);
+	for (int i = 0; i < 2; i++) {
+		uint32_t o = objs[2 + i], w = W / 2, x = i * w;
+		P(o, PLANE, "FB_ID", fb_id); P(o, PLANE, "CRTC_ID", crtc); P(o, PLANE, "zpos", 0);
+		P(o, PLANE, "SRC_X", (uint64_t)x << 16); P(o, PLANE, "SRC_Y", 0);
+		P(o, PLANE, "SRC_W", (uint64_t)w << 16); P(o, PLANE, "SRC_H", (uint64_t)H << 16);
+		P(o, PLANE, "CRTC_X", x); P(o, PLANE, "CRTC_Y", 0); P(o, PLANE, "CRTC_W", w); P(o, PLANE, "CRTC_H", H);
+	}
+#undef P
+	for (uint32_t i = 0; i < n; i++) if (!ids[i]) { errno = ENOENT; return -1; }
+	struct drm_mode_atomic at = { .flags = DRM_MODE_ATOMIC_ALLOW_MODESET, .count_objs = 4, .objs_ptr = (uintptr_t)objs,
+		.count_props_ptr = (uintptr_t)cnt, .props_ptr = (uintptr_t)ids, .prop_values_ptr = (uintptr_t)vals };
+	if (xioctl(fd, DRM_IOCTL_MODE_ATOMIC, &at) < 0) return -1;
+	fprintf(stderr, "qscreen: planes %u (left half) and %u (right half)\n", objs[2], objs[3]);
+	return 0;
+}
+#endif
+
 struct fmt_try { const char *name; uint32_t fourcc; int swap; };
 static const struct fmt_try fmts[] = {
 	{ "xrgb", DRM_FORMAT_XRGB8888, 0 }, { "argb", DRM_FORMAT_ARGB8888, 0 },
@@ -419,7 +469,7 @@ have_fb:
 	grid_clear();
 	if (test) {
 		char line[128];
-		feeds("QUEST 2 DISPLAY TEST CARD\n");
+		feeds("QUEST DISPLAY TEST CARD\n");
 		snprintf(line, sizeof line, "panel %ux%u  text rotation %d  scale %d\n", W, H, rot, scale);
 		feeds(line);
 		feeds("Physical edge bands: TOP red, BOTTOM blue,\n");
@@ -448,12 +498,24 @@ have_fb:
 		sc.crtc_id = crtc_id; sc.fb_id = f2.fb_id; sc.mode_valid = 1; sc.mode = mode;
 		swap_rb = fmts[i].swap;
 		paint(); /* repaint with this format's channel order */
-		if (xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &sc) < 0) {
+		int crtc_idx = 0;
+		while (crtcs[crtc_idx] != crtc_id) crtc_idx++;
+		int bad = set_split(conn_id, crtc_id, 1u << crtc_idx, f2.fb_id, &sc.mode) < 0;
+		if (bad) {
+			fprintf(stderr, "qscreen: two planes: %s, trying one\n", strerror(errno));
+			bad = xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &sc) < 0;
+		}
+		if (bad && errno == EINVAL) {
+			/* Quest 3S (5.10): asking for exactly the mode the bootloader left counts as "no change" and the CRTC is never enabled */
+			strcpy(sc.mode.name, "qscreen");
+			bad = xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &sc) < 0;
+		}
+		if (bad) {
 			fprintf(stderr, "qscreen: SETCRTC with %s failed: %s\n", fmts[i].name, strerror(errno));
 			xioctl(fd, DRM_IOCTL_MODE_RMFB, &f2.fb_id);
 			continue;
 		}
-		fprintf(stderr, "qscreen: SETCRTC ok, format %s, fb %u\n", fmts[i].name, f2.fb_id);
+		fprintf(stderr, "qscreen: picture on, format %s, fb %u\n", fmts[i].name, f2.fb_id);
 		ok = 1;
 	}
 	if (!ok) { fprintf(stderr, "qscreen: could not set the mode (see dmesg for sde/dsi messages)\n"); return 1; }

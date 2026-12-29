@@ -21,7 +21,12 @@ static st_t (*Ri32)(const AParcel *, int *); static st_t (*Ri64)(const AParcel *
 static int (*Bassoc)(AIBinder *, const AIBinder_Class *); static st_t (*Bprep)(AIBinder *, AParcel **);
 static st_t (*Btrans)(AIBinder *, unsigned, AParcel **, AParcel **, unsigned); static void (*Pdel)(AParcel *); static void (*Binc)(AIBinder *);
 static AIBinder_Class *pmClientCls, *statusCbCls;
-struct ctl { u64 id; char sid[20], serial[24], fw[16]; int type; } C[2]; static int NC;
+#ifdef Q3S   // Quest OS on the Quest 3S counts 0 = right, 1 = left
+#define HAND(t) ((t) ? "left" : "right")
+#else
+#define HAND(t) ((t) ? "right" : "left")
+#endif
+struct ctl { u64 id; char sid[20], serial[24], fw[16], hw[8]; int type; } C[2]; static int NC;
 static int evfd[2][2] = { { -1, -1 }, { -1, -1 } };
 static void *noc(void *a) { return a; } static void nod(void *a) { (void)a; }
 static st_t dummyTx(AIBinder *b, unsigned c, const AParcel *i, AParcel *o) { (void)b; (void)c; (void)i; (void)o; return 0; }
@@ -147,6 +152,8 @@ static void parse(const char *s, struct ctl *c, int type)
 	int k = 0; c->id = 0; while (hx(*s) >= 0 && k < 16) { c->sid[k++] = *s; c->id = c->id * 16 + hx(*s); s++; } c->sid[k] = 0;
 	if (*s == ':') s++; k = 0; while (*s && *s != ':' && k < 23) c->serial[k++] = *s++; c->serial[k] = 0;
 	if (*s == ':') s++; k = 0; while (*s && *s != ':' && k < 15) c->fw[k++] = *s++; c->fw[k] = 0;
+	if (*s == ':') s++; k = 0; while (*s && *s != ':' && k < 7) c->hw[k++] = *s++; c->hw[k] = 0;
+	if (!k) __builtin_memcpy(c->hw, "0x08", 5);
 	c->type = type;
 }
 // desk-251e: tell the tracker a controller is now paired + connected - IRemoteServiceStatusCallback::onStatus(int
@@ -159,6 +166,13 @@ static AIBinder_Class *ctClass;
 static AIBinder *(*check)(const char *);
 static int (*pos)(const AParcel *);
 static int (*seek)(AParcel *,int);
+#ifdef Q3S        // built with -DQ3S for the Quest 3S
+#define MODEL 2   // RUBY
+#define IMU "ICM42686"
+#else
+#define MODEL 0   // JEDI
+#define IMU ""
+#endif
 static int report(struct ctl *c) {
     int idx=(int)(c-C);
     if (idx<0 || idx>=2 || evfd[idx][1]<0 || !c->id || !c->serial[0]) return -1;
@@ -171,10 +185,10 @@ static int report(struct ctl *c) {
     int start=pos(a);
     r|=Wi32(a,0); r|=Wi64(a,(i64)c->id);
     r|=Wstr(a,c->fw,(int)__builtin_strlen(c->fw));
-    r|=Wstr(a,"0x08",4);
+    r|=Wstr(a,c->hw,(int)__builtin_strlen(c->hw));
     r|=Wstr(a,c->serial,(int)__builtin_strlen(c->serial));
-    r|=Wstr(a,"",0);
-    r|=Wi32(a,100); r|=Wi32(a,1); r|=Wi32(a,0); r|=Wi32(a,0); // CONNECTED_ACTIVE, JEDI, detached
+    r|=Wstr(a,IMU,sizeof IMU-1);
+    r|=Wi32(a,100); r|=Wi32(a,1); r|=Wi32(a,MODEL); r|=Wi32(a,0); // CONNECTED_ACTIVE, model, detached
     int end=pos(a);
     r|=seek(a,start); r|=Wi32(a,end-start); r|=seek(a,end);
     r|=Wpfd(a,evfd[idx][1]);
@@ -210,7 +224,7 @@ static void check_late(void)
 			if (!have) {
 				parse(p + 2, &C[NC], t);
 				if (socketpair(1, 5 | 02000000, 0, evfd[NC])) { dprintf(1, "socketpair failed\n"); evfd[NC][0] = evfd[NC][1] = -1; }
-				dprintf(1, "controller connected, type %d (%s): %s serial %s fw %s\n", t, t ? "right" : "left", C[NC].sid, C[NC].serial, C[NC].fw);
+				dprintf(1, "controller connected, type %d (%s): %s serial %s fw %s\n", t, HAND(t), C[NC].sid, C[NC].serial, C[NC].fw);
 				NC++; notify(&C[NC - 1]);
 			}
 		}
@@ -245,7 +259,7 @@ __attribute__((used)) int q2main(int argc, char **argv)
 	G(Rbytes, "AParcel_readByteArray"); G(Rstr, "AParcel_readString"); G(Rpfd, "AParcel_readParcelFileDescriptor"); G(Wbinder, "AParcel_writeStrongBinder");
 	G(Sexc, "AStatus_fromExceptionCode"); (void)Sdup;
 	G(Bassoc, "AIBinder_associateClass"); G(Bprep, "AIBinder_prepareTransaction"); G(Btrans, "AIBinder_transact"); G(Pdel, "AParcel_delete"); G(Binc, "AIBinder_incStrong");
-	for (int a = 1; a < argc && a <= 2; a++) if (argv[a][0]) { parse(argv[a], &C[NC], a - 1); dprintf(1, "controller type %d (%s): %s serial %s fw %s\n", a - 1, a == 2 ? "right" : "left", C[NC].sid, C[NC].serial, C[NC].fw); NC++; }
+	for (int a = 1; a < argc && a <= 2; a++) if (argv[a][0]) { parse(argv[a], &C[NC], a - 1); dprintf(1, "controller type %d (%s): %s serial %s fw %s\n", a - 1, HAND(a - 1), C[NC].sid, C[NC].serial, C[NC].fw); NC++; }
 	// desk-251d: AF_UNIX + SOCK_SEQPACKET (+CLOEXEC).  desk-251 passed no socket type -> EINVAL, the fds stayed 0 and
 	// the tracker got this program's stdin as each controller's event channel (and the loop below could block on it)
 	for (int i = 0; i < NC; i++) if (socketpair(1, 5 | 02000000, 0, evfd[i])) { dprintf(1, "socketpair failed\n"); evfd[i][0] = evfd[i][1] = -1; }
@@ -260,6 +274,9 @@ __attribute__((used)) int q2main(int argc, char **argv)
 	dprintf(1, "addService permission: %d\n", SMadd(Bnew(permCls, 0), "permission"));
 	AIBinder_Class *ribCls = Cdef("oculus.internal.IRuntimeIpcBroker", noc, nod, ribTx);
 	dprintf(1, "addService RuntimeIpcBroker: %d\n", SMadd(Bnew(ribCls, 0), "RuntimeIpcBroker"));
+#ifdef Q3S   // here the libraries ask for it under this name
+	dprintf(1, "addService IRuntimeIpcBroker: %d\n", SMadd(Bnew(ribCls, 0), "oculus.internal.IRuntimeIpcBroker/default"));
+#endif
     // On 52371960023100150, the tracking process publishes its own domain gate.
     // One-way, empty parcels. Method 2 enters standby, then method 1 starts tracking.
     G(pos,"AParcel_getDataPosition"); G(seek,"AParcel_setDataPosition");

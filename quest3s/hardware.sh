@@ -1,0 +1,26 @@
+#!/bin/sh
+# /opt/q3s/hardware (q3s-hardware.service): battery, Wi-Fi and Bluetooth.
+for p in /sys/devices/system/cpu/cpufreq/policy*; do echo schedutil > $p/scaling_governor; done   # it starts at full speed, always
+
+# Wi-Fi and Bluetooth are one chip. It starts with Bluetooth's half powered, and then the router does not confirm any of Wi-Fi's
+# messages. Once Wi-Fi has connected with that half off, both work together.
+bt() { for r in /sys/class/rfkill/*; do [ "$(cat $r/name)" != bt_power ] || echo $1 > $r/soft; done; }
+bt 1
+
+# Without this file the driver makes up a new address at every start. Steam ties a saved network to the address, so it never joined
+# again. (The driver's other way in, debugfs cnss_utils/mac_address, refuses every address.) It starts like the driver's own: from 02,
+# which it keeps for its other interfaces, it would make 00.
+M=/var/lib/q3s/wlan_mac.bin
+[ -s $M ] || printf 'Intf0MacAddress=00037f%s\nEND\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' ')" > $M
+cp $M /opt/q3s/firmware/wlan/qca_cld/
+
+# Android tells the Wi-Fi driver this way that its firmware can be read now
+echo 1 > /sys/devices/platform/soc/b0000000.qcom,cnss-qca6490/fs_ready
+i=0; until [ -e /sys/class/net/wlan0 ]; do i=$((i+1)); [ $i -gt 30 ] && { echo "no wlan0"; break; }; sleep 1; done
+
+i=0; until nmcli -t -f DEVICE,STATE dev 2>/dev/null | grep -q '^wlan0:connected'; do i=$((i+1)); [ $i -gt 30 ] && { echo "Wi-Fi is not connected"; break; }; sleep 1; done
+
+echo 500000 > /sys/class/power_supply/usb/input_current_limit   # what a PC's USB port gives; the charger starts at 100 mA. The ADSP makes this file, 17 s after the start
+
+bt 0; sleep 1
+exec /usr/bin/q3sbtattach /dev/ttyHS0 8
