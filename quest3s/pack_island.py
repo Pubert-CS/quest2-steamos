@@ -38,7 +38,7 @@ PROGRAMS = [(SYSTEM, p) for p in (
     (VENDOR, "/vendor/bin/hw/vendor.qti.hardware.display.allocator-service libadreno_utils.so libcamxexternalformatutils.so"),
     (VENDOR, "/odm/bin/hw/vendor.oculus.hardware.sensors@1.0-service libdeviceid.so libxrcameratal.so libxrcamerahal_adapter.so"
              " libxrcamerahal.so libispcontroller.so camera.qcom.so com.qti.settings.halliday.so com.qti.chi.override.so com.qti.chiusecaseselector.so libgipp.so"
-             " libipebpsstriping.so android.hardware.graphics.mapper@4.0-impl-qti-display.so libadreno_utils.so"
+             " libipebpsstriping.so libqmcl.so libcamxtintlessalgo.so android.hardware.graphics.mapper@4.0-impl-qti-display.so libadreno_utils.so"
              " libcamxexternalformatutils.so /vendor/lib64/camera/components/*")]
 # Settings, models and DSP code. Left out: the hand and body models (130 MB).
 MODELS = "input_tracking iot object_tracking scene_objects tkb facetracking".split()   # the tracker opens them below /system/etc, a link to /odm/etc
@@ -50,9 +50,10 @@ TREES = """/system/bin/linker64 /system/bin/bootstrap/linker64 /system/bin/getpr
 /odm/etc/camera /odm/etc/cameramuxmode /vendor/etc/camera /vendor/etc/peripheralconfig
 /vendor/dsp/cdsp /vendor/lib/rfsa/adsp""".split() + [f"/odm/etc/{m}" for m in MODELS]
 # Never in the archive: firmware images and the programs that write them, and everything with keys or TrustZone.
+# (libqmcl.so is not one of them: it is Meta's exposure and white balance. Without it, or without libcamxtintlessalgo.so, the colour cameras end the sensors service.)
 DENY = re.compile(r"(?i)/firmware/|syncboss[^/]*\.bin|unwind-|-unwind|_archive|-archive|pdfu|caldera|coulee|jedi|hotplugd|fw_init|board_init"
                   r"|flashswap|vrsensorsctl|fwupdate|fwmgmt|maintenanceboot-service|charging_accessory|\.mbn$|\.tlv$|\.apex$|qsee|smcinvoke|trusted"
-                  r"|qmcl|sensorlock(?!-V\d-ndk\.so$)|keystore|keymint|keymaster|keybox|gatekeeper|attest|devicecert|/persist/")
+                  r"|sensorlock(?!-V\d-ndk\.so$)|keystore|keymint|keymaster|keybox|gatekeeper|attest|devicecert|/persist/")
 # The HALs that run here. A lookup of a listed one that does not run waits for ever, and nobody may find an updater.
 KEEP = ("android.hidl.", "android.system.suspend", "android.hardware.sensors", "vendor.oculus.hardware.sensors",
         "vendor.oculus.hardware.telemetry", "android.hardware.graphics.allocator", "android.hardware.graphics.mapper",

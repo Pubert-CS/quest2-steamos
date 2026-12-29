@@ -27,7 +27,8 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. SteamVR starts the same tracking by itself.
 3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again.
 4. SteamVR by eye: `q3svr start`, wait 30 s, look and turn the head. Then a VR game.
-5. Colour cameras, a stronger charger, a USB device.
+5. **Colour cameras (unfinished, no picture yet)**: `quest3s/q3camera.c` asks Meta's sensors service for them. Next: start `island-inner.sh live`, copy it to `/run/q3s-island/q2/`, run it there, and look whether the 18 buffers of 6422528 bytes fill up. Needs 10 % battery.
+6. A stronger charger, a USB device.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.
 
@@ -38,6 +39,8 @@ Private files with this headset's calibration (serial number inside, never commi
 | Wi-Fi "wrong key" | The password did not get through the headset's own window correctly; sent from the PC it worked at once |
 | Wi-Fi joins but no answer from the router | Bluetooth's half of the chip was on during the first connection |
 | Wi-Fi sees the network but never joins (runs 12:48 to 13:33 on 2026-12-29) | The driver made up a new address at every start, and Steam had tied the saved network to one of them (`client_networkmanager.txt`: "Upgrading connection"). `hardware.sh` now gives the driver one kept address in `wlan_mac.bin`. It must not start with `02`: the driver turns that into `00` |
+| The sensors service ends when the colour cameras switch on | `libqmcl.so` (exposure, white balance) and `libcamxtintlessalgo.so` (lens shading) were missing in the archive; `pack_island.py` now packs them. Not yet seen running for long |
+| A program of ours stops with "Failed to clone native_handle" | `native_handle_clone()` in `shim.c` only finds libcutils when it is loaded globally. `q3camera.c` does that first; not tried yet |
 | 3D windows stay black | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it; see "Desktop on the GPU" in the driver table |
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
