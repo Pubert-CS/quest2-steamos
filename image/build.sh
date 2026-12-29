@@ -70,9 +70,10 @@ if [ -f art/q2audio.tar.gz ]; then
   OPT="$OPT --file art/q2audio.tar.gz:usr/share/q2audio.tar.gz:644"
   echo "== including art/q2audio.tar.gz (sound)"
 else echo "== art/q2audio.tar.gz missing - the image will have no sound"; fi
+for f in prebuilt/ntsync-*.ko; do NTS="$NTS --file $f:usr/share/q2vr/${f##*/}:644"; done   # desk-451: the init takes the one made for the kernel that runs
 echo "== image"
 python3 tools/inject_boot.py --in "$BASE" --out out/layered.img --kernel art/boot_steamos.img \
-  --file art/q2msm.ko:usr/lib/q2/q2msm.ko:644 --file prebuilt/q2btattach:usr/share/q2vr/q2btattach:755 \
+  --file art/q2msm.ko:usr/lib/q2/q2msm.ko:644 $NTS --file prebuilt/q2btattach:usr/share/q2vr/q2btattach:755 \
   --file src/q2gpucheck.sh:usr/share/q2vr/q2gpucheck:755 --file src/q2vrpaneltest.sh:usr/share/q2vr/q2vrpaneltest:755 \
   --file art/q2gpu.tar.gz:usr/share/q2gpu.tar.gz:644 --file art/q2modules.tar.gz:usr/share/q2modules.tar.gz:644 --file art/fuse-overlayfs:usr/share/q2fuse/fuse-overlayfs:755 \
   --file src/init/init:init:755 --file out/q2charge:usr/bin/q2charge:755 --file prebuilt/q2pcsample:usr/share/q2vr/q2pcsample:755 --file prebuilt/libq2vrdisplay.so:usr/share/q2vr/libq2vrdisplay.so:755 --file prebuilt/libq2vdec.so:usr/share/q2vr/libq2vdec.so:755 --file src/pcvr/q2pcvr_se2.spv:usr/share/q2vr/q2pcvr_se2.spv:644 --file src/pcvr/q2pcvr_layered.spv:usr/share/q2vr/q2pcvr_layered.spv:644 --file prebuilt/cabextract:usr/share/q2vr/cabextract:755 --file src/prof/q2ucrt:usr/share/q2vr/q2ucrt:755 --file src/prof/q2rubyfix:usr/share/q2vr/q2rubyfix:755 \

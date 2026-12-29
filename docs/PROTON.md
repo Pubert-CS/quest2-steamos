@@ -10,6 +10,11 @@ Tested: **OneShot** (AppID 420530) runs.
 - **The first start of a game is slow.** Proton sets up a new prefix, and FEX translates the game's code for the first time.
 - **Proton logging is off** (since desk-446), it costs a little speed. To find out why a game fails, turn it on first: `sudo touch /var/lib/q2/gamelog`, then start the game again.
 
+## Speed
+
+- **Thread waits (`ntsync`), since desk-451.** Threads of a Windows game wait for each other all the time. Proton 11 lets the kernel do that through `/dev/ntsync`; our module adds it to the headset's 4.19 kernel. Before, every wait went through one process (`wineserver`). Is it on? `dmesg | grep "thread waits"` says `in the kernel (ntsync)`. If a game hangs or closes since then, try the launch options `PROTON_NO_NTSYNC=1 %command%`. To turn it off for all games: `sudo touch /var/lib/q2/nontsync`, then restart.
+- **Try per game: `FEX_TSOENABLED=0 %command%`** as launch options. PC processors keep memory accesses in a stricter order than ARM ones, and FEX imitates that, which costs speed in every game. This turns it off. It can make a game crash, hang or save wrong data, so back up your save first and take it out again if anything is odd. Don't use it in online games. Valve's other FEX settings are already the fast ones.
+
 ## The Ruby fix
 
 **Which games:** anything built on Ruby for Windows. That's RPG Maker XP, VX and VX Ace games and mkxp-based games such as OneShot. They close right after you start them, with no error message.

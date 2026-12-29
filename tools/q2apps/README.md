@@ -40,6 +40,6 @@ Limits: apps that need the Meta account, store or platform services do not work,
 
 What makes games start faster and take input:
 
-- `vrmem.py` shrinks a 256 MB upload buffer that every SteamVR program holds (64 MB; 128 MB in the compositor): over 1 GB more free memory. Only the exact SteamVR files it knows are changed; `touch /var/lib/q2/novrmem` and reboot puts the originals back
+- `vrmem.py` (also in the image since desk-451, as `q2vrmem`) shrinks a 256 MB upload buffer that every SteamVR program holds (64 MB; 128 MB in the compositor): over 1 GB more free memory. Only the exact SteamVR files it knows are changed; `touch /var/lib/q2/novrmem` and reboot puts the originals back
 - `driver_q2hmd.so` tells SteamVR whether the headset is worn (moved within the last 60 s). Without that a head held still cost the game its focus and with it the controllers. `Q2VR_WORN=0` turns it off. A headset lying on a table counts as not worn, so a game waits there
 - `runtime.py` keeps SteamVR from blocking the headset driver for good after one crash (`blocked_by_safe_mode`)

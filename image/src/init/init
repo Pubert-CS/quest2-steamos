@@ -807,6 +807,7 @@ if [ "$ROOTMODE" = "rw" ] && [ "$(getarg q2_desktop)" != "0" ]; then
   [ -d /usr/share/q2fw ] && { mkdir -p $NR/usr/share/q2fw; cp /usr/share/q2fw/* $NR/usr/share/q2fw/; }   # Adreno 650 firmware supplied by the user
   [ -f /usr/lib/q2/q2msm.ko ] && { mkdir -p $NR/usr/lib/q2; cp /usr/lib/q2/q2msm.ko $NR/usr/lib/q2/; }   # mainline drm/msm GPU driver (loaded by q2desktop when KGSL is blacklisted)
   [ -f /usr/share/q2vr/driver_q2hmd.so ] && mkdir -p $NR/usr/share/q2vr && cp /usr/share/q2vr/driver_q2hmd.so /usr/share/q2vr/libq2vrdisplay.so $NR/usr/share/q2vr/ 2>/dev/null; cp /usr/share/q2vr/libq2gltrace.so /usr/share/q2vr/libq2gltrace_dlsym.so $NR/usr/share/q2vr/ 2>/dev/null; [ -f /usr/share/q2vr/q2vsync ] && cp /usr/share/q2vr/q2vsync $NR/usr/bin/q2vsync && chmod 755 $NR/usr/bin/q2vsync   # SteamVR test driver + display layer
+  cp /usr/share/q2vr/ntsync-$(uname -r).ko $NR/usr/share/q2vr/ntsync.ko 2>/dev/null || rm -f $NR/usr/share/q2vr/ntsync.ko   # desk-451: loaded by q2desktop, only the one made for this kernel
   [ -f /usr/share/q2mesa.tar.gz ] && cp /usr/share/q2mesa.tar.gz $NR/usr/share/q2mesa.tar.gz   # prebuilt Turnip (CI), used by q2vk
   # desk-173: patched Turnip (CI build-turnip-q2async: real compute queue + KGSL priorities) -> /opt/q2tu, used by q2vrtest
   if [ -f /usr/share/q2tu.tar.gz ]; then
@@ -1268,6 +1269,15 @@ if [ ! -e /var/lib/q2/noworkerpin ]; then
   for p in $(pgrep -x 'kswapd0|kcompactd0'); do taskset -pc 0-5 $p >/dev/null 2>&1; done
   L "kernel workers: $(cat $WQ/cpumask 2>&1), GPU events: $(cat $WQ/kgsl-events/cpumask 2>&1)"
 fi
+# desk-451: Windows programs wait for each other all the time (threads handing over work).  Proton asks the kernel for that through
+# /dev/ntsync, or futex_waitv; 4.19 has neither, so every wait and every wake-up went through one single process (wineserver).
+# ntsync.ko is Linux 6.14's driver made for this kernel (kernel/ntsync).  Proton uses it by itself.  Off: /var/lib/q2/nontsync, for one
+# game: PROTON_NO_NTSYNC=1 %command%.  If the headset ever stops while loading it, the next start leaves it out (ntsync.loading stays).
+( N=/usr/share/q2vr/ntsync.ko; T=/var/lib/q2/ntsync.loading
+  [ -f $N ] && [ ! -e /var/lib/q2/nontsync ] && [ ! -e /dev/ntsync ] || exit 0
+  [ -e $T ] && { L "thread waits: ntsync left out, the headset stopped while loading it (delete $T to try again)"; exit 0; }
+  touch $T; sync -f $T; E=$(insmod $N 2>&1); rm -f $T; sync -f /var/lib/q2
+  L "thread waits: $([ -e /dev/ntsync ] && echo 'in the kernel (ntsync)' || echo "through wineserver ($E)")" ) &
 # desk-142: memory / cache bus at full speed.  Every frame is copied twice by the CPU (VR: 28 MB GPU->shm, then shm->panel), and
 # those copies were bus-limited (q2blit 320-640 rows/ms while the screen scans 442 rows/ms).  CPU-side bus scalers only (L3,
 # LLCC, DDR); anything GPU / kgsl is left alone.  Off: q2_busperf=0 on the kernel cmdline or echo 0 > /var/lib/q2/busperf
@@ -3068,6 +3078,7 @@ U=steamos; id $U >/dev/null 2>&1 || U=deck
 HOMED=$(getent passwd $U | cut -d: -f6); UIDN=$(id -u $U); SD="$HOMED/.local/share/Steam"
 VR=/opt/steamvr; B=$VR/bin/linuxarm64
 [ -x $B/vrserver ] || { L "no $B/vrserver - nothing to test"; exit 1; }
+python3 /usr/bin/q2vrmem 2>&1 | while read -r l; do L "$l"; done   # desk-451: over 1 GB more free memory (says something only when it changed a file)
 # driver
 D=/var/lib/q2/vr/q2hmd
 mkdir -p $D/bin/linuxarm64 $D/resources/settings
@@ -9413,6 +9424,68 @@ if __name__ == '__main__':
     print('%d games, %d %% or as measured: %s' % (len(new), percent, ' '.join('%s=%d' % x for x in sorted(learned.items()) if x[0] in new) or 'none yet'))
 Q2GAMESCALE
 chmod 755 "$NR/usr/bin/q2gamescale"
+cat > "$NR/usr/bin/q2vrmem" <<'Q2VRMEM'
+#!/usr/bin/python3
+"""SteamVR on 6 GB: every program with a picture in SteamVR (compositor, web pages, our panel, each game) holds a 256 MB
+upload buffer that is hardly used.  It is a ring that starts over when full, so it can be smaller: 64 MB, and 128 MB in the
+compositor, which loads whole environments.  Copies of buffers did not start over but wrote past the end; they do now.
+
+Only the exact files listed are changed, and only if every instruction is the expected one; another SteamVR version is left
+alone.  The original stays next to it as NAME.q2orig.  `touch /var/lib/q2/novrmem` puts the originals back."""
+import hashlib,os,shutil,struct,sys
+from pathlib import Path
+VR=Path('/opt/steamvr/bin')
+STR19,STR8,LDR8,ZERO0=0xF902967F,0xF902951F,0xF94013E8,0xD2800000   # str xzr,[x19|x8,#0x528]; ldr x8,[sp,#0x20]; mov x0,#0
+def jump(a,b):return 0x14000000|(b-a>>2&0x3FFFFFF)
+def linux(size,first,wrap,full,big,near):
+    """size: 0x10000000 as argument; first/wrap: 0xfffffff in x1; big: in w1; full: the assertion; near: where it goes on"""
+    mb,mask,movn=(0x400,0xB24067E1,0x12BF8001) if near[1]==64 else (0x800,0xB2406BE1,0x12BF0001)
+    out=[(size,0x52A20002,0x52A00002|mb<<5)]
+    out+=[(a,0xB2406FE1,mask) for a in (first,wrap)]+[(a,0x12BE0001,movn) for a in big]
+    return out+[(full,None,STR19),(full+4,0xAA1403E6,ZERO0),(full+8,None,jump(full+8,near[0]))]
+FILES={
+ 'linuxarm64/vrclient.so':('9ff6431d7b99add3',linux(0x3c4bf4,0x3c0738,0x3c24d0,0x3c0878,(0x3c24b4,0x3c26dc),(0x3c0748,64))),
+ 'linuxarm64/vrcompositor':('cb347f795c694e59',linux(0x2bc7a4,0x2b82e8,0x2ba080,0x2b8428,(0x2ba064,0x2ba28c),(0x2b82f8,128))),
+ 'androidarm64/vrclient.so':('3cc7dce5af5b0716',[(0xc20e8c,0x52A20002,0x52A08002),(0xc11b04,0xD2A2000A,0xD2A0800A),
+   (0xc160c4,0xD2A20009,0xD2A08009),(0xc16100,0xD2A2000A,0xD2A0800A),
+   (0xc11b10,None,LDR8),(0xc11b14,0xF85E03A6,STR8),(0xc11b18,None,jump(0xc11b18,0xc11b3c))])}
+def digest(d):return hashlib.sha256(d).hexdigest()[:16]
+def patched(data,edits):
+    """The changed file, or ValueError.  Addresses are those of the loaded file."""
+    out=bytearray(data);table,=struct.unpack_from('<Q',data,32);count,=struct.unpack_from('<H',data,56)
+    code=[struct.unpack_from('<IIQQQQ',data,table+i*56) for i in range(count)]
+    for address,old,new in edits:
+        at=[o+address-v for kind,flags,o,v,_,size in code if kind==1 and flags&1 and v<=address<v+size]
+        if len(at)!=1:raise ValueError('address %#x'%address)
+        have,=struct.unpack_from('<I',data,at[0])
+        if old is None and have>>26!=0x25 and not have&0x9F000000==0x90000000 or old is not None and have!=old:   # a call or adrp
+            raise ValueError('%#x is %#x'%(address,have))
+        struct.pack_into('<I',out,at[0],new)
+    return bytes(out)
+def swap(path,data,like):
+    new=path.with_name(path.name+'.q2new');shutil.copy2(like,new)   # mode, owner's capabilities
+    caps={a:os.getxattr(like,a) for a in os.listxattr(like)} if hasattr(os,'listxattr') else {}
+    info=os.stat(like);new.write_bytes(data)
+    if hasattr(os,'chown'):os.chown(new,info.st_uid,info.st_gid)
+    os.chmod(new,info.st_mode&0o7777)
+    for a,v in caps.items():os.setxattr(new,a,v)
+    os.replace(new,path)   # programs that run keep the old one
+def apply(root=VR,off=Path('/var/lib/q2/novrmem')):
+    done=[]
+    for name,(want,edits) in FILES.items():
+        path=root/name;kept=path.with_name(path.name+'.q2orig')
+        try:
+            data=path.read_bytes()
+            if off.exists():
+                if kept.exists() and digest(patched(kept.read_bytes(),edits))==digest(data):swap(path,kept.read_bytes(),kept);done.append(name+' original')
+            elif digest(data)==want:
+                new=patched(data,edits);shutil.copy2(path,kept);swap(path,new,kept);done.append(name)
+        except (OSError,ValueError,struct.error) as e:print('SteamVR memory:',name,e,flush=True)
+    if done:print('SteamVR memory: changed',', '.join(done),flush=True)
+    return done
+if __name__=='__main__':apply(Path(sys.argv[1])) if len(sys.argv)>1 else apply()
+Q2VRMEM
+chmod 755 "$NR/usr/bin/q2vrmem"
 cat > "$NR/usr/bin/q2vrbench" <<'Q2VRBENCH'
 #!/bin/bash
 # q2vrbench (desk-294) - one unattended comparison: Steam drawing its VR panels at the headset rate (steamMatchesHMDFramerate)

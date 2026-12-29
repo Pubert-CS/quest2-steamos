@@ -50,6 +50,9 @@ on:
       - image/prebuilt/q2gpu-android.tar.gz
       - image/src/prof/q2vraffinity
       - image/src/prof/q2gamescale
+      - image/prebuilt/ntsync-*.ko
+      - tools/check_module.py
+      - tools/test_ntsync.py
       - tools/test_driver_load.py
       - image/src/pcvr/**
       - image/prebuilt/libq2vdec.so
@@ -97,6 +100,7 @@ jobs:
         run: |
           python3 -B tools/test_background.py
           python3 -B tools/test_deskblit.py
+          python3 -B tools/test_ntsync.py
 
       - name: Quest panel and Quest APKs (tools/q2apps)
         run: |
@@ -125,6 +129,7 @@ jobs:
               */final_prod_210_*) python3 tools/package_main_210.py "$f" out/main_210_boot_steamos.img ;;
               *)
                 # Main image/build.sh images use image/src/island/ scripts + q2islandhost together (not for v14 2.10 images).
+                K=ntsync-4.19.325-cip128-st12-g6e428607392d-dirty.ko
                 python3 tools/repack_init.py --in "$f" --init image/src/init/init --out "out/$(basename "$f")" \
                   --put "usr/share/q2vr/driver_q2hmd.so=image/prebuilt/driver_q2hmd.so" \
                   --put "usr/share/q2vr/libq2vrdisplay.so=image/prebuilt/libq2vrdisplay.so" \
@@ -137,6 +142,7 @@ jobs:
                   --put "usr/share/q2vr/island/q2metapose=image/prebuilt/island/q2metapose" \
                   --add "usr/bin/q2charge=image/prebuilt/q2charge" \
                   --add "usr/share/q2vr/libq2vdec.so=image/prebuilt/libq2vdec.so" \
+                  --add "usr/share/q2vr/$K=image/prebuilt/$K" \
                   --add "usr/share/q2vr/q2pcvr_se2.spv=image/src/pcvr/q2pcvr_se2.spv" --add "usr/share/q2vr/q2pcvr_layered.spv=image/src/pcvr/q2pcvr_layered.spv"
                 ;;
             esac
