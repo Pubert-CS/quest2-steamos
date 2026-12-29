@@ -50,9 +50,9 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 
 | File            | Default | What it does |
 | --------------- | ------- | ------------ |
-| `vrhz`          | `72`    | SteamVR's frame rate and the panel mode (`72` or `90`). 72 Hz uses Meta's own panel mode through `q2kmsd` (exactly 72.00 Hz, measured from the kernel's vblank timestamps with `tools/q2vblank.py`). SteamVR is told the nominal rate; `Q2VR_MEASUREDHZ=1` uses `q2blit`'s period estimate instead (it drifts) |
+| `vrhz`          | `72`    | SteamVR's frame rate and the panel mode: `60`, `72`, `90` or `120` (Ctrl+Alt+H goes through them; also on the Quest panel's Settings page). 60 gives heavy games 16.7 ms per picture instead of 13.9, but may flicker. 120 only works if the boot image uses Meta's 120 Hz panel entry, which needs start-up commands of its own; the normal images use the 90 Hz entry (60 to 90), so there it stays at 90 and the kernel log says so (`q2-vr: panel:`). Restart SteamVR to apply. 72 Hz uses Meta's own panel mode through `q2kmsd` (exactly 72.00 Hz, measured from the kernel's vblank timestamps with `tools/q2vblank.py`). SteamVR is told the nominal rate; `Q2VR_MEASUREDHZ=1` uses `q2blit`'s period estimate instead (it drifts) |
 | `vblead`        | `15000` | How far (µs) the compositor's vsync comes before the panel refresh it renders for. Too little and frames miss their refresh under load (stutter); at 13000, Steam's panels open in VR made over a third of the frames miss their refresh |
-| `photonms`      | `32` (`27` at 90 Hz) | The time (ms) SteamVR predicts the head pose for, from its vsync. Must match the real vsync-to-panel time (26 ms with the default `vblead`), or fast head turns overshoot or lag |
+| `photonms`      | `32` (`27` at 90 Hz; calculated, not measured: `35` at 60, `24` at 120) | The time (ms) SteamVR predicts the head pose for, from its vsync. Must match the real vsync-to-panel time (26 ms with the default `vblead`), or fast head turns overshoot or lag |
 | `direct`        | `1`     | The compositor draws straight into the display's scanout buffers (no copy per frame, ~1.3 ms of GPU time saved). `0` = the copy below |
 | `tw`            | `0`     | How a frame gets to the display when `direct` is off or can't be used: `0` = transfer copy, `2` = exact copy by a compute shader, `1` = experimental timewarp (re-aims each frame at the newest head pose; resamples the picture) |
 | `twlate`        | on      | With `tw` = `1`: a missed frame is re-aimed and shown again instead of repeated. `0` = off |
@@ -75,6 +75,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `noidlereclaim` | off | Don't compress the memory of idle programs when less than 1.5 GB is available (`q2shmclean`; what it did is in `/var/log/q2/shmclean.txt`) |
 | `nofastwake` | off | Let idle CPU cores sleep deeply while SteamVR runs, as before desk-450: they then take up to 1 ms (6.6 ms when all sleep) to wake up, but the headset uses a little less battery and stays a little cooler. In sleep mode they always may. Takes effect within 5 s |
 | `noschedtune` | off | Keep the kernel's own scheduling groups (priorities then only count inside one session, so the compositor and tracker don't go before Steam and games) and its larger write bursts. Restart to apply |
+| `nogamefirst` | off | Treat a game's threads like Steam's interface and other background programs again; since desk-454 a game goes before them. Counts for games started from then on |
 | `noworkerpin` | off | Let the kernel's helper threads (disk checksums, writing, freeing memory) run on the compositor's cores 6 and 7 too, and the GPU's "done" messages on slow cores. Restart to apply |
 | `nontsync` | off | Don't load `ntsync` (threads of Windows games wait in the kernel instead of through `wineserver`, since desk-451). Restart to apply. For one game: launch options `PROTON_NO_NTSYNC=1 %command%` |
 | `novrmem` | off | Give SteamVR's programs their 256 MB upload buffers back (over 1 GB in total). Restart SteamVR to apply |
@@ -110,7 +111,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `steamsentinel`      | Give Steam the SteamOS shutdown/restart sentinel files; when Steam exits after Shut down or Restart in its power menu, run `systemctl poweroff` / `reboot`. Experimental |
 | `steamwin` (`WxH`) | Size of Steam's own window in headless mode (default `960x540`)                                    |
 | `steamuihz`          | Steam interface frame rate in headless mode (default 45)                                             |
-| `steamvrhz`          | Steam's interface frame rate inside SteamVR (gamescope `-r`, default 90)                             |
+| `steamvrhz`          | Steam's interface frame rate inside SteamVR (gamescope `-r`, default: as `vrhz`)                             |
 | `tuprio`             | GPU priority mapping, `TU_KGSL_PRIO` (default `1,1,5,9`)                                         |
 | `kms` (`0`)        | Old display path (splash framebuffer) instead of `q2kmsd`                                          |
 

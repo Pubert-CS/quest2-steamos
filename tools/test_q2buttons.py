@@ -139,8 +139,8 @@ def opening(shown_at, keys):
     return out
 assert opening(.3, [b'a']) == ['open'] and opening(2, [b'a', b'b']) == [b'a', 'open'] and opening(99, [b'a', b'b']) == [b'a', b'b', 'fail'] and opening(99, []) == ['fail']
 # function table positions, from Valve's openvr_capi.h v2.2.3 (027), v2.12.14 (028) and v2.18.4 (029)
-API = {'_028': (0, 1, 11, 20, 22, 33, 35, 43, 44, 48, 50, 52, 63, 68, 72), '_027': (0, 1, 10, 19, 21, 32, 34, 41, 42, 46, 48, 50, 61, 66, 70),
-       '_029': (0, 1, 11, 20, 22, 33, 35, 43, 44, 49, 51, 53, 64, 70, 74)}
+API = {'_028': (0, 1, 11, 20, 22, 33, 35, 43, 44, 48, 50, 52, 63, 68, 72, 23, 31, 51, 66), '_027': (0, 1, 10, 19, 21, 32, 34, 41, 42, 46, 48, 50, 61, 66, 70, 22, 30, 49, 64),
+       '_029': (0, 1, 11, 20, 22, 33, 35, 43, 44, 49, 51, 53, 64, 70, 74, 23, 31, 52, 67)}
 s = {}; exec('def slot' + dash.split('def slot', 1)[1].split('\ntry:', 1)[0], s)
 for ver, want in API.items(): assert tuple(s['slot']('FnTable:IVROverlay' + ver, i) for i in API['_028']) == want, ver
 used = {int(x.split(',')[0]) for x in dash.split('ovl(')[1:] if x[0].isdigit()}
@@ -178,7 +178,10 @@ def vrdash(ver, menu_ok, opens_on, end=9.0, shows=False, refuse=0, stream=False,
         def create(k, n, h): h[0] = 5; tries[0] += 1; return 0 if menu_ok and tries[0] > refuse else 17
         table = (C.c_void_p * 90)(*[f(C.c_int, (), lambda: 0)] * 90); at = API[ver]
         for i, v in ((0, f(C.c_int, (C.c_char_p, C.POINTER(C.c_uint64)), find)), (1, f(C.c_int, (C.c_char_p, C.c_char_p, C.POINTER(C.c_uint64)), create)),
-                     (9, f(C.c_bool, (C.c_uint64, C.c_void_p, C.c_uint32), lambda *a: False)), (13, f(C.c_bool, (), lambda: shown[0])), (14, f(None, (C.c_char_p,), show))): table[at[i]] = v
+                     (9, f(C.c_bool, (C.c_uint64, C.c_void_p, C.c_uint32), lambda *a: False)), (13, f(C.c_bool, (), lambda: shown[0])), (14, f(None, (C.c_char_p,), show)),
+                     (15, f(C.c_int, (C.c_uint64, C.POINTER(C.c_float)), lambda h, x: x.__setitem__(0, 2.5) or 0)), (16, f(C.c_int, (C.c_uint64, C.POINTER(C.c_float)), lambda h, b: 0)),
+                     (17, f(C.c_int, (C.c_uint64, C.POINTER(C.c_float)), lambda h, m: [m.__setitem__(0, 1280), m.__setitem__(1, 1080)] and 0)),
+                     (18, f(C.c_int, (C.c_uint64, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32)), lambda h, w, t: [w.__setitem__(0, 1920), t.__setitem__(0, 1080)] and 0))): table[at[i]] = v
         system = (C.c_void_p * 60)(*[f(None, (C.c_int, C.c_float, C.c_void_p, C.c_uint32), lambda *a: None)] * 60)
         class Fn:
             def __init__(s, fn): s.fn = fn
@@ -229,6 +232,7 @@ for ver in API:
         calls, said, left = vrdash(ver, menu_ok, b'')
         assert calls == [b''] and 'dashboard open after' in said and 'ui' in left and ('power menu ready' in said) == menu_ok, (ver, menu_ok, calls, said, left)
         assert 'request:' not in said and 'power menu failed' not in said, said
+        assert said.count('menu window valve.steam.gamepadui.main: picture 1920x1080, shape 1280x1080, part shown 1.000 x 1.000, 2.50 m wide - SQUISHED') == 1, said
 calls, said, left = vrdash('_028', True, b'valve.steam.gamepadui.main'); assert calls == [b'', b'valve.steam.gamepadui.main'] and 'open after' in said, said
 calls, said, left = vrdash('_028', False, None); assert len(calls) == 3 and 'does NOT open: Steam is not running' in said and 'steam' in left, (calls, said, left)
 
@@ -299,7 +303,7 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     got = []; st = os.path.join(tmp, 'on')
     g = dict(os=os, time=time, REQ=tmp, STREAM=st, log=lambda *a: None, request=lambda: ['5', ''], check_opening=lambda now: None, make_menu=None, menu_tries=99, menu_next=0,
-             pointing=lambda now, ctl: got.append(ctl) or False, visible=lambda: False, Press=dict, pc_menu=None, opening=None, hide=None, show=None, timings=None, tuner=None, t_timing=0, t_tune=0)
+             pointing=lambda now, ctl: got.append(ctl) or False, visible=lambda: False, Press=dict, pc_menu=None, opening=None, hide=None, show=None, timings=None, tuner=None, shapes=None, t_timing=0, t_tune=0)
     exec('mm = None' + dash.split('\nmm = None', 1)[1].split('\n# desk-445: the buttons 50 times', 1)[0], g)
     class PM:
         def step(s, now, pointing, pending): got.append(pending)

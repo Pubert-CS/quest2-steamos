@@ -3,7 +3,7 @@
 these files with only these values can be written."""
 import os,subprocess as sp,sys,time
 from pathlib import Path
-ALLOWED={'uistyle':('quest','steam'),'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
+ALLOWED={'uistyle':('quest','steam'),'vrhz':('60','72','90','120'),'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
 CSS=Path('/opt/steamvr/resources/webinterface/dashboard/css/systemui.css')
 MARK=b'\n/* q2: Quest menu style */'
 # SteamVR's buttons and corner under each window; the Quest window has a strip of its own

@@ -12,10 +12,12 @@
 # desk-450: vrserver (tracking, controllers) goes before Steam and games too, on any core.  And while SteamVR runs, idle cores only
 # doze: from deep sleep a fast core takes 1.06 ms to wake up, 6.6 ms when all slept (Qualcomm's kona-pm.dtsi), again and again within a
 # frame of 13.9 ms.  Costs some battery and warmth.  Not in sleep mode (SteamVR is stopped then).  Off: /var/lib/q2/nofastwake
+# desk-454: a game goes before Steam's interface and everything else in the background (they were equals), after the compositor,
+# tracking and vrserver.  Off: /var/lib/q2/nogamefirst
 import os, sys, time
 STEAM, COMP, WEB, UI, SMALL = range(0, 6), range(6, 8), range(2, 7), range(4, 7), range(0, 4)
 GAME, FAST = range(2, 8), range(4, 8); MOST = 3; BUSY = 0.15       # BUSY = part of a core
-FIRST = {'comp': -10, 'server': -5}
+FIRST = {'comp': -10, 'server': -5, 'game': -4}
 def kind(cmd):
     """what a program is, by its command line (bytes) -> CPUs of its threads, or None: not ours"""
     a = cmd.replace(b' ', b'\0').split(b'\0'); p = a[0]; n = p.rsplit(b'/', 1)[-1]      # Chromium writes its own over it, with spaces
@@ -38,7 +40,7 @@ def cpus(k, thread):
 class Places:
     def __init__(s, proc='/proc', put=getattr(os, 'sched_setaffinity', None), get=getattr(os, 'sched_getaffinity', None),
                  nice=lambda t, n: os.setpriority(os.PRIO_PROCESS, t, n), clock=time.monotonic, hz=100):
-        s.proc = proc; s.put = put; s.get = get; s.nice = nice; s.clock = clock; s.hz = hz
+        s.proc = proc; s.put = put; s.get = get; s.nice = nice; s.clock = clock; s.hz = hz; s.even = '/var/lib/q2/nogamefirst'
         s.seen = {}; s.n = 0                                    # pid: [kind, looks, threads done]
         s.games = {}; s.ticks = {}; s.fast = set(); s.at = None # pid: is it a game's; thread: CPU time; threads we moved
     def rd(s, *p):
@@ -72,12 +74,14 @@ class Places:
             except (OSError, IndexError): pass
         return False
     def game(s):
-        now = s.clock(); dt = now - s.at if s.at is not None else 0; s.at = now; ticks = {}
+        now = s.clock(); dt = now - s.at if s.at is not None else 0; s.at = now; ticks = {}; first = not os.path.exists(s.even)
         for p in (p for p, g in s.games.items() if g):
             try: ts = os.listdir('%s/%s/task' % (s.proc, p))
             except OSError: continue
             for t in ts:
-                try: f = s.rd(p, 'task', t, 'stat').rsplit(b')', 1)[1].split(); ticks[int(t)] = int(f[11]) + int(f[12])
+                try:
+                    f = s.rd(p, 'task', t, 'stat').rsplit(b')', 1)[1].split(); ticks[int(t)] = int(f[11]) + int(f[12])
+                    if f[16] == b'0' and first: s.nice(int(t), FIRST['game'])      # one with a priority of its own keeps it
                 except (OSError, IndexError, ValueError): pass
         used = {t: (n - s.ticks[t]) / s.hz / dt for t, n in ticks.items() if t in s.ticks} if dt > 0 else {}
         s.ticks = ticks; s.fast &= set(ticks); want = busiest(used, s.fast)

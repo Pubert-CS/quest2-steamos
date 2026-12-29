@@ -58,14 +58,17 @@ with tempfile.TemporaryDirectory() as t:
         for i in load:
             ticks[i] = ticks.get(i, 0) + load[i] * 500
             d = [e for e in os.listdir(t) if os.path.isdir(os.path.join(t, e, 'task', str(i)))][0]
-            open(os.path.join(t, d, 'task', str(i), 'stat'), 'w').write('%d (a b) c) S 1 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 0\n' % (i, ticks[i] * .75, ticks[i] * .25))
+            open(os.path.join(t, d, 'task', str(i), 'stat'), 'w').write('%d (a b) c) S 1 1 1 0 -1 0 0 0 0 0 %d %d 0 0 20 %d\n' % (i, ticks[i] * .75, ticks[i] * .25, own.get(i, 0)))
         x.step(); return sorted(i for i in mask if mask[i] == set(range(4, 8)))
     proc(100, b'S:\\Beat Saber.exe\0', b'SteamGameId=620980\0', range(100, 106)); proc(200, b'/usr/bin/other\0', b'A=1\0', [200])
     proc(300, b'/x/fossilize_replay\0', b'SteamGameId=620980\0', [300]); proc(400, b'wineserver\0', b'SteamGameId=620980\0', [400])
-    x = m['Places'](t.replace(os.sep, '/'), lambda i, c: mask.__setitem__(i, set(c)), get=lambda i: mask[i], nice=None, clock=lambda: now[0], hz=100)
-    busy = dict(t100=.9, t101=.7, t102=.3, t103=.05, t200=1.0, t300=1.0, t400=.2)
+    x = m['Places'](t.replace(os.sep, '/'), lambda i, c: mask.__setitem__(i, set(c)), get=lambda i: mask[i], nice=lambda i, n: first.__setitem__(i, n), clock=lambda: now[0], hz=100)
+    first = {}; own = {105: 5}; x.even = os.path.join(t, 'off')         # desk-454: a game before Steam and the background
+    busy = dict(t105=.01, t100=.9, t101=.7, t102=.3, t103=.05, t200=1.0, t300=1.0, t400=.2)
     got = [go(**busy) for _ in range(5)]
     assert got[1] == [] and got[-1] == [100, 101, 102], got
+    assert first == dict.fromkeys((100, 101, 102, 103, 104, 400), -4), first      # not 105, which has a priority of its own
+    first.clear(); open(x.even, 'w').close(); go(**busy); assert not first; os.remove(x.even)
     assert go(t103=.4) == [100, 101, 102] and go(t103=.6) == [100, 101, 103] and mask[102] == set(range(2, 8)), 'the busier one instead'
     assert go(t100=0, t101=0, t103=0, t102=0) == [400], 'quiet ones let go; the game\'s wineserver counts too'
     mask[104] = {3}; go(t104=.9); assert mask[104] == {3}, 'a game that chose its cores itself'

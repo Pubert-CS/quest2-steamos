@@ -10,6 +10,8 @@ d = Path(tempfile.mkdtemp()); q = d / 'req'; v = d / 'v'; v.mkdir(); calls = [];
 def ask(t): q.write_text(t, newline='\n'); s.main(str(q), str(v)); assert not q.exists(); return {f.name: f.read_text() for f in v.iterdir()}
 assert ask('panelscale 80\nledlevel 25\n') == {'panelscale': '80\n', 'ledlevel': '25\n'} and not calls
 assert ask('panelscale 81\n../x 1\nsteamargs 1\nvrscale 0.7; id\nvrscale\nledlevel  5\n') == {'panelscale': '80\n', 'ledlevel': '25\n'}
+for hz in ('60', '72', '90', '120'): assert ask('vrhz %s\n' % hz)['vrhz'] == hz + '\n'
+ask('vrhz 144\n'); assert (v / 'vrhz').read_text() == '120\n'; (v / 'vrhz').unlink()
 ask('vrscale 0.85\nrestart now\n'); assert calls == [1] and (v / 'vrscale').read_text() == '0.85\n'
 # the menu style also sets the controller model and SteamVR's own window buttons, and leaves nothing behind
 s.CSS = d / 'systemui.css'; s.CSS.write_bytes(b'.a{color:red}\r\n\xe2\x80\xa6'); s.menu_css.__defaults__ = (s.CSS,); s.frame_models = lambda: None
