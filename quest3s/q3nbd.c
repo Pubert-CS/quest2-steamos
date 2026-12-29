@@ -1,0 +1,76 @@
+/* q3nbd: SteamOS's disk over the USB cable. Waits for tools/q3s_serve.py on the PC and makes /dev/nbd0 from its
+ * connection. The PC connects to the headset, so nothing has to be opened in the PC's firewall.
+ *
+ * q3nbd <network interface> <port> <minutes>
+ *
+ * Exits with 0 once the disk is there; a process stays behind that restarts the headset (into Quest OS, nothing is
+ * flashed) when the connection ends or after <minutes>. It keeps working after switch_root: it is static and needs no file. */
+#include <arpa/inet.h>
+#include <endian.h>
+#include <fcntl.h>
+#include <linux/nbd.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/reboot.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define BLOCK 4096
+
+static void die(const char *what) { perror(what); exit(1); }
+static void restart(int sig) { (void)sig; reboot(RB_AUTOBOOT); _exit(1); }
+
+int main(int argc, char **argv)
+{
+	struct { char magic[8]; uint64_t size; } hello;
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6 };
+	int one = 1, ready[2], minutes, l, s, n;
+	char ok = 0;
+
+	if (argc != 4 || (minutes = atoi(argv[3])) < 1) {
+		fprintf(stderr, "usage: q3nbd <interface> <port> <minutes>\n");
+		return 2;
+	}
+	a.sin6_port = htons(atoi(argv[2]));
+	if ((l = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0) die("socket");
+	/* the cable only, never Wi-Fi */
+	if (setsockopt(l, SOL_SOCKET, SO_BINDTODEVICE, argv[1], strlen(argv[1]) + 1)) die(argv[1]);
+	setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	if (bind(l, (void *)&a, sizeof(a)) || listen(l, 1)) die("bind");
+	if ((s = accept4(l, NULL, NULL, SOCK_CLOEXEC)) < 0) die("accept");
+	close(l);
+	if (recv(s, &hello, sizeof(hello), MSG_WAITALL) != sizeof(hello) || memcmp(hello.magic, "Q3SDISK1", 8)) {
+		fprintf(stderr, "q3nbd: not our server\n");
+		return 1;
+	}
+	setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+	if ((n = open("/dev/nbd0", O_RDWR | O_CLOEXEC)) < 0) die("/dev/nbd0");
+	if (ioctl(n, NBD_SET_BLKSIZE, (unsigned long)BLOCK) ||
+	    ioctl(n, NBD_SET_SIZE_BLOCKS, (unsigned long)(be64toh(hello.size) / BLOCK)) ||
+	    ioctl(n, NBD_SET_FLAGS, (unsigned long)(NBD_FLAG_HAS_FLAGS | NBD_FLAG_SEND_FLUSH)) ||
+	    ioctl(n, NBD_SET_SOCK, (unsigned long)s)) die("nbd");
+
+	if (pipe(ready)) die("pipe");
+	if (fork() == 0) {
+		setsid();
+		argv[0][0] = '@';	/* systemd leaves processes named like this alone when it shuts down */
+		mlockall(MCL_CURRENT);
+		signal(SIGHUP, SIG_IGN);
+		signal(SIGALRM, restart);
+		alarm(minutes * 60);
+		write(ready[1], "1", 1);
+		close(ready[0]); close(ready[1]);
+		ioctl(n, NBD_DO_IT);	/* returns when the connection ends */
+		restart(0);
+	}
+	close(ready[1]);
+	return read(ready[0], &ok, 1) == 1 ? 0 : 1;
+}

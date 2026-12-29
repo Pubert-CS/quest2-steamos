@@ -3,11 +3,12 @@
 quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load.
 usage: test_quest3s.py [modules.load modules.dep [vendor_boot.img boot_q3s_ramtest.img]]
 With files of a firmware it also checks the real driver list and the ramdisk as the bootloader joins it."""
-import gzip, io, os, re, struct, subprocess, sys, tarfile, tempfile, zlib
+import gzip, io, os, re, socket, struct, subprocess, sys, tarfile, tempfile, threading, zlib
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "quest3s"))
 import pack_ramtest as p
+import q3s_serve
 
 INIT = open(os.path.join(R, "quest3s", "init-ramtest"), encoding="utf-8").read()
 
@@ -96,6 +97,41 @@ def test_built():
         assert p.unpacked(d + "/x.tar.gz") == [("opt", b"", 0o40755), ("opt/x", b"hi", 0o100755), ("opt/y", b"x", 0o120777)]
 
 
+def test_disk():
+    """tools/q3s_serve.py: what the headset writes is read back, also after a restart, and the image stays as it was."""
+    B = q3s_serve.BLOCK
+    image = b"".join(bytes([n]) * B for n in range(8))
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "rootfs.img")
+        open(path, "wb").write(image)
+
+        def session(*requests):
+            disk = q3s_serve.Disk(path)
+            here, there = socket.socketpair()
+            t = threading.Thread(target=lambda: [None for _ in iter(lambda: q3s_serve.answer(disk, there), False)])
+            t.start()
+            out = []
+            for i, (kind, offset, data) in enumerate(requests):
+                n = data if isinstance(data, int) else len(data)
+                here.sendall(q3s_serve.REQUEST.pack(0x25609513, kind, i, offset, n) + (b"" if isinstance(data, int) else data))
+                magic, error, handle = q3s_serve.REPLY.unpack(q3s_serve.receive(here, q3s_serve.REPLY.size))
+                assert (magic, handle) == (0x67446698, i)
+                out.append(error or bytes(q3s_serve.receive(here, n) if kind == q3s_serve.READ else b""))
+            here.close(); t.join(); disk.changes.close(); disk.image.close()
+            return out
+
+        R_, W_, F_ = q3s_serve.READ, q3s_serve.WRITE, q3s_serve.FLUSH
+        new = b"a" * B + b"b" * B
+        want = image[:2 * B] + new + image[4 * B:]
+        assert session((R_, 0, 8 * B), (W_, 2 * B, new), (R_, 0, 8 * B), (F_, 0, 0)) == [image, b"", want, b""]
+        want = want[:3 * B] + b"c" * B + want[4 * B:]
+        assert session((W_, 3 * B, b"c" * B), (R_, 0, 8 * B), (R_, 7 * B, 2 * B), (R_, 1, B)) == [b"", want, 5, 5], "past the end"
+        open(path + ".changes", "ab").write(b"cut off")
+        assert session((W_, 0, b"d" * B), (R_, 0, 8 * B)) == [b"", b"d" * B + want[B:]]
+        assert os.path.getsize(path + ".changes") == 3 * (8 + B), "one record for each changed block"
+        assert open(path, "rb").read() == image
+
+
 def load(order, deps):
     """Run the loop with a fake insmod that refuses a driver until everything it needs is loaded."""
     loop = INIT[INIT.index("cd /lib/modules;"):INIT.index('cd /; L "')].replace("cd /lib/modules;", "").replace("/proc/cmdline", "cmdline")
@@ -118,7 +154,7 @@ def test_loop():
     assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
-test_pack(); test_built(); test_loop()
+test_pack(); test_built(); test_disk(); test_loop()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}

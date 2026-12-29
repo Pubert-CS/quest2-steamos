@@ -32,6 +32,7 @@ OVSIZE="$(getarg q2_ovsize)"; [ -n "$OVSIZE" ] || OVSIZE=2g
 log "SteamOS init rev=desk-317, variant=tracking-camera-constellation3-headsmooth-metactl7-steamkey-gamelinks3-q2gpu2-steamvrgs1-autostart-slim-lepton5-fastpc-netk-alog-agpu-lpatch-gpuprio-andgpu-faststart-alloc2-tiled2-gbm-ashmem3-nosdcardfs-lowprio-sysctl-hostnet2-keep-netauto-dash90off-notrace-vrprof5-affinity-steamprio-binsem2-cefgpu2-uibig-rbstat-web26-noswgl-buttons3-vkui-frameid-match-smallwin-keepprev-gamewrap2-gsopenvr2-kwinwsi2-protonlog3-pcreq-ucrtrepair-rubyfix-nullsink, kernel $(uname -r), qs_rot=$ROT wait=${WAIT}s"
 
 serial_shell() {
+  [ -e /etc/q3s ] && { log "FALLBACK: see the serial console"; while :; do sleep 60; done; }   # quest3s/init-ramtest has it open
   boot_text; log "FALLBACK: switching USB back to device mode, serial shell on ttyGS0"
   echo peripheral > "$M" 2>/dev/null
   mount -t configfs none /sys/kernel/config 2>/dev/null
@@ -123,10 +124,14 @@ else
 fi
 
 # 2. USB host + find the drive
-log "switching USB port to host mode"
-echo host > "$M" 2>/dev/null || log "writing $M failed"
+if [ -e /etc/q3s ]; then log "Quest 3S: SteamOS's disk is on the USB cable, the port stays in device mode"
+else
+  log "switching USB port to host mode"
+  echo host > "$M" 2>/dev/null || log "writing $M failed"
+fi
 
 find_root() {
+  case "$(getarg q2_rootdev)" in nbd*) R=$(getarg q2_rootdev); [ "$(cat /sys/block/$R/size)" != 0 ] && echo /dev/$R; return ;; esac   # Quest 3S (quest3s/q3nbd.c)
   # q2_rootdev=userdata: SteamOS lives on the internal "userdata" partition (installed with q2install); the USB drive,
   # if present, is only used for the persistent log.
   if [ "$(getarg q2_rootdev)" = "userdata" ]; then
@@ -5584,7 +5589,8 @@ def serve(fd, info):
     con = next((c for c in info['cons'] if c['conn'] == 1 and c['modes']), None)
     crtc = info['crtcs'][0] if info['crtcs'] else 0
     if not con: fail('no connected display (crtc %d)' % crtc)
-    modeset = crtc not in info['crtcmode']
+    q3s = os.path.exists('/etc/q3s')   # another display engine: its registers are not read, the mode is set by us
+    modeset = q3s or crtc not in info['crtcmode']
     if modeset:
         # kexec: nothing handed the lit panel over (no cont-splash), so the CRTC is off - switch it on ourselves
         # with the panel's own 90 Hz mode (DSI-1 lists 120/90/72/60; never anything else)
@@ -5669,7 +5675,11 @@ def serve(fd, info):
     P('kmsd: hand-over in %.0f ms (same mode as the bootloader: %s)' % (1000 * (time.time() - t0), m['name']))
     pls = {p['id']: p for p in info['planes']}
     split = False
-    for l, r in ((58, 80), (58, 83)):
+    pairs = ((58, 80), (58, 83))
+    if q3s:
+        ids = sorted(p['id'] for p in info['planes'] if p['poss'] & (1 << info['crtcs'].index(crtc)) and 'SRC_X' in p['props'])
+        pairs = [(a, b) for a in ids for b in ids if a < b][:40]
+    for l, r in pairs:
         if l not in pls or r not in pls: continue
         req = {}
         for pid, x in ((l, 0), (r, W // 2)):
@@ -5684,6 +5694,7 @@ def serve(fd, info):
         except OSError as e:
             P('kmsd: planes %d+%d: %s' % (l, r, e))
     try:
+        if q3s: raise OSError('not read on a Quest 3S')
         en, ht, vt = intf_timing()
         P('kmsd: timing after the hand-over: htotal %d vtotal %d %s' % (ht, vt, '(stock, good)' if (ht, vt) == (432, 4916) else '(CHANGED)'))
     except Exception as e:
@@ -12272,6 +12283,7 @@ fi
 ( cd "$NR/var/log/q2" 2>/dev/null && rm -f camd.txt camd-dmesg.txt camd_snapshot_pgm.bin ctltrack.txt blobs*.txt blobs_*.bin camtpg* camlive* camframe2.txt \
     stockcam*.txt stockcam*_files.bin island-probe*.txt island*_files.bin tracking-bootdiag.txt perf.txt perf-prev.txt chrome-gpu*.txt \
     steam-out-probe*.txt composer-strings.txt crash-level*-vrcompositor.txt q2gpu.txt q2vrpanel.txt 2>/dev/null )
+[ -e /etc/q3s ] && { cp /etc/q3s $NR/etc/q3s; . /etc/q3s; }
 INIT=/usr/lib/systemd/systemd
 [ -x "$NR$INIT" ] || INIT=/sbin/init
 [ -x "$NR$INIT" ] || fail "no init found in rootfs (looked for /usr/lib/systemd/systemd and /sbin/init)"

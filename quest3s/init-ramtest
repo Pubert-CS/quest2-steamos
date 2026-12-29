@@ -3,6 +3,8 @@
 # 3S kernel and drivers (stock or our own) + this: a root shell on a USB serial port. Mounts no partition of the headset.
 # LED: blue = started, green = USB console up, red = no USB controller. Restarts into Quest OS after 2 minutes if no PC
 # sees it, else after 15 minutes unless /tmp/stay exists.
+# With --steamos in the image (/etc/q3s = quest3s/steamos-root.sh) it then gets SteamOS's disk from the PC over the same
+# cable (q3nbd) and goes on with the port's own start script. The storage driver is left out: nothing can write to the headset.
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 mount -t proc proc /proc; mount -t sysfs sys /sys
 mount -t tmpfs -o mode=755 dev /dev; mount -t tmpfs tmp /tmp; mount -t tmpfs run /run
@@ -13,11 +15,12 @@ exec </dev/null >/dev/kmsg 2>&1
 L() { echo "q3s: $*"; }
 led() { for c in red green blue; do echo $([ $c = "$1" ] && echo 60 || echo 0) > /sys/class/leds/$c/brightness; done 2>/dev/null; }
 ( sleep 120; grep -q configured /sys/class/udc/*/state || { L "no PC after 2 minutes, restarting"; reboot -f; }
-  sleep 780; [ -e /tmp/stay ] || { L "15 minutes over, restarting"; reboot -f; } ) &
+  sleep 780; [ -e /tmp/stay ] || { L "15 minutes over, restarting"; reboot -f; } ) & TIMER=$!
 
 echo 1 > /sys/class/firmware/timeout   # msm_drm asks for a panel file we do not have and would wait 60 s for it
 # The list stock recovery uses. It is not in dependency order, so go round until a pass loads nothing new.
 cd /lib/modules; left=$(cat modules.load.recovery); n=-1
+[ -e /etc/q3s ] && left=$(grep -v ufs modules.load.recovery)
 # insmod ignores driver options on the kernel command line, and the bootloader names the panel there: without it msm_drm
 # sets up its default panel, not the one in this headset. The only other ones, qcom_dload_mode's, turn on crash dumps.
 panel=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^msm_drm\.//p')
@@ -46,6 +49,10 @@ echo q3s-ramtest > $G/strings/0x409/serialnumber; echo "Quest 3S serial console"
 echo ACM > $G/configs/c.1/strings/0x409/configuration
 echo 500 > $G/configs/c.1/MaxPower   # the default of 2 mA keeps the charger at 100 mA: the battery ran down on the cable
 ln -s $G/functions/acm.usb0 $G/configs/c.1/
+if [ -e /etc/q3s ]; then   # a network link next to it; another product number, or Windows keeps the driver for the console alone
+  N=$G/functions/ncm.usb0; mkdir $N; echo 02:51:33:53:00:01 > $N/dev_addr; echo 02:51:33:53:00:02 > $N/host_addr; ln -s $N $G/configs/c.1/
+  echo 0xEF > $G/bDeviceClass; echo 2 > $G/bDeviceSubClass; echo 1 > $G/bDeviceProtocol; echo 0x0105 > $G/idProduct
+fi
 echo "$UDC" > $G/UDC && { L "serial console on $UDC"; led green; }
 mdev -s
 
@@ -64,6 +71,19 @@ for f in /sys/class/drm/card*-*/modes /sys/class/drm/card*-*/status; do echo "==
 ls -lR /sys/class/udc /sys/class/typec /sys/class/drm /sys/class/leds /sys/class/remoteproc /sys/bus/spi/devices > sysfs.txt
 dmesg > dmesg.txt
 tar czf /tmp/report.tgz -C /tmp report; cd /
+
+steamos() {
+  ip link set lo up; ip link set usb0 up
+  L "SteamOS: waiting for tools/q3s_serve.py on the PC"
+  min=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^q3s_minutes=//p')
+  q3nbd usb0 10809 ${min:-60} || { L "no disk"; return; }
+  kill $TIMER   # q3nbd restarts the headset from here on: when the PC or the cable is gone, or after q3s_minutes
+  echo 1 > /proc/sys/kernel/panic_on_oops
+  rm -f /usr/bin/qscreen /usr/bin/q2logo /usr/share/q2modules.tar.gz /usr/share/q2audio.tar.gz   # for the Quest 2
+  export _Q2P_DONE=1   # it does not ask whether the power button or a charger started the headset
+  exec sh /init.q2
+}
+[ -e /etc/q3s ] && { ( while :; do getty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color; sleep 1; done ) & export CONSOLE=$!; steamos; }
 
 while :; do
   if [ -c /dev/ttyGS0 ]; then getty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color; else mdev -s; sleep 2; fi
