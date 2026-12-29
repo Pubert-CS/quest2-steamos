@@ -4,9 +4,9 @@
 >
 > URFAVF3MBOY started this and got SteamOS running on the Quest 2 in the first place. This project is based on their work, [URFAVF3MBOY/quest2-steamos](https://github.com/URFAVF3MBOY/quest2-steamos), and would not exist without it. Please give the original a star.
 >
-> This project continues from there with many additions, fixes and quality-of-life improvements, and its goal is to support more headsets than just the Quest 2. **[All pull requests are welcome.](#contributing)**
+> This project continues from there with many additions, fixes and quality-of-life improvements, and it supports the **Quest 2 and the Quest 3S**, with more headsets as the goal. **[All pull requests are welcome.](#contributing)**
 
-This project runs the Steam Frame's ARM version of SteamOS (Valve's 0.3.0 image) natively on a Meta Quest 2. It is not an emulator and not a streaming setup. The headset boots straight into SteamOS, starts SteamVR and opens Steam's VR interface. Head and controller tracking come from Meta's own tracking software, which is run from the headset's stock partitions.
+This project runs the Steam Frame's ARM version of SteamOS (Valve's 0.3.0 image) natively on the Meta Quest 2 and Quest 3S. It is not an emulator and not a streaming setup. The headset boots straight into SteamOS, starts SteamVR and opens Steam's VR interface. Head and controller tracking come from Meta's own tracking software, which is run from the headset's stock partitions.
 
 Everything added lives in a single Android boot image that goes on the **boot partition only**. SteamOS itself is installed on the internal storage. Flash the stock boot image back and the headset is a normal Quest again.
 
@@ -16,10 +16,10 @@ Everything added lives in a single Android boot image that goes on the **boot pa
 
 | Headset  | Status |
 | -------- | ------ |
-| Quest 2  | Supported. Everything below is about this headset unless it says otherwise |
-| Quest 3S | In development, in the same source code. SteamOS starts from memory for testing, with its disk on a PC; there is nothing to install yet. What works: [docs/Quest3S-Drivers.md](docs/Quest3S-Drivers.md) |
+| Quest 2  | Supported. Installs on the headset. Everything below is about this headset unless it says otherwise |
+| Quest 3S | Supported, early. SteamOS, Steam and SteamVR run on it, started from memory with the disk on a PC over the USB cable. It can't be installed on the headset yet, and Quest OS stays untouched. How to build it: [docs/BUILDING.md](docs/BUILDING.md), what works: [docs/Quest3S-Drivers.md](docs/Quest3S-Drivers.md) |
 
-**The boot images here are for the Quest 2 only.** Do not flash them on another headset.
+**Each headset needs its own image.** The boot images in the releases are for the Quest 2: never flash them on a Quest 3S or any other headset.
 
 ## What this project adds
 
@@ -117,7 +117,7 @@ Read these before flashing anything.
 
 ## Roadmap
 
-The short version. Besides these, support for more headsets, starting with the Quest 3S.
+The short version. Besides these: installing on the Quest 3S itself, then more headsets.
 
 1. **Locked headsets through kexec.** Kexec lets a running kernel start another kernel without the bootloader.
 2. **Less GPU work per frame**, so heavy scenes such as 2D games on the theater screen hold 90 fps.
