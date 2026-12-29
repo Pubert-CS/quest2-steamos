@@ -7,6 +7,13 @@ for p in /sys/devices/system/cpu/cpufreq/policy*; do echo schedutil > $p/scaling
 bt() { for r in /sys/class/rfkill/*; do [ "$(cat $r/name)" != bt_power ] || echo $1 > $r/soft; done; }
 bt 1
 
+# Without this file the driver makes up a new address at every start. Steam ties a saved network to the address, so it never joined
+# again. (The driver's other way in, debugfs cnss_utils/mac_address, refuses every address.) It starts like the driver's own: from 02,
+# which it keeps for its other interfaces, it would make 00.
+M=/var/lib/q3s/wlan_mac.bin
+[ -s $M ] || printf 'Intf0MacAddress=00037f%s\nEND\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' ')" > $M
+cp $M /opt/q3s/firmware/wlan/qca_cld/
+
 # Android tells the Wi-Fi driver this way that its firmware can be read now
 echo 1 > /sys/devices/platform/soc/b0000000.qcom,cnss-qca6490/fs_ready
 i=0; until [ -e /sys/class/net/wlan0 ]; do i=$((i+1)); [ $i -gt 30 ] && { echo "no wlan0"; break; }; sleep 1; done
