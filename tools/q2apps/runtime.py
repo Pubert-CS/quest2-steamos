@@ -134,6 +134,20 @@ def android_sound(path=Path('/etc/pipewire/pipewire-pulse.conf.d/50-q2-android.c
         tmp=path.with_name(path.name+'.new');tmp.write_text(PULSE);tmp.chmod(0o644);os.replace(tmp,path)
         return True
     except OSError as e:print('Android sound:',e,flush=True);return False
+def tracker_status(path=Path('/usr/bin/q2island-inner')):
+    """Record the dead child's shell status on the older Hollywood image."""
+    try:
+        data=path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!='d2bbed87588f66ee742ef4be958d808a4d76a68bf94220fced2a914ab19015e4':
+            return False
+        old=b'touch $RUN/$n.dead; log "$n EXITED: '
+        new=b'touch $RUN/$n.dead\n      # The child is already gone. Preserve its exit status before cleanup.\n      rc=0\n      wait "$(cat "$RUN/$n.pid")" 2>/dev/null || rc=$?\n      log "$n EXITED: status=$rc '
+        if data.count(old)!=1:return False
+        tmp=path.with_name(path.name+'.status-'+str(os.getpid()))
+        tmp.write_bytes(data.replace(old,new));tmp.chmod(0o755);os.replace(tmp,path)
+        return True
+    except OSError as e:print('Tracker status:',e,flush=True);return False
+
 def quiet():
     """The cleaner of shared memory reads every process's tables once a minute: a hitch in a game.  Now only in idle time."""
     for p in Path('/proc').glob('[0-9]*'):
@@ -145,6 +159,7 @@ def main():
     if late():print('Speaker: no longer 30 s late',flush=True)
     if android_sound():print('Android sound: no longer busy all the time',flush=True)
     if len(sys.argv)>1 and sys.argv[1]=='early':return   # before the desktop, which starts the sound
+    if tracker_status():print('Tracker exit status enabled',flush=True)
     quiet()
     if legacy_input():print('Legacy input: linked',flush=True)
     if buttons():print('Left X/Y: mapped',flush=True)

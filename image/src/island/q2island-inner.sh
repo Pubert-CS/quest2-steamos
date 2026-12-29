@@ -347,7 +347,11 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
     CTLLOGGED=1; sleep 1; grep -a -E "controller connected|onStatus|callback" $O/standins.log | tail -n 4 | while IFS= read -r l; do log "  stand-in: $l"; done; fi
   for n in servicemanager hwservicemanager telemetryhal allocator sensors cameramux mrsystem standins tracking fidelity iad; do
     [ -f $RUN/$n.pid ] || continue
-    alive $n || { [ -f $RUN/$n.dead ] || { touch $RUN/$n.dead; log "$n EXITED: $(tail -n 6 $O/$n.log | tr '\n' ' ')"; }; }
+    alive $n || { [ -f $RUN/$n.dead ] || { touch $RUN/$n.dead
+      # The child is already gone. Preserve its exit status before cleanup.
+      rc=0
+      wait "$(cat "$RUN/$n.pid")" 2>/dev/null || rc=$?
+      log "$n EXITED: status=$rc $(tail -n 6 $O/$n.log | tr '\n' ' ')"; }; }
   done
   v=$(grep -h "must be in VINTF manifest" $O/*.log 2>/dev/null | head -2 | tr '\n' ' ')
   [ -n "$v" ] && { log "a HAL this test runs was hidden from the manifest by mistake - ending the test: $v"; sleep 2; break; }
