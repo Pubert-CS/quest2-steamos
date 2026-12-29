@@ -1,6 +1,10 @@
 # SteamOS on Meta Quest headsets
 
-> **Based on [URFAVF3MBOY/quest2-steamos](https://github.com/URFAVF3MBOY/quest2-steamos)**, the original port of SteamOS to the Quest 2. This project continues from it with many additions, fixes and quality-of-life improvements, and its goal is to support more headsets than just the Quest 2.
+> ### Made possible by [URFAVF3MBOY](https://github.com/URFAVF3MBOY)
+>
+> URFAVF3MBOY started this and got SteamOS running on the Quest 2 in the first place. This project is based on their work, [URFAVF3MBOY/quest2-steamos](https://github.com/URFAVF3MBOY/quest2-steamos), and would not exist without it. Please give the original a star.
+>
+> This project continues from there with many additions, fixes and quality-of-life improvements, and its goal is to support more headsets than just the Quest 2. **[All pull requests are welcome.](#contributing)**
 
 This project runs the Steam Frame's ARM version of SteamOS (Valve's 0.3.0 image) natively on a Meta Quest 2. It is not an emulator and not a streaming setup. The headset boots straight into SteamOS, starts SteamVR and opens Steam's VR interface. Head and controller tracking come from Meta's own tracking software, which is run from the headset's stock partitions.
 
@@ -123,9 +127,27 @@ The short version. Besides these, support for more headsets, starting with the Q
 
 More detail is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
+## Contributing
+
+**All pull requests are welcome**, big or small: fixes, new features, support for other headsets, speed, documentation, even a typo. You don't need to ask first, and it doesn't have to be perfect.
+
+A few things help a pull request get merged quickly:
+
+- **Say what you tested**, and whether it was on a headset (which one) or only on a PC. "Not tested on a headset" is fine, as long as it says so.
+- **Keep to the [safety rules](#safety-rules).** Changes must never flash the bootloader or let firmware updates run.
+- **Don't add files that belong to Valve or Meta**, or anything with a headset's serial number or Wi-Fi details in it.
+- **Put risky features behind a setting**, so they can be switched off ([docs/SETTINGS.md](docs/SETTINGS.md)).
+
+No code? Trying a build on your headset and [reporting what happens](https://github.com/Pubert-CS/quest2-steamos/issues) helps just as much. [docs/BUILDING.md](docs/BUILDING.md) explains how to build it, and [docs/ROADMAP.md](docs/ROADMAP.md) has ideas for what to work on.
+
 ## Credits
 
-- [URFAVF3MBOY/quest2-steamos](https://github.com/URFAVF3MBOY/quest2-steamos), the original Quest 2 port that this project is based on.
+### The original port: URFAVF3MBOY
+
+**[URFAVF3MBOY](https://github.com/URFAVF3MBOY) created the [original SteamOS port for the Quest 2](https://github.com/URFAVF3MBOY/quest2-steamos)**, and the foundation of this project is their work: starting SteamOS on the headset, the display and lens correction, the GPU driver work, head and controller tracking through Meta's own software, SteamVR, sound, Wi-Fi, Bluetooth, and Windows games through Proton. All of their commits are kept in this repository's history, and their copyright is in the [license](LICENSE).
+
+### Also used here
+
 - Meta's [Quest 2 kernel source](https://github.com/facebookincubator/oculus-linux-kernel) (GPL-2.0).
 - The Linux kernel's [drm/msm](https://gitlab.freedesktop.org/drm/msm) GPU driver (GPL-2.0), the base of `kernel/q2msm`.
 - [Mesa](https://mesa3d.org) (Turnip, freedreno and zink; MIT), built for the boot image.
