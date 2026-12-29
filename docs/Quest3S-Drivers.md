@@ -40,7 +40,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Standby | Works | A tap on the power button: screen, sound, Steam and Wi-Fi off; 57 s later all of it back, woken with `q3ssleep wake`. The kernel stays awake, so the disk on the PC is safe. Not tried: waking with a button, how much it saves, the kernel's deep sleep (off on purpose) | `q3ssleep` |
 | Light sensor | Works | `quest3s/light.py` reads all six colour channels, two readings within 2 %. Not compared with a light meter; nothing uses it yet | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
-| Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
+| Built-in storage | Partly | Read at 1.1 GB/s (the PC's disk over the cable: 40 MB/s). Never written. SteamOS from the PC leaves the driver out; with `--storage` it is loaded and all 97 disks and partitions are locked (a write got "not permitted", 2026-12-29). See "SteamOS without a PC" | `ufs_qcom` |
 | Head tracking | Partly | Meta's tracker gives the head's rotation 790 times a second to the file SteamVR's driver reads. SteamVR uses it (0.5 ms old on average, 4 ms at most) and says "6DoF", and the position moves: carried 26 cm by a person, Meta's log says 6DoF. Not looked at in SteamVR while moving. It starts and stops with SteamVR. Costs a third of one CPU core and 455 MB | `quest3s/island-inner.sh`, `quest3s/pack_island.py` |
 
 ## SteamOS
@@ -54,6 +54,24 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | The screen path for SteamVR | Works | The port's Vulkan layer gives programs the panel as a display. `vkcube --wsi display`, 1920x3664: 900 pictures, 89.8 a second, 894 of 899 exactly one refresh apart, no CPU copy. SteamVR draws smaller pictures and the display engine scales them up. The desktop comes back afterwards |
 | Wayland programs | Works | `vkcube-wayland` in gamescope (off screen): 3 starts of 3 drew all 600 pictures, 90.2 a second, longest gap 43 ms at the start. SteamOS's own Vulkan layer for gamescope (3.16.30) let it hang or crash after 5 to 8 pictures; the image brings the layer of gamescope 3.17.4 (`docs/BUILDING.md`). X11 programs still work with it: 900 pictures with 8 changes of resolution, and Steam's desktop goes straight to the lens warp as before |
 | SteamVR | Partly | Starts from the desktop (`q3svr start`, Ctrl+Alt+V, or Steam), shows Steam's VR pages and the 3S's controllers, and stops cleanly. 90 Hz, 1536x2928 scaled to the panel: 19693 pictures in 220 s took one refresh, 31 took two, none longer; 58 to 60 °C, about -1.8 A. **Each eye has its own picture** (read from the panel's memory): a test board red for the left and blue for the right eye was red only in the left half and blue only in the right, and a board at 0.5 m is 33.5 px further towards the nose in both eyes than one at 1 m (32 expected at the slider's 68 mm). `hello_xr` (OpenXR, Vulkan) draws its cubes in it at 88 to 89 a second. Not tested: signed in, a Steam game, and nobody looked through the lenses at it |
+
+## SteamOS without a PC
+
+Prepared on 2026-12-29 and **not installed yet**. Installing erases Quest OS's apps and data (the partition `userdata`, 109 GB). `quest3s/storage.sh` does all the writing, and only to `userdata` and the active boot partition; Linux has every other one locked.
+
+| Step | Image | What it does | State |
+| --- | --- | --- | --- |
+| 1 | `--storage look` | SteamOS from the PC, storage readable, everything locked | Tried: starts, `boot_b` is byte for byte the stock `boot.img` |
+| 2 | `--storage copy` | Copies the PC's disk to `userdata` and compares it (about 9 minutes), then the boot menu | Tested on made-up files only |
+| 3 | `--storage run`, with `fastboot boot` | SteamOS from the headset, no PC, no time limit. Nothing is flashed yet: a restart is Quest OS again, which may want to erase `userdata` | Not tried |
+| 4 | `/opt/q3s/storage boot FILE`, in SteamOS | Writes that image to `boot_b` and compares it; the old one goes back if that fails | Tested on made-up files only |
+
+- **Not with `fastboot flash`** in step 4: it takes the slot's "successful" mark away (bootloader function at `0x691e4`). Without it the bootloader counts starts down from 7 and then gives the slot up. The same happened on the Quest 2.
+- **The disk is copied, not made new.** SteamOS's `mkfs.btrfs` 6.19 makes a disk that this kernel cannot mount for writing (`block-group-tree`, tried in memory). `q2install` would have done that.
+- The image has to fit into 96 MB: its last archive is packed with zstd (94 MB). The kernel has no xz.
+- Without a PC, heat (the limits above) and an empty battery (2 %) switch the headset off instead of restarting it.
+- **Way back:** `fastboot flash boot_b` with the stock `boot.img` of the installed firmware, then "Factory data reset" in recovery.
+- **adb** (`quest3s/adb.sh`): SteamOS's own `adbd`, over the cable only. It asks nobody for a key, so it must never listen on Wi-Fi. Not tried yet.
 
 ## Names
 
