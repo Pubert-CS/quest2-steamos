@@ -1,7 +1,8 @@
-/* q3vdec IN.h264 WIDTH HEIGHT > OUT.nv12: tests the Quest 3S video decoder (/dev/video32). It takes only dma-buf memory,
- * so ffmpeg's v4l2m2m decoders cannot use it. IN: Annex B with an access unit delimiter before each picture, no B frames.
- *   ffmpeg -i X -c:v libx264 -bf 0 -bsf:v h264_metadata=aud=insert -f h264 IN.h264
- * clang --target=aarch64-linux-android30 -static q3vdec.c */
+/* Tests the Quest 3S video chip. It takes only dma-buf memory, so ffmpeg's v4l2m2m codecs cannot use it.
+ * q3video IN.h264 WIDTH HEIGHT > OUT.nv12      decoder (/dev/video32). IN: Annex B, an access unit delimiter before each
+ *   picture, no B frames: ffmpeg -i X -c:v libx264 -bf 0 -bsf:v h264_metadata=aud=insert -f h264 IN.h264
+ * q3video IN.nv12 WIDTH HEIGHT enc > OUT.h264  encoder (/dev/video33)
+ * clang --target=aarch64-linux-android30 -static q3video.c */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/dma-buf.h>
@@ -40,10 +41,10 @@ static int queue(int v, uint32_t type, int i, size_t used, uint32_t flags, long 
 int main(int argc, char **argv)
 {
 	if (argc < 4) return 2;
-	int w = atoi(argv[2]), h = atoi(argv[3]), v = open("/dev/video32", O_RDWR | O_NONBLOCK), heap = open("/dev/dma_heap/system", O_RDWR);
+	int enc = argc > 4, w = atoi(argv[2]), h = atoi(argv[3]), v = open(enc ? "/dev/video33" : "/dev/video32", O_RDWR | O_NONBLOCK), heap = open("/dev/dma_heap/system", O_RDWR);
 	FILE *f = fopen(argv[1], "rb");
 	if (v < 0 || heap < 0 || !f) { perror("open"); return 1; }
-	static uint8_t s[16 << 20]; size_t n = fread(s, 1, sizeof(s), f), at = 0;
+	static uint8_t s[128 << 20]; size_t n = fread(s, 1, sizeof(s), f), at = 0;
 
 	struct v4l2_event_subscription e = { .type = V4L2_EVENT_SOURCE_CHANGE };
 	DO(VIDIOC_SUBSCRIBE_EVENT, &e);
@@ -51,30 +52,37 @@ int main(int argc, char **argv)
 	struct v4l2_format fi = { .type = IN }, fo = { .type = OUT };
 	fi.fmt.pix_mp = (struct v4l2_pix_format_mplane){ .width = w, .height = h, .pixelformat = V4L2_PIX_FMT_H264, .num_planes = 1 };
 	fi.fmt.pix_mp.plane_fmt[0].sizeimage = 2 << 20;
+	if (enc) fi.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
 	DO(VIDIOC_S_FMT, &fi);
 	fo.fmt.pix_mp = (struct v4l2_pix_format_mplane){ .width = w, .height = h, .pixelformat = V4L2_PIX_FMT_NV12, .num_planes = 1 };
+	if (enc) fo.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
 	DO(VIDIOC_S_FMT, &fo);
+	if (enc) DO(VIDIOC_G_FMT, &fi);
+	size_t line = fi.fmt.pix_mp.plane_fmt[0].bytesperline, rows = fi.fmt.pix_mp.height, one = w * h * 3 / 2;
 	struct v4l2_requestbuffers r = { .count = 4, .type = IN, .memory = V4L2_MEMORY_DMABUF };
 	DO(VIDIOC_REQBUFS, &r);
-	int nin = r.count > 32 ? 32 : r.count, type = IN, frames = 0, pics = 0, ready = 0;
+	int nin = r.count > 32 ? 32 : r.count, type = IN, frames = 0, pics = 0, ready = 0, source = 0;
 	unsigned free_in = (1u << nin) - 1;
 	for (int i = 0; i < nin; i++) if (make(heap, &bufs[0][i], fi.fmt.pix_mp.plane_fmt[0].sizeimage)) { perror("memory"); return 1; }
 	DO(VIDIOC_STREAMON, &type);
 
 	for (int idle = 0; idle < 20; ) {
 		while (at < n && free_in) {   /* one picture for each free buffer */
-			size_t to = at + 5;
-			while (to + 5 < n && memcmp(s + to, "\0\0\0\1\x09", 5)) to++;
+			size_t to = at + (enc ? one : 5), used;
+			while (!enc && to + 5 < n && memcmp(s + to, "\0\0\0\1\x09", 5)) to++;
 			if (to + 5 >= n) to = n;
 			int i = __builtin_ctz(free_in);
-			memcpy(bufs[0][i].p, s + at, to - at);
-			if (queue(v, IN, i, to - at, 0, frames++)) { perror("QBUF in"); return 1; }
+			if (enc) for (int j = 0; j < h * 3 / 2; j++) memcpy(bufs[0][i].p + (j < h ? j : rows + j - h) * line, s + at + j * w, w);
+			else memcpy(bufs[0][i].p, s + at, to - at);
+			used = enc ? line * rows * 3 / 2 : to - at;
+			if (queue(v, IN, i, used, 0, 33333L * frames++)) { perror("QBUF in"); return 1; }
 			free_in &= ~(1u << i); at = to;
 		}
 		struct pollfd p = { v, POLLIN | POLLOUT | POLLPRI, 0 };
 		poll(&p, 1, 100);
 		struct v4l2_event ev = { 0 };
-		if ((p.revents & POLLPRI) && !ioctl(v, VIDIOC_DQEVENT, &ev) && ev.type == V4L2_EVENT_SOURCE_CHANGE && !ready) {
+		if ((p.revents & POLLPRI) && !ioctl(v, VIDIOC_DQEVENT, &ev) && ev.type == V4L2_EVENT_SOURCE_CHANGE) source = 1;
+		if ((source || enc) && !ready) {   /* the encoder knows its size from the start */
 			DO(VIDIOC_G_FMT, &fo);
 			struct v4l2_control c = { .id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE };
 			DO(VIDIOC_G_CTRL, &c);
@@ -97,7 +105,8 @@ int main(int argc, char **argv)
 				struct dma_buf_sync y = { DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
 				ioctl(bufs[1][q.index].fd, DMA_BUF_IOCTL_SYNC, &y);
 				size_t line = fo.fmt.pix_mp.plane_fmt[0].bytesperline; char *b = bufs[1][q.index].p + pl.data_offset;
-				for (int j = 0; j < h * 3 / 2; j++) fwrite(b + (j < h ? j : fo.fmt.pix_mp.height + j - h) * line, 1, w, stdout);
+				if (enc) fwrite(b, 1, pl.bytesused - pl.data_offset, stdout);
+				else for (int j = 0; j < h * 3 / 2; j++) fwrite(b + (j < h ? j : fo.fmt.pix_mp.height + j - h) * line, 1, w, stdout);
 				y.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ; ioctl(bufs[1][q.index].fd, DMA_BUF_IOCTL_SYNC, &y);
 				pics++;
 			}
@@ -105,9 +114,10 @@ int main(int argc, char **argv)
 		}
 		if (at >= n && !did) {
 			struct v4l2_decoder_cmd stop = { .cmd = V4L2_DEC_CMD_STOP };
-			if (!idle++) ioctl(v, VIDIOC_DECODER_CMD, &stop);
+			struct v4l2_encoder_cmd end = { .cmd = V4L2_ENC_CMD_STOP };
+			if (!idle++) enc ? ioctl(v, VIDIOC_ENCODER_CMD, &end) : ioctl(v, VIDIOC_DECODER_CMD, &stop);
 		} else if (!did) usleep(1000);
 	}
 	fprintf(stderr, "%d pictures in, %d out\n", frames, pics);
-	return pics != frames;
+	return enc ? pics < frames : pics != frames;   /* the encoder may give the headers a buffer of their own */
 }
