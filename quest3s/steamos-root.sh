@@ -15,15 +15,28 @@ for g in 3001:aid_bt 3002:aid_bt_net 3003:aid_inet 3004:aid_net_raw 3005:aid_net
   grep -q "^${g#*:}:" $NR/etc/group || echo "${g#*:}:x:${g%%:*}:" >> $NR/etc/group
 done
 
+# The port's names: q2... is q3s... here (pack_ramtest.py). On a disk from before that, what the port wrote again under a new
+# name goes under its old one. Compiled programs still open the three folders by the old names.
+find $NR/etc $NR/usr/bin $NR/usr/lib/q3s $NR/usr/share/q3s* $NR/usr/local/bin $NR/home/.steamos/offload/usr/local/bin ! -type d -name '*q3s*' 2>/dev/null | while read -r f; do
+  n=${f##*/}; rm -f "${f%/*}/${n%%q3s*}q2${n#*q3s}"
+done
+for n in neofetch fastfetch; do [ "$(readlink $NR/usr/bin/$n)" != q2fetch ] || ln -sf q3sfetch $NR/usr/bin/$n; done
+for o in var/lib/q2 var/log/q2 usr/share/q2vr; do [ -e $NR/$o ] || ln -s q3s${o##*q2} $NR/$o; done
+mkdir -p $W/q3s-klog.service.d   # SteamOS mounts its own /var/log later, and this is the first program of the port that uses it
+cat > $W/q3s-klog.service.d/q3s.conf <<'CONF'
+[Service]
+ExecStartPre=-/bin/sh -c 'cd /var/log; [ -L q2 ] || [ ! -d q2 ] || [ -e q3s ] || mv q2 q3s; mkdir -p q3s; [ -e q2 ] || ln -s q3s q2'
+CONF
+
 # Only the services that work here. The rest drives Quest 2 hardware: cameras, SyncBoss, Meta's tracker, power button, CPU
 # numbers of an 8-core chip.
-for l in $W/*.wants/q2-*; do
-  case "${l##*/}" in q2-kmsd.service|q2-desktop.service|q2-klog.service|q2-shmclean.service) ;; *) rm -f "$l" ;; esac
+for l in $W/*.wants/q3s-*; do
+  case "${l##*/}" in q3s-kmsd.service|q3s-desktop.service|q3s-klog.service|q3s-shmclean.service) ;; *) rm -f "$l" ;; esac
 done
 # The first two give the USB port a new function, and SteamOS's disk hangs on that cable. The desktop starts the others: they
 # load Quest 2 drivers and firmware and set up its Bluetooth chip.
-for f in q2usbpc q2pcvr q2wifi q2audio q2bt q2fw; do printf '#!/bin/sh\necho "not on the Quest 3S"\nexit 1\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
-mkdir -p $NR/var/lib/q2; : > $NR/var/lib/q2/nometabus   # the port's VR profile never lets the GPU sleep
+for f in q3susbpc q3spcvr q3swifi q3saudio q3sbt q3sfw; do printf '#!/bin/sh\necho "not on the Quest 3S"\nexit 1\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
+mkdir -p $NR/var/lib/q3s; : > $NR/var/lib/q3s/nometabus   # the port's VR profile never lets the GPU sleep
 rm -f /dev/mem   # nothing may read the Quest 2's register addresses here
 
 # Nobody else may touch the link the disk is on.
@@ -105,5 +118,5 @@ UNIT
 pulse.cmd = [ { cmd = "load-module" args = "module-pipe-sink file=/run/q3s-sound sink_name=q3s_speakers format=s16le rate=48000 channels=2 sink_properties=device.description=Quest3S-speakers" flags = [ ] } ]
 CONF
 fi
-log "Quest 3S: $(ls $W/*.wants | grep -c '^q[23]') services, drivers in /opt/q3s/modules"
+log "Quest 3S: $(ls $W/*.wants | grep -c '^q3s') services, drivers in /opt/q3s/modules"
 kill $CONSOLE; pkill getty; pkill -9 bash   # the console of the boot image; q3s-console takes over

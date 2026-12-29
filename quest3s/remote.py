@@ -14,7 +14,7 @@ import time
 import zlib
 
 BAND = 64
-PICTURE = '/tmp/q2fb/Xvfb_screen0'   # an XWD file: header, colours, then the pixels (BGRX)
+PICTURE = '/tmp/q3sfb/Xvfb_screen0'   # an XWD file: header, colours, then the pixels (BGRX)
 
 
 def bands(old, new, pitch):

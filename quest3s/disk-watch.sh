@@ -10,7 +10,7 @@ dump() {
   echo "-- firewall tables"; bb cat /proc/net/ip6_tables_names /proc/net/ip_tables_names
   echo "-- interfaces"; bb ip addr show usb0; bb cat /proc/net/dev
   counters
-  echo "-- messages before the hang"; bb dmesg | bb grep -vE 'q2-desk|audit|systemd' | bb grep -B 40 'sysrq: Show Blocked' | bb head -n 41
+  echo "-- messages before the hang"; bb dmesg | bb grep -vE 'q3s-desk|audit|systemd' | bb grep -B 40 'sysrq: Show Blocked' | bb head -n 41
   echo "-- programs"; bb top -b -n 1 | bb head -n 25
   echo "-- kernel"; bb dmesg | bb grep -A 60 'sysrq: Show Blocked' 
   echo "=== end"

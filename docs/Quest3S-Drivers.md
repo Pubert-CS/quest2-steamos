@@ -19,7 +19,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Rotation | Works | 270 degrees; text confirmed upright through both lenses | |
 | Lens correction | Partly | Meta's own formula and numbers for the 3S (same as the Quest 2's) run on the headset; not yet confirmed by eye. The lens distance is fixed at 63 mm | the slider's sensor (`ak09973`) |
 | 72/80/96/100/120 Hz | Not tested | The modes are listed | |
-| GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load in the RAM test, 55 °C at most. SteamOS stops at 545 MHz (a limit of the port) | `q2_gpudcvs=1`; without it the port pins one speed and the GPU never sleeps |
+| GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load in the RAM test, 55 °C at most. SteamOS stops at 545 MHz (a limit of the port) | `q3s_gpudcvs=1`; without it the port pins one speed and the GPU never sleeps |
 | CPU clock | Works | `schedutil` changes the speed (691 MHz to 2.05 and 2.36 GHz). The kernel starts with `performance`: 74 °C with Steam open | `quest3s/hardware.sh` |
 | Fan | Works | Levels 0-5, 3000-4400 rpm. It speeds up by 150 rpm a second | `pwm-tach-fan` |
 | Battery level | Works | Level, temperature, current, charge cycles | `bq27z561` |
@@ -49,6 +49,10 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Steam | Partly | Sign-in screen on the headset. Not signed in, no game started. It draws on the GPU but joins the picture on the CPU (2 to 3 cores) |
 | gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. Not tried on the panel |
 | Wayland on the panel, SteamVR | Not tested | |
+
+## Names
+
+On the 3S everything the port calls `q2...` is called `q3s...` (`q2steam` is `q3ssteam`, `/var/lib/q2` is `/var/lib/q3s`), and "Quest 2" in its texts is "Quest 3S". `rename()` in `quest3s/pack_ramtest.py` does it while it packs the image, so the port's files in this repository stay as they are for the Quest 2. A name stays `q2` when a compiled program contains it (`/opt/q2...`, `/dev/shm/q2...`, four files in `/run`, the driver `q2hmd`, the layer `q2vrdisplay`), when it marks or backs up a file of SteamOS that the port changed (`.q2orig`, `# q2:`, `# Quest 2 port`), and in capitals (`Q2VR_LAYER`). `/var/lib/q2`, `/var/log/q2` and `/usr/share/q2vr` are links to the new folders, for the same programs. A disk with the old names is moved over at its first start. An image from before the rename must not be started on that disk afterwards: both sets of services would run.
 
 ## Drivers left out on purpose
 
@@ -83,6 +87,6 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 - **SteamOS's disk was read-only.** Its btrfs has a "block group tree", which 5.10 can only read. SteamOS's own `btrfstune` converts it once (in the changes file, not in the image).
 - **Every firmware failed (-110), so no GPU and no ADSP.** `firmware_class/parameters/path` keeps the line end of `echo`; use `printf`.
 - **The display program took the wrong screen.** The first connector is a virtual one; it now looks for the one with 1920x3664.
-- **Steam closed after a minute.** The port's `q2composer` restarts it five times to find the best drawing mode, but Steam still waited 60 s for SteamVR each time. `q2_vrauto=0` skips the wait.
+- **Steam closed after a minute.** The port's `q3scomposer` restarts it five times to find the best drawing mode, but Steam still waited 60 s for SteamVR each time. `q3s_vrauto=0` skips the wait.
 - **Sound only came through at 4 KB/s.** A stream that ran dry never plays again. `q3stone` fills gaps with silence and closes the stream after 3 s.
 - **Straight lines looked bent inwards.** The port's desktop view used the lens curve the wrong way round, so it added to the lens's own bending. Meta's formula was read from `libvrapiimpl.so` in the headset's firmware (`Distortion_HmdConfig.cpp`, headset type 0x111 = 3S).

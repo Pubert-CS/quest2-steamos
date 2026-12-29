@@ -87,13 +87,26 @@ writable_disk() {
   for d in dev proc sys; do umount $T/$d; done; sync
 }
 
+# A disk from before pack_ramtest.py's rename(): the port's folders get their new names before its init looks for the settings
+# in them. steamos-root.sh does the rest.
+old_names() {
+  R=/tmp/rw; mkdir -p $R
+  mount -t btrfs -o noatime /dev/nbd0 $R || { L "cannot write the disk"; return; }
+  for o in $R/var/lib/q2 $R/var/log/q2 $R/usr/lib/q2 $R/usr/share/q2vr $R/usr/share/q2fw $R/usr/share/q2pcvr; do
+    n=${o%q2*}q3s${o##*q2}
+    [ -L $o ] || [ ! -d $o ] || { [ ! -e $n ] && mv $o $n && L "${o#$R} is ${n#$R} now"; } || L "${o#$R} was not moved"
+  done
+  for f in gpu_off tu ht_camera speaker; do [ ! -e $R/var/lib/q3s/q2$f ] || mv $R/var/lib/q3s/q2$f $R/var/lib/q3s/q3s$f; done
+  umount $R
+}
+
 steamos() {
   # Wi-Fi, sound, cameras, video, SyncBoss, when the image has their firmware (--add). q3s-sound.service starts the ADSP.
   if [ -e /lib/firmware/adsp.mdt ]; then
     for m in $(cat /lib/modules/modules.load.late); do insmod /lib/modules/$m || L "$m did not load"; done
     mdev -s
   fi
-  [ -x /bin/qscreen ] && /bin/qscreen -r 270 -k > /tmp/qscreen.log 2>&1 &   # the log as text, until the desktop is ready (q2kms)
+  [ -x /bin/qscreen ] && /bin/qscreen -r 270 -k > /tmp/qscreen.log 2>&1 &   # the log as text, until the desktop is ready (q3skms)
   ip link set lo up; ip link set usb0 up
   L "SteamOS: waiting for tools/q3s_serve.py on the PC"
   min=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^q3s_minutes=//p')
@@ -101,9 +114,10 @@ steamos() {
   kill $TIMER   # q3nbd restarts the headset from here on: when the PC or the cable is gone, or after q3s_minutes
   echo 1 > /proc/sys/kernel/panic_on_oops
   writable_disk
-  rm -f /usr/bin/qscreen /usr/bin/q2logo /usr/bin/q2charge /usr/share/q2modules.tar.gz /usr/share/q2audio.tar.gz   # for the Quest 2
+  old_names
+  rm -f /usr/bin/qscreen /usr/bin/q3slogo /usr/bin/q3scharge /usr/share/q3smodules.tar.gz /usr/share/q3saudio.tar.gz   # for the Quest 2
   export _Q2P_DONE=1   # it does not ask whether the power button or a charger started the headset
-  exec sh /init.q2
+  exec sh /init.q3s
 }
 [ -e /etc/q3s ] && { ( while :; do getty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color; sleep 1; done ) & export CONSOLE=$!; steamos; wait; }
 

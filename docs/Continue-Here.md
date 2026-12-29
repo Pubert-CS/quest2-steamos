@@ -7,6 +7,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 - **SteamOS runs on the Quest 3S (2026-12-29)**, with the desktop and Steam's sign-in screen drawn by the GPU, sound, Bluetooth and Wi-Fi search. What works and what does not: `docs/Quest3S-Drivers.md`.
 - **Nothing has been flashed.** The kernel and the start-up image come from RAM (`fastboot boot`), the disk comes from the PC over the USB cable. A restart brings Quest OS back; SteamOS does that by itself after 60 minutes, or when the PC stops answering for 40 s.
 - Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52507694626. Newer, not tried: run 52516764957, with `q3s-ncm-lost-timer.patch`.
+- **Names on the headset are `q3s...`, not `q2...`** ("Names" in `docs/Quest3S-Drivers.md`). Checked on the PC only; the first start with it is still to come. Copy the disk's `.changes` file before.
 
 | File | What it does |
 | --- | --- |
@@ -21,7 +22,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 1. Start the new image and see that Wi-Fi, Bluetooth, sound output, charging, the PC window and the log start by themselves (each was only started by hand so far).
 2. Join a Wi-Fi network (the first tries ended in "wrong key"), then sign in to Steam. The owner types both passwords.
-3. Steam's picture joined by the GPU instead of the CPU (`q2composer`), then measure the desktop's frame pacing.
+3. Steam's picture joined by the GPU instead of the CPU (`q3scomposer`), then measure the desktop's frame pacing.
 4. The new kernel (USB network fix).
 5. Lens model for the 3S, gamescope on the panel, SteamVR, head tracking, cameras, controllers, video decoder.
 
@@ -50,7 +51,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 - Anything put behind `vendor_boot`'s ramdisk has to start with 4 zero bytes (or be LZ4 "legacy" itself).
 - `panic=10` did not bring the headset back after that hang: hold the power button.
-- Never run `q2logo`, `q2charge` or `qscreen -S` on a 3S as they are: they write to the Quest 2 splash address `0x9c000000`. The 3S splash is at `0xbfc00000`, 0x7e90000 bytes.
+- Never run `q3slogo`, `q3scharge` or `qscreen -S` on a 3S as they are: they write to the Quest 2 splash address `0x9c000000`. The 3S splash is at `0xbfc00000`, 0x7e90000 bytes.
 - The bootloader leaves the panel at 90 Hz. A legacy SETCRTC with exactly that mode fails with EINVAL ("active without enabled"). An atomic commit with `MODE_ID`, `ACTIVE` and both planes works, also after the output was off.
 - Load drivers with their options from `/proc/cmdline`: `insmod` ignores them, `modprobe` reads them. Each headset can have another panel.
 - `msm_drm` waits `/sys/class/firmware/timeout` seconds for a panel file before the display appears.

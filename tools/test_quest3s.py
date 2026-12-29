@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Quest 3S RAM test image: the packer writes a boot image that reads back right, and the driver loop in
-quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load.
+quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load. The port's names become 3S names.
 usage: test_quest3s.py [modules.load modules.dep [vendor_boot.img boot_q3s_ramtest.img]]
 With files of a firmware it also checks the real driver list and the ramdisk as the bootloader joins it."""
 import gzip, io, os, re, socket, struct, subprocess, sys, tarfile, tempfile, threading, zlib
@@ -72,13 +72,7 @@ def files(img):
     d = img[4096 + p.up(ksz):][:rsz].lstrip(b"\0")
     while d:
         z = zlib.decompressobj(31); x = z.decompress(d); d = z.unused_data
-    out, i = {}, 0
-    while True:
-        size, nlen = int(x[i + 54:i + 62], 16), int(x[i + 94:i + 102], 16)
-        name = x[i + 110:i + 109 + nlen].decode(); i += (110 + nlen + 3) // 4 * 4
-        if name == "TRAILER!!!":
-            return out
-        out[name] = x[i:i + size]; i += (size + 3) // 4 * 4
+    return {n: data for n, data, _ in p.cpio(x)}
 
 
 def test_built():
@@ -95,6 +89,52 @@ def test_built():
                 i = tarfile.TarInfo(n); i.type, i.size, i.mode, i.linkname = kind, len(data), 0o755, link
                 t.addfile(i, io.BytesIO(data))
         assert p.unpacked(d + "/x.tar.gz") == [("opt", b"", 0o40755), ("opt/x", b"hi", 0o100755), ("opt/y", b"x", 0o120777)]
+
+
+def test_names():
+    """pack_ramtest.rename(): the port's init and tools get 3S names, and what compiled programs look for keeps its name."""
+    for old, new in ((b"systemctl start q2-kmsd; q2steam & pgrep -f '[q]2vrd' /proc/cmdline q2_vrauto=0", b"systemctl start q3s-kmsd; q3ssteam & pgrep -f '[q]3svrd' /proc/cmdline q3s_vrauto=0"),
+                     (b"$NR/var/lib/q2/x /usr/lib/q2 $NR/opt/q2gpu/bin/q2gputest $R/q2/props", b"$NR/var/lib/q3s/x /usr/lib/q3s $NR/opt/q2gpu/bin/q2gputest $R/q2/props"),
+                     (b"Q2VR_LAYER /dev/shm/q2pose libq2vrdisplay.so $f.q2orig # q2: own", b"Q2VR_LAYER /dev/shm/q2pose libq2vrdisplay.so $f.q2orig # q2: own"),
+                     (b"Description=Quest 2: x\n# on the Quest 2\nMeta Quest 2 Quest2-Speakers", b"Description=Quest 3S: x\n# on the Quest 2\nMeta Quest 2 Quest3S-Speakers")):
+        assert p.rename(old) == new, p.rename(old)
+    port = open(os.path.join(R, "image", "src", "init", "init"), "rb").read().replace(b"\r\n", b"\n")
+    init = p.rename(port)
+    assert p.rename(init) == init and b"\nexec switch_root" in init
+    assert subprocess.run(["sh", "-n"], input=init, capture_output=True).stderr == b""
+    lines = list(zip(port.split(b"\n"), init.split(b"\n"), strict=True))
+    assert all(a == b for a, b in lines if len(a) > 4000), "a picture in base64 was changed"
+    # no new name is one that was there before, or one of ours
+    words = lambda t: set(re.findall(rb"(?<![\w.])q3s[\w-]*", t))
+    assert {w for w in words(port) if b"q2" + w[3:] in port} <= {b"q3s", b"q3s-init"}
+    here = os.path.join(R, "quest3s")
+    ours = b"".join(open(os.path.join(here, f), "rb").read() for f in ("steamos-root.sh", "pack_ramtest.py"))
+    ours = set(re.findall(rb'(?:> \$W/|/run/|"etc/|sink_name=)(q3s[\w-]+)(?![\w-]|\.service\.d)', ours))
+    assert len(ours) >= 6 and not ours & words(init), ours & words(init)
+    # no path in a compiled program is one that the scripts have under a new name, except in the folders with a link
+    base = open(os.path.join(R, "boot_steamos_usb.img"), "rb").read()
+    port = {n: d for n, d, _ in p.tools(p.alpine(base)[1])}
+    text = init + b"".join(d for d in port.values() if b"\0" not in d)
+    programs = [d for d in port.values() if d[:4] == b"\x7fELF"]
+    for d in [open(os.path.join(R, "image", "prebuilt", "q2gpu.tar.gz"), "rb").read()] + [d for n, d in port.items() if n.endswith(".tar.gz")]:
+        with tarfile.open(fileobj=io.BytesIO(d)) as t:
+            programs += [t.extractfile(m).read() for m in t if m.isfile()]
+    paths = {w for d in programs for w in re.findall(rb"/(?:dev|run|tmp|opt|usr|var|data)/[\w./-]*", d) if b"/q2" in w}
+    lost = {w for w in paths if p.rename(w) != w and p.rename(w) in text and not re.match(rb"/var/(lib|log)/q2|/usr/share/q2vr/", w)}
+    assert len(paths) > 40 and not lost, lost
+    assert "usr/share/q3svr/driver_q2hmd.so" in port and "usr/share/q3svr/q3sbtattach" in port and "init" not in port
+
+
+def test_old_names():
+    """quest3s/steamos-root.sh: of a disk's old files only those go that the port has written again under a new name."""
+    root = open(os.path.join(R, "quest3s", "steamos-root.sh"), encoding="utf-8").read()
+    step = root[root.index("find $NR/etc"):root.index("for n in neofetch")]
+    with tempfile.TemporaryDirectory() as d:
+        for f in ("etc/q3s-a.service", "etc/q2-a.service", "etc/x/90-q3s-b.conf", "etc/x/90-q2-b.conf", "etc/q2-mine.service", "usr/bin/q3ssteam", "usr/bin/q2steam", "usr/bin/q2mine", "usr/lib/q3s/q2msm.ko"):
+            os.makedirs(os.path.dirname(f"{d}/{f}"), exist_ok=True); open(f"{d}/{f}", "w").close()
+        subprocess.run(["sh", "-c", "NR=.\n" + step], cwd=d, check=True)
+        left = {os.path.relpath(os.path.join(a, f), d).replace(os.sep, "/") for a, _, fs in os.walk(d) for f in fs}
+        assert left == {"etc/q3s-a.service", "etc/x/90-q3s-b.conf", "etc/q2-mine.service", "usr/bin/q3ssteam", "usr/bin/q2mine", "usr/lib/q3s/q2msm.ko"}, left
 
 
 def test_log():
@@ -169,7 +209,7 @@ def test_loop():
     assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
-test_pack(); test_built(); test_disk(); test_log(); test_remote(); test_loop()
+test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_log(); test_remote(); test_loop()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}

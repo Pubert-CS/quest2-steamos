@@ -9,13 +9,37 @@ For `fastboot boot` only, never flash it. The drivers come from the vendor_boot 
 --stock has to be the boot image of the firmware that is installed. With --kernel and --modules (both from one run of
 build-quest3s-kernel.yml) our own kernel and drivers take the place of the stock ones.
 --steamos makes the image that starts SteamOS from the PC (tools/q3s_serve.py). It takes the compiled quest3s/q3nbd.c, and
---base is then the port's USB image, whose whole ramdisk is used.
+--base is then the port's USB image, whose whole ramdisk is used. Everything the port calls q2 is called q3s there (rename()).
 --firmware adds the GPU's files from the stock vendor partition, --add unpacks an archive (q3sgputest.tar.gz) over the root.
 """
 import argparse, glob, gzip, os, re, struct, tarfile, zlib
 
 PAGE = 4096
 up = lambda n: (n + PAGE - 1) // PAGE * PAGE
+
+# Names that stay q2, because a compiled program or a file changed on the disk earlier has them (docs/Quest3S-Drivers.md).
+KEEP = rb"""
+    /dev/shm/q2 | /dev/q2kgsl | /run/user/1000/q2-set | /run/q2(?: kms-vr\.sock | kms\.taken | headtrack\.pid | metactl )   # shared with programs
+  | (?<![\w.])q2(?: hmd | vrdisplay | vrbsem | vr_Get | gltrace | quest | camcalib\.txt | props )   # SteamVR driver, layers, Meta's tracker
+  | (?<![\w.])q2(?: -turnip | gputest | rgb | msm | _dfps_ppm )   # Mesa, a shader, the kernel
+  | \bopt/q2[\w./-]*         # Mesa looks for its files here
+  | (?<![a-z])/q2(?![\w.-])  # a folder in the container of Meta's tracker
+  | (?<=[#]\ )q2: | (?<=')q2:   # marks in Lepton's files and fstab: without them the port takes its own version for Valve's
+"""
+RULE = re.compile(rb"(" + KEEP + rb") | (?<![\w.])(?: q2 | (\[q\])2 )", re.X)
+TEXTS = (   # right on a Quest 2, wrong here
+    (b"hostname quest2", b"hostname quest3s"),
+    (b"type on the USB keyboard", b"type in the window on the PC (tools/q3s_remote.py)"),
+    (b"Display (splash fb): 1920x3664 (qscreen)", b"Panel: 1920x3664"),
+)
+
+
+def rename(data):
+    """The port's text for the Quest 3S: a word that starts with q2 starts with q3s, "Quest 2" outside comments is "Quest 3S"."""
+    data = RULE.sub(lambda m: m[1] or (m[2] or b"q") + b"3s", data)
+    for old, new in TEXTS:
+        data = data.replace(old, new)
+    return re.sub(rb'(?m)^([^#\n]*)(?<!Meta )(?<!-q ")(Quest ?)2\b(?! CPU)', rb"\1\g<2>3S", data)
 
 
 def newc(name, data, mode, ino):
@@ -25,14 +49,40 @@ def newc(name, data, mode, ino):
     return out + b"\0" * (-len(data) % 4)
 
 
-def alpine(base, whole=False):
-    """The first archive of the Quest 2 base image's ramdisk (the ones after it are Quest 2 tools), or all of them."""
+def cpio(x):
+    """The files of an archive that newc() made, or cpio -H newc, as (name, data, mode)."""
+    i = 0
+    while True:
+        mode, size, nlen = (int(x[i + o:i + o + 8], 16) for o in (14, 54, 94))
+        name = x[i + 110:i + 109 + nlen].decode()
+        i += (110 + nlen + 3) // 4 * 4
+        if name == "TRAILER!!!":
+            return
+        yield name, x[i:i + size], mode
+        i += (size + 3) // 4 * 4
+
+
+def alpine(base):
+    """The ramdisk of the Quest 2 base image: its first archive (Alpine) and the ones after it (the port's tools)."""
     assert base[:8] == b"ANDROID!" and struct.unpack_from("<I", base, 40)[0] == 2, "--base: not the Quest 2 base image"
     ksz, rsz = struct.unpack_from("<I", base, 8)[0], struct.unpack_from("<I", base, 16)[0]
     rd = base[PAGE + up(ksz):][:rsz]
     z = zlib.decompressobj(31)
     assert z.decompress(rd)[:6] == b"070701", "--base: ramdisk is not a cpio archive"
-    return rd if whole else rd[:len(rd) - len(z.unused_data)]
+    return rd[:len(rd) - len(z.unused_data)], z.unused_data
+
+
+def tools(archives):
+    """The port's tools with their 3S names. A later archive replaces files of the ones before it.
+    shortcut: names inside its .tar.gz files stay; q2apps.tar.gz, once our base image has it, needs them renamed too."""
+    out = {}
+    while archives := archives.lstrip(b"\0"):
+        z = zlib.decompressobj(31)
+        for name, data, mode in cpio(z.decompress(archives)):
+            out[rename(b"/" + name.encode())[1:].decode()] = data if b"\0" in data else rename(data), mode
+        archives = z.unused_data
+    out.pop("init", None)   # an older one of the port
+    return [(n, *f) for n, f in out.items()]
 
 
 def built(image, modules):
@@ -74,8 +124,8 @@ def steamos(q3nbd):
     return [("lib/modules/modules.load.late", text(here, "modules.load.late"), 0o100644), ("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
             ("etc/q3s-watch", text(here, "disk-watch.sh"), 0o100755), ("etc/q3s-sound", text(here, "sound.sh"), 0o100755),
             ("etc/q3s-hardware", text(here, "hardware.sh"), 0o100755), ("etc/q3s-remote", text(here, "remote.py"), 0o100755),
-            ("init.q2", text(port, "src", "init", "init"), 0o100755),
-            ("usr/share/q2gpu.tar.gz", open(os.path.join(port, "prebuilt", "q2gpu.tar.gz"), "rb").read(), 0o100644)]
+            ("init.q3s", rename(text(port, "src", "init", "init")), 0o100755),
+            ("usr/share/q3sgpu.tar.gz", open(os.path.join(port, "prebuilt", "q2gpu.tar.gz"), "rb").read(), 0o100644)]
 
 
 def pack(stock, base, init, kernel=None, extra=(), os_=False):
@@ -86,13 +136,15 @@ def pack(stock, base, init, kernel=None, extra=(), os_=False):
     # The bootloader puts this right behind vendor_boot's LZ4 ramdisk, and the kernel reads on into it as if it were the
     # next LZ4 block. A zero length ends that stream; the kernel then skips the zeros and finds the gzip archives.
     # Files with the same name replace the ones from vendor_boot, so our drivers go where the stock ones are.
-    files = b"".join(newc(n, d, m, 0x7001 + i) for i, (n, d, m) in enumerate([("init", init, 0o100755), *extra]))
-    rd = b"\0" * 4 + alpine(base, os_) + gzip.compress(files + newc("TRAILER!!!", b"", 0, 0), 6, mtime=0)
+    linux, port = alpine(base)
+    files = {n: (d, m) for n, d, m in [("init", init, 0o100755), *(tools(port) if os_ else ()), *extra]}
+    files = b"".join(newc(n, d, m, 0x7001 + i) for i, (n, (d, m)) in enumerate(files.items()))
+    rd = b"\0" * 4 + linux + gzip.compress(files + newc("TRAILER!!!", b"", 0, 0), 6, mtime=0)
     hdr = bytearray(stock[:PAGE])
     struct.pack_into("<II", hdr, 8, len(kernel), len(rd))
-    # q2_vrauto=0: Steam does not wait 60 s for SteamVR first. q2_gpudcvs=1: the GPU picks its speed (that crashed a Quest 2)
-    # q2_mon=75: the desktop is 2 x 37 degrees wide
-    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q2_rootdev=nbd0 q2_vrauto=0 q2_gpudcvs=1 q2_mon=75" if os_ else b"")
+    # q3s_vrauto=0: Steam does not wait 60 s for SteamVR first. q3s_gpudcvs=1: the GPU picks its speed (that crashed a Quest 2)
+    # q3s_mon=75: the desktop is 2 x 37 degrees wide
+    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q3s_rootdev=nbd0 q3s_vrauto=0 q3s_gpudcvs=1 q3s_mon=75" if os_ else b"")
     hdr[44:44 + 1536] = cmd.ljust(1536, b"\0")
     struct.pack_into("<I", hdr, 1580, 0)   # no boot signature
     return bytes(hdr) + kernel.ljust(up(len(kernel)), b"\0") + rd.ljust(up(len(rd)), b"\0")
