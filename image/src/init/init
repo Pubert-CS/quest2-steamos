@@ -1476,7 +1476,10 @@ if [ -e $TICD ] && [ "$(echo "$CMD" | grep -c q2_gpu=0)" = 0 ]; then
     ( sleep 60; R=$(env $BASE $GLV DISPLAY=:0 timeout -s KILL 25 glxinfo -B 2>&1 | grep -a "OpenGL renderer")
       case "$R" in *Adreno*|*urnip*) ;; *) rm -f /var/lib/q2/glvariant; L "gpu: remembered GL variant no longer works ($R) - probing again next boot";; esac ) &
   else
-  for V in "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=zink Q2_ZINK_GPU=1 LIBGL_KOPPER_DISABLE=true" "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=zink Q2_ZINK_GPU=1 MESA_VK_WSI_DEBUG=sw" "MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw"; do
+  # Quest 3S: with GALLIUM_DRIVER=zink this Mesa drops every finished frame (zink_flush_frontbuffer: "no longer a swapchain"); the
+  # window stays black.  The loader override goes through a swapchain, which copies the frames to X.
+  [ -d /opt/q3s ] && V3="LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink Q2_ZINK_GPU=1 MESA_VK_WSI_DEBUG=sw"
+  for V in ${V3:+"$V3"} "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=zink Q2_ZINK_GPU=1 LIBGL_KOPPER_DISABLE=true" "LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=zink Q2_ZINK_GPU=1 MESA_VK_WSI_DEBUG=sw" "MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw"; do
     R=$(env $BASE $V LIBGL_DEBUG=verbose DISPLAY=:0 timeout -s KILL 25 glxinfo -B 2>&1 | grep -a -v -i drirc | grep -a -E "OpenGL renderer|rror|failed|ZINK|MESA|libGL" | head -n 4 | tr '\n' '|' | cut -c1-300)
     L "gpu try [$V] -> $R"
     case "$R" in *"OpenGL renderer"*Adreno*|*"OpenGL renderer"*urnip*) CLI="$BASE $V"; mkdir -p /var/lib/q2; echo "$V" > /var/lib/q2/glvariant; break;; esac
@@ -2724,6 +2727,7 @@ def vr_active():
     except Exception:
         return False
 vr_on = False; vr_check = 0.0
+PACE = 0.009 if os.path.isdir('/opt/q3s') else 0.011   # the 3S has the time for 90 Hz
 nfr = 0; tsum = 0.0; rows = 0; tlog = time.time(); burst = None; tlast = 0.0; tmax = 0.0; ncur = 0
 # The mouse cursor: Xvfb draws it into the framebuffer itself, but the DAMAGE extension does not report cursor
 # drawing - so a cursor that moved over an otherwise still screen was never redrawn ("freezes, then teleports" when
@@ -2793,7 +2797,7 @@ while True:
                 detach(); continue
             nfr += 1; tsum += time.time() - t0; tlast = time.time(); rows += PH
             dt = time.time() - t0; tmax = max(tmax, dt)
-            if dt < 0.011: time.sleep(0.011 - dt)
+            if dt < PACE: time.sleep(PACE - dt)
             continue
         rg = []
         for e0, e1 in ((0, EW), (EW, PH)):     # each eye separately (a change touches rows in both)
