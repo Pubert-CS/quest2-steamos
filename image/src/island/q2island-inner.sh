@@ -5,7 +5,7 @@
 # everything, then stops them all.  Never writes to a stock partition; never runs Meta's init scripts or fw_init.
 set -u
 MODE=${1:-test}   # desk-247: "live" = keep Meta's tracker running and feed SteamVR (no time limit); "test" = 75 s test
-R=/run/q2island/root; O=/var/log/q2/island; Q=/usr/share/q2vr/island; RUN=/run/q2island
+R=/run/q2island/root; O=/var/log/q2/island; Q=/usr/share/q2vr/island; RUN=/run/q2island; RETRY=/run/q2island-retry; METAPOSE=/var/log/q2/metapose.txt
 log() { echo "$(date +%T.%3N) $*" | tee -a $O/run.txt; }
 PIDS=""
 stop_all() {
@@ -289,6 +289,17 @@ PYSHM
     tar -czf /var/log/q2/island_live.bin -C $O $(cd $O && ls -d snap* run.txt standins.log logcat-controllers.txt sensors.log controllercal-list.txt 2>/dev/null) 2>/dev/null   # exported by Ctrl+Alt+U while live
 }
 nows() { cut -d. -f1 /proc/uptime; }   # desk-251g: seconds since boot (the wall clock jumps when network time arrives)
+# desk-430: no head pose from Meta's tracker 60 s after its start = no tracking at all (ours is paused): the wrapper
+# retries a live start once; the retry must time out too instead of running without a limit.
+check_no_pose() {
+  [ "$MODE" = live ] || return 1
+  [ $(( $(nows) - T0 )) -ge 60 ] || return 1
+  grep -q "newest state at" "$METAPOSE" 2>/dev/null && return 1
+  if [ -e "$RETRY" ]; then log "no head pose from Meta's tracker after 60 s on the retry - stopping"
+  else touch "$RETRY"; log "no head pose from Meta's tracker after 60 s - starting it once more"; fi
+  touch "$RUN/crashed"
+  return 0
+}
 T0=$(nows); snap=0; CTLT=""; csnap=0; AGAIN=0; AGAINT=0
 # desk-247: hand Meta's head pose to the SteamVR driver (/dev/shm/q2pose) - reads the tracker's memory, writes nothing to it
 $Q/q2metapose $(cat $RUN/tracking.pid) > /dev/null 2>&1 & MP=$!; PIDS="$PIDS $MP"; log "started q2metapose (pid $MP): Meta head + controller poses -> SteamVR"
@@ -356,10 +367,7 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
   v=$(grep -h "must be in VINTF manifest" $O/*.log 2>/dev/null | head -2 | tr '\n' ' ')
   [ -n "$v" ] && { log "a HAL this test runs was hidden from the manifest by mistake - ending the test: $v"; sleep 2; break; }
   [ -f $RUN/sensors.dead ] && { log "sensors service stopped - ending the test early"; touch $RUN/crashed; sleep 3; break; }
-  # desk-430: no head pose from Meta's tracker 60 s after its start = no tracking at all (ours is paused): start everything
-  # once more (q2island).  desk-251d had this for a start with the controllers listed, which desk-251e ended.
-  if [ "$MODE" = live ] && [ ! -e /run/q2island-retry ] && [ $(( $(nows) - T0 )) -ge 60 ] && ! grep -q "newest state at" /var/log/q2/metapose.txt 2>/dev/null; then
-    log "no head pose from Meta's tracker after 60 s - starting it once more"; touch /run/q2island-retry $RUN/crashed; sleep 1; break; fi
+  if check_no_pose; then sleep 1; break; fi
   # desk-240: no point waiting out the full time once Meta's tracker has stopped - end the test now
   if [ -f $RUN/tracking.dead ]; then log "tracker stopped - ending the test early"; touch $RUN/crashed; sleep 3; break; fi
   el=$(( $(nows) - T0 ))
