@@ -11678,13 +11678,40 @@ ln -sf ../q2-vrprof.service "$NR/etc/systemd/system/multi-user.target.wants/q2-v
 # PBR capture controls: the Quest panel/camera bundle packed by tools/q2apps_bundle.py -> /usr/lib/q2apps.
 # Install only the capture services here (panel, Touch shortcuts, scanout frame server); the settings and APK
 # request handlers belong to newer image features and are not enabled.  A hand-installed /opt/q2apps keeps its own.
-if [ -f /usr/share/q2vr/q2apps.tar.gz ]; then
-  A=$NR/usr/lib/q2apps; W=$NR/etc/systemd/system
-  if ! cmp -s /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz 2>/dev/null; then
-    rm -rf $A
-    if tar -xzf /usr/share/q2vr/q2apps.tar.gz -C $NR/usr/lib && cp /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz; then
-      log "installed /usr/lib/q2apps"
+Q2A=${Q2APPS_BUNDLE:-/usr/share/q2vr/q2apps.tar.gz}; A=$NR/usr/lib/q2apps; W=$NR/etc/systemd/system
+retire_pbr_capture() {
+  for u in q2-panel.service q2-touch-tools.service q2-scanout.service; do
+    if [ -f "$W/$u" ] && [ -f "$A/$u" ] && sed 's#/opt/q2apps#/usr/lib/q2apps#g' "$A/$u" | cmp -s - "$W/$u"; then
+      rm -f "$W/$u" && log "retired PBR unit $u"
+    fi
+  done
+  for u in q2-touch-tools.service q2-scanout.service; do
+    L="$W/multi-user.target.wants/$u"
+    if [ -L "$L" ] && [ -f "$A/$u" ] && [ "$(readlink "$L")" = "../$u" ] && [ ! -e "$W/$u" ]; then
+      rm -f "$L" && log "retired PBR link $u"
+    fi
+  done
+}
+if [ -e $NR/opt/q2apps/panel.py ]; then
+  retire_pbr_capture
+  log "q2apps capture services skipped (/opt/q2apps custom install present)"
+elif [ -f "$Q2A" ]; then
+  if ! cmp -s "$Q2A" "$A/.src.tar.gz" 2>/dev/null; then
+    T=$NR/usr/lib/.q2apps.stage; O=$NR/usr/lib/.q2apps.prev
+    rm -rf "$T" "$O"
+    if mkdir -p "$T" && tar -xzf "$Q2A" -C "$T" && [ -f "$T/q2apps/panel.py" ] && [ -f "$T/q2apps/camera.py" ] && [ -f "$T/q2apps/capture_bindings.py" ]; then
+      M=0
+      if [ ! -e "$A" ]; then M=1; elif mv "$A" "$O"; then M=1; fi
+      if [ "$M" = 1 ] && mv "$T/q2apps" "$A" && cp "$Q2A" "$A/.src.tar.gz"; then
+        rm -rf "$T" "$O"
+        log "installed /usr/lib/q2apps"
+      else
+        if [ "$M" = 1 ]; then rm -rf "$A"; if [ -e "$O" ]; then mv "$O" "$A"; fi; fi
+        rm -rf "$T"
+        log "unpacking q2apps.tar.gz FAILED"
+      fi
     else
+      rm -rf "$T"
       log "unpacking q2apps.tar.gz FAILED"
     fi
   fi
@@ -11697,8 +11724,6 @@ if [ -f /usr/share/q2vr/q2apps.tar.gz ]; then
       ln -sf "../$u" "$W/multi-user.target.wants/$u"
     done
     log "installed PBR capture services (q2-touch-tools, q2-scanout; q2-panel started by q2vrtest)"
-  elif [ -e $NR/opt/q2apps/panel.py ]; then
-    log "q2apps capture services skipped (/opt/q2apps custom install present)"
   fi
 fi
 # old test outputs that are no longer written

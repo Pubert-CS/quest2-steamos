@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The boot-image q2apps bundle: deterministic, complete for its services, and importable after clean staging."""
-import importlib.util, io, os, re, subprocess, sys, tarfile, tempfile
+import importlib.util, io, os, re, shutil, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
 R = Path(__file__).resolve().parent.parent
@@ -48,7 +48,7 @@ assert 'import q2apps_bundle' in packer and '**q2apps_bundle.adds()' in packer
 
 init = (R / 'image/src/init/init').read_text(encoding='utf-8')
 assert 'A=$NR/usr/lib/q2apps' in init
-assert 'tar -xzf /usr/share/q2vr/q2apps.tar.gz -C $NR/usr/lib' in init
+assert 'tar -xzf "$Q2A" -C "$T"' in init
 assert "sed 's#/opt/q2apps#/usr/lib/q2apps#g'" in init
 assert '[ ! -e $NR/opt/q2apps/panel.py ]' in init
 capture_units = ('q2-panel.service', 'q2-touch-tools.service', 'q2-scanout.service')
@@ -102,4 +102,87 @@ print('staged import ok')
     r = subprocess.run([sys.executable, '-B', '-c', script], cwd=stage, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert 'staged import ok' in r.stdout
+
+# Capture install/retirement block from init, run unmodified against a disposable fake root.
+sh = shutil.which('sh') or next((p for p in (r'C:\Program Files\Git\bin\sh.exe',
+      r'C:\Program Files\Git\usr\bin\sh.exe') if os.path.exists(p)), None)
+assert sh, 'sh is needed to run the init q2apps install block'
+block = init[init.index('# PBR capture controls:'):init.index('# old test outputs that are no longer written')]
+env = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
+env.update(NR='root', Q2APPS_BUNDLE='bundle.tar.gz', MSYS='winsymlinks:sys')
+
+def run_block(td):
+    r = subprocess.run([sh, '-c', 'log() { echo "q2-init: $*"; }\n' + block], cwd=td, env=env,
+                       capture_output=True, text=True, errors='replace')
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+def link_target(td, rel):
+    r = subprocess.run([sh, '-c', 'if [ -L "$1" ]; then readlink "$1"; else echo NOTLINK; fi', '_', rel],
+                       cwd=td, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.strip()
+
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+    root = td / 'root'; A = root / 'usr/lib/q2apps'; W = root / 'etc/systemd/system'
+    wants = W / 'multi-user.target.wants'; custom_panel = root / 'opt/q2apps/panel.py'
+    (root / 'usr/lib').mkdir(parents=True); wants.mkdir(parents=True)
+    (td / 'bundle.tar.gz').write_bytes(raw)
+    expected_units = {u: names['q2apps/' + u].decode().replace('/opt/q2apps', '/usr/lib/q2apps') for u in capture_units}
+    enabled = ('q2-touch-tools.service', 'q2-scanout.service')
+
+    # Fresh standard install writes only the capture units and their two enable links.
+    out = run_block(td)
+    assert 'installed PBR capture services' in out
+    assert (A / 'panel.py').read_bytes() == names['q2apps/panel.py']
+    assert (A / '.src.tar.gz').read_bytes() == raw
+    for u in capture_units:
+        assert (W / u).read_text(encoding='utf-8') == expected_units[u], u
+    for u in enabled:
+        assert link_target(td, 'root/etc/systemd/system/multi-user.target.wants/' + u) == '../' + u
+
+    # A failed extraction leaves the previous working install, units, links and source marker intact.
+    (td / 'bundle.tar.gz').write_bytes(b'not a gzip bundle')
+    out = run_block(td)
+    assert 'unpacking q2apps.tar.gz FAILED' in out, out
+    assert (A / 'panel.py').read_bytes() == names['q2apps/panel.py']
+    assert (A / '.src.tar.gz').read_bytes() == raw
+    for u in capture_units:
+        assert (W / u).read_text(encoding='utf-8') == expected_units[u], u
+    for u in enabled:
+        assert link_target(td, 'root/etc/systemd/system/multi-user.target.wants/' + u) == '../' + u
+    assert not (root / 'usr/lib/.q2apps.stage').exists() and not (root / 'usr/lib/.q2apps.prev').exists()
+
+    # Standard -> custom: the prior PBR units and links are retired, custom /opt/q2apps is untouched; repeat is stable.
+    (td / 'bundle.tar.gz').write_bytes(raw)
+    custom_panel.parent.mkdir(parents=True); custom_panel.write_bytes(b'# custom panel\n')
+    for attempt in range(2):
+        out = run_block(td)
+        assert 'q2apps capture services skipped (/opt/q2apps custom install present)' in out, out
+        assert all(not (W / u).exists() for u in capture_units), [u for u in capture_units if (W / u).exists()]
+        assert all(not (wants / u).exists() for u in enabled), [u for u in enabled if (wants / u).exists()]
+        assert custom_panel.read_bytes() == b'# custom panel\n'
+        if attempt == 0:
+            for u in capture_units:
+                assert ('retired PBR unit ' + u) in out, out
+
+    # Edited/custom units (even one that still mentions /usr/lib/q2apps) and their links stay; untouched PBR ones go.
+    custom_panel.unlink()
+    out = run_block(td)
+    assert 'installed PBR capture services' in out
+    edited = expected_units['q2-touch-tools.service'] + '# local edit\n'
+    (W / 'q2-touch-tools.service').write_bytes(edited.encode())
+    assert link_target(td, 'root/etc/systemd/system/multi-user.target.wants/q2-touch-tools.service') == '../q2-touch-tools.service'
+    custom_panel.parent.mkdir(parents=True, exist_ok=True); custom_panel.write_bytes(b'# custom panel\n')
+    for attempt in range(2):
+        out = run_block(td)
+        if attempt == 0:
+            assert 'retired PBR unit q2-panel.service' in out and 'retired PBR unit q2-scanout.service' in out, out
+        assert 'retired PBR unit q2-touch-tools.service' not in out, out
+        assert (W / 'q2-touch-tools.service').read_text(encoding='utf-8') == edited
+        assert link_target(td, 'root/etc/systemd/system/multi-user.target.wants/q2-touch-tools.service') == '../q2-touch-tools.service'
+        assert not (W / 'q2-panel.service').exists() and not (W / 'q2-scanout.service').exists()
+        assert not (wants / 'q2-scanout.service').exists()
+
 print('q2apps bundle: ok')
