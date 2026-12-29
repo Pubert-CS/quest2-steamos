@@ -53,6 +53,7 @@ METAPOSE=$T/var/log/q2/metapose.txt
 MODE=live
 T0=0
 CLOCK=0
+MP=$$
 nows() { echo "$CLOCK"; }
 log() { printf '%s\n' "$*" >> "$T/log"; }
 fail() { echo "inner timeout: $*" >&2; exit 1; }
@@ -60,6 +61,11 @@ clear_case() {
   rm -f "$RUN/crashed" "$RETRY" "$METAPOSE" "$T/log"
   mkdir -p "$RUN" "$(dirname "$METAPOSE")"
   : > "$T/log"
+  MP=$$
+}
+pose_status() {   # t+ seconds, state age (ms), new states/5s; same q/p (still head is healthy)
+  printf 't+%s.0s: newest state at 7f00, age %s ms, new states/5s %s (biggest gap 1.0 ms; state age avg 0.1 max 0.2 ms, 0 unstable reads), q=(1.000 0.000 0.000 0.000) p=(0.000 1.600 0.000) flags 0\n' "$1" "$2" "$3" >> "$METAPOSE"
+  printf '  controllers: memory not found yet\n' >> "$METAPOSE"
 }
 __CHECK_NO_POSE__
 
@@ -75,12 +81,56 @@ CLOCK=59
 if check_no_pose; then fail "timed out before 60 s"; fi
 [ ! -e "$RUN/crashed" ] && [ ! -e "$RETRY" ] || fail "early timeout touched markers"
 
+# Startup success: fresh head status with controller sub-lines after it; still head is not loss.
 clear_case
 MODE=live
 CLOCK=60
-echo "newest state at 1" > "$METAPOSE"
+pose_status 60 0.2 500
 if check_no_pose; then fail "timed out with a head pose"; fi
 [ ! -e "$RUN/crashed" ] && [ ! -e "$RETRY" ] || fail "pose timeout touched markers"
+[ ! -s "$T/log" ] || fail "healthy pose logged"
+
+# A latest status with no valid head state fails even if an older status had a pose.
+clear_case
+MODE=live
+CLOCK=65
+pose_status 60 0.2 500
+printf 't+65.0s: no valid head state yet\n' >> "$METAPOSE"
+if ! check_no_pose; then fail "latest no-valid status did not time out"; fi
+
+# Tracking worked, then Meta stopped producing new states while q2metapose stayed alive.
+clear_case
+MODE=live
+CLOCK=120
+pose_status 115 0.1 500
+pose_status 120 4500.0 0
+if ! check_no_pose; then fail "stopped reporting did not time out"; fi
+[ -e "$RUN/crashed" ] && [ -e "$RETRY" ] || fail "stopped reporting missing markers"
+
+# Zero new states alone also fails after status age grows.
+clear_case
+MODE=live
+CLOCK=120
+pose_status 120 3100.0 0
+if ! check_no_pose; then fail "zero new states did not time out"; fi
+
+# Bridge alive but stopped writing status (last status too old for the clock).
+clear_case
+MODE=live
+CLOCK=120
+pose_status 60 0.2 500
+if ! check_no_pose; then fail "stale bridge status did not time out"; fi
+
+# Bridge process intentionally stopped/exited, even with a fresh-looking last status.
+clear_case
+MODE=live
+CLOCK=120
+( exit 0 ) & DEAD=$!
+wait "$DEAD" 2>/dev/null || true
+MP=$DEAD
+pose_status 120 0.2 500
+if ! check_no_pose; then fail "dead pose bridge did not time out"; fi
+MP=$$
 
 clear_case
 MODE=live
@@ -98,11 +148,22 @@ if ! check_no_pose; then fail "retry attempt did not time out"; fi
 grep -q "no head pose from Meta's tracker after 60 s on the retry - stopping" "$T/log" || fail "retry timeout log"
 if grep -q "starting it once more" "$T/log"; then fail "retry timeout still promised another start"; fi
 
+# Retry loses its pose after working: no second retry loop, just stop.
+clear_case
+MODE=live
+CLOCK=120
+touch "$RETRY"
+pose_status 115 0.1 500
+pose_status 120 4000.0 0
+if ! check_no_pose; then fail "retry pose loss did not time out"; fi
+grep -q "on the retry - stopping" "$T/log" || fail "retry loss log"
+if grep -q "starting it once more" "$T/log"; then fail "retry pose loss promised another start"; fi
+
 clear_case
 MODE=live
 CLOCK=75
 touch "$RETRY"
-echo "newest state at 2" > "$METAPOSE"
+pose_status 75 0.2 500
 if check_no_pose; then fail "retry with a head pose timed out"; fi
 [ ! -e "$RUN/crashed" ] && [ ! -s "$T/log" ] || fail "retry with pose touched markers or log"
 echo "inner timeout: ok"
@@ -172,15 +233,20 @@ n=$((n + 1))
 echo "$n" > "$T/attempt"
 T0=0
 CLOCK=65
+MP=$$
 nows() { echo "$CLOCK"; }
 log() { printf '%s\n' "$*" >> "$T/var/log/q2/island/run.txt"; }
+pose_status() {
+  printf 't+%s.0s: newest state at 7f00, age %s ms, new states/5s %s (biggest gap 1.0 ms; state age avg 0.1 max 0.2 ms, 0 unstable reads), q=(1.000 0.000 0.000 0.000) p=(0.000 1.600 0.000) flags 0\n' "$1" "$2" "$3" >> "$METAPOSE"
+  printf '  controllers: memory not found yet\n' >> "$METAPOSE"
+}
 __CHECK_NO_POSE__
 SCENARIO=$(cat "$T/scenario" 2>/dev/null)
 case "$SCENARIO" in
   retry-fails) CLOCK=65 ;;
   second-success)
     CLOCK=65
-    if [ "$n" = 2 ]; then echo "newest state at $(date +%s)" > "$METAPOSE"; fi ;;
+    if [ "$n" = 2 ]; then pose_status 65 0.2 500; fi ;;
   test-mode) CLOCK=100; MODE=test ;;
 esac
 if check_no_pose; then exit 3; fi

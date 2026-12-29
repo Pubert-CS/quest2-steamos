@@ -289,12 +289,29 @@ PYSHM
     tar -czf /var/log/q2/island_live.bin -C $O $(cd $O && ls -d snap* run.txt standins.log logcat-controllers.txt sensors.log controllercal-list.txt 2>/dev/null) 2>/dev/null   # exported by Ctrl+Alt+U while live
 }
 nows() { cut -d. -f1 /proc/uptime; }   # desk-251g: seconds since boot (the wall clock jumps when network time arrives)
-# desk-430: no head pose from Meta's tracker 60 s after its start = no tracking at all (ours is paused): the wrapper
+# desk-430: no live head pose at startup or a pose bridge that dies/stops reporting later (not stillness: Meta's
+# state timestamps and q2metapose's status must stay fresh) = no tracking at all (ours is paused): the wrapper
 # retries a live start once; the retry must time out too instead of running without a limit.
 check_no_pose() {
   [ "$MODE" = live ] || return 1
-  [ $(( $(nows) - T0 )) -ge 60 ] || return 1
-  grep -q "newest state at" "$METAPOSE" 2>/dev/null && return 1
+  local el line tag age states ok=0
+  el=$(( $(nows) - T0 ))
+  [ "$el" -ge 60 ] || return 1
+  if [ -n "${MP:-}" ] && kill -0 "$MP" 2>/dev/null; then
+    # Last q2metapose head status (t+...s; controller sub-lines may follow it).
+    line=$(tail -c 16384 "$METAPOSE" 2>/dev/null | grep '^t+' | tail -n 1)
+    case "$line" in
+      "t+"*"s: newest state at"*)
+        tag=${line#t+}; tag=${tag%%s:*}; tag=${tag%%.*}
+        age=${line#*age }; age=${age%% ms,*}; age=${age%%.*}
+        states=${line#*new states/5s }; states=${states%% *}
+        case "$tag" in ''|*[!0-9]*) tag=-999;; esac
+        case "$age" in ''|*[!0-9]*) age=999999;; esac
+        case "$states" in ''|*[!0-9]*) states=0;; esac
+        [ "$age" -le 3000 ] && [ "$states" -gt 0 ] && [ $(( el - tag )) -le 12 ] && ok=1 ;;
+    esac
+  fi
+  [ "$ok" = 1 ] && return 1
   if [ -e "$RETRY" ]; then log "no head pose from Meta's tracker after 60 s on the retry - stopping"
   else touch "$RETRY"; log "no head pose from Meta's tracker after 60 s - starting it once more"; fi
   touch "$RUN/crashed"
