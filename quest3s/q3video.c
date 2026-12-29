@@ -47,7 +47,7 @@ int main(int argc, char **argv)
 	static uint8_t s[128 << 20]; size_t n = fread(s, 1, sizeof(s), f), at = 0;
 
 	struct v4l2_event_subscription e = { .type = V4L2_EVENT_SOURCE_CHANGE };
-	DO(VIDIOC_SUBSCRIBE_EVENT, &e);
+	if (!enc) DO(VIDIOC_SUBSCRIBE_EVENT, &e);
 	e.type = V4L2_EVENT_EOS; DO(VIDIOC_SUBSCRIBE_EVENT, &e);
 	struct v4l2_format fi = { .type = IN }, fo = { .type = OUT };
 	fi.fmt.pix_mp = (struct v4l2_pix_format_mplane){ .width = w, .height = h, .pixelformat = V4L2_PIX_FMT_H264, .num_planes = 1 };
@@ -58,7 +58,8 @@ int main(int argc, char **argv)
 	if (enc) fo.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
 	DO(VIDIOC_S_FMT, &fo);
 	if (enc) DO(VIDIOC_G_FMT, &fi);
-	size_t line = fi.fmt.pix_mp.plane_fmt[0].bytesperline, rows = fi.fmt.pix_mp.height, one = w * h * 3 / 2;
+	/* the encoder reads the colours after a multiple of 32 rows */
+	size_t line = fi.fmt.pix_mp.plane_fmt[0].bytesperline, rows = (h + 31) & ~31, one = w * h * 3 / 2;
 	struct v4l2_requestbuffers r = { .count = 4, .type = IN, .memory = V4L2_MEMORY_DMABUF };
 	DO(VIDIOC_REQBUFS, &r);
 	int nin = r.count > 32 ? 32 : r.count, type = IN, frames = 0, pics = 0, ready = 0, source = 0;
@@ -67,7 +68,7 @@ int main(int argc, char **argv)
 	DO(VIDIOC_STREAMON, &type);
 
 	for (int idle = 0; idle < 20; ) {
-		while (at < n && free_in) {   /* one picture for each free buffer */
+		while (at < n && free_in && (ready || !enc)) {   /* one picture for each free buffer; the encoder's output has to run first */
 			size_t to = at + (enc ? one : 5), used;
 			while (!enc && to + 5 < n && memcmp(s + to, "\0\0\0\1\x09", 5)) to++;
 			if (to + 5 >= n) to = n;
