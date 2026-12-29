@@ -137,9 +137,9 @@ class Overlay:
         for i in range(3):
             x,y,z,p=a[i];out+=[x,y*co-z*si,y*si+z*co,p+k*(BARNEAR*z-BARDOWN*y)]
         return not fn(33,integer,u,integer,ptr)(self.bar,1,(c.c_float*12)(*out))
-    def tidy(self):
+    def tidy(self,force=False):
         """Steam's own bar goes while the Quest one is there; restore_steam puts it back on a live switch."""
-        if time.monotonic()-self.looked>2:self.looked=time.monotonic();self.others={k:self.handle(k) for k in STEAMBAR}
+        if force or time.monotonic()-self.looked>2:self.looked=time.monotonic();self.others={k:self.handle(k) for k in STEAMBAR}
         for h in self.others.values():
             if h:
                 self.fn(16,integer,u,c.c_float)(h,0.0)
@@ -216,7 +216,7 @@ class PanelView:
         self.shown=False;self.hidden=False;self.alpha(1.0)
         if self.quest:
             api.make_bar();api.submit(api.bar,ui.draw_bar())
-            api.looked=0;api.tidy()
+            api.tidy(force=True)
             if opened:api.show(key)
         else:
             api.destroy_bar();api.restore_steam(opened)

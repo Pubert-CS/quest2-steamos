@@ -341,4 +341,27 @@ assert sview.switch(True, time.monotonic()) and sview.quest
 assert sapi.created == [pv.BARKEY] and sapi._by_key[pv.BARKEY] == sapi.bar.value
 assert sapi.alpha[91] == 0.0 and sapi.alpha[92] == 0.0 and 91 not in sapi.vis
 assert len(sapi.vk.inits) == 2
+# On a fresh guest, monotonic() can still be below 2 s when the live switch happens.  Routine tidy calls stay
+# throttled, but the switch must explicitly discover and hide Steam's bars instead of skipping them because
+# looked started at zero.
+q.save_style('steam', q.STYLE_PATH)
+clock = [0.25]; real_monotonic = time.monotonic
+time.monotonic = lambda: clock[0]
+try:
+    cold_ui = q.Panel(); assert cold_ui.style == 'steam'
+    cold = FakeOverlay(); cold.looked = 0; lookups = []
+    cold.handle = lambda name: lookups.append(name) or pv.Overlay.handle(cold, name)
+    cold.tidy()
+    assert lookups == [] and cold.alpha[91] == 1.0 and cold.alpha[92] == 1.0
+    coldview = pv.PanelView(cold, cold_ui); coldview.start()
+    cold_ui.activate('Quick'); cold_ui.draw()
+    x, y, w, h, _ = next(t for t in cold_ui.targets if t[4] == ('set', 'uistyle'))
+    cold_ui.point(x + w / 2, y + h / 2, True); assert cold_ui.style == 'quest'
+    assert coldview.switch(True, time.monotonic()) and coldview.quest
+    assert len(lookups) == 2 and cold.looked == 0.25
+    assert cold.alpha[91] == 0.0 and cold.alpha[92] == 0.0 and 91 not in cold.vis and 92 not in cold.vis
+    cold.tidy(); assert len(lookups) == 2   # still throttled right after the forced refresh
+    clock[0] = 2.3; cold.tidy(); assert len(lookups) == 4
+finally:
+    time.monotonic = real_monotonic
 print('panel live style: ok')
