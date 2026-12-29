@@ -1,0 +1,53 @@
+#!/bin/sh
+# First program of the Quest 3S RAM test image (quest3s/pack_ramtest.py).
+# Stock 3S kernel + stock drivers + this: a root shell on a USB serial port. Mounts no partition of the headset.
+# LED: blue = started, green = USB console up, red = no USB controller. Restarts into Quest OS after 15 minutes
+# unless /tmp/stay exists.
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+mount -t proc proc /proc; mount -t sysfs sys /sys
+mount -t tmpfs -o mode=755 dev /dev; mount -t tmpfs tmp /tmp; mount -t tmpfs run /run
+mkdir -p /dev/pts; mount -t devpts devpts /dev/pts
+mdev -s                                     # the stock kernel has no devtmpfs
+exec </dev/null >/dev/kmsg 2>&1
+L() { echo "q3s: $*"; }
+led() { for c in red green blue; do echo $([ $c = "$1" ] && echo 60 || echo 0) > /sys/class/leds/$c/brightness; done 2>/dev/null; }
+( sleep 900; [ -e /tmp/stay ] || { L "15 minutes over, restarting"; reboot -f; } ) &
+
+# The list stock recovery uses. It is not in dependency order, so go round until a pass loads nothing new.
+cd /lib/modules; left=$(cat modules.load.recovery); n=-1
+while [ -n "$left" ] && [ "$n" != "$(echo $left | wc -w)" ]; do
+  n=$(echo $left | wc -w); again=""
+  for m in $left; do insmod $m 2>/dev/null || again="$again $m"; done
+  left=$again
+done
+cd /; L "$(wc -l < /proc/modules) drivers loaded, not loaded:${left:- none}"
+led blue; sleep 2; mdev -s
+
+M=/sys/bus/platform/devices/a600000.ssusb/mode
+i=0; while [ ! -e $M ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+echo peripheral > $M
+i=0; while [ -z "$(ls /sys/class/udc)" ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+UDC=$(ls /sys/class/udc | head -n 1)
+[ -n "$UDC" ] || { L "no USB controller"; led red; }
+mount -t configfs configfs /sys/kernel/config
+G=/sys/kernel/config/usb_gadget/g1
+mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/acm.usb0
+echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct; echo 0x0200 > $G/bcdUSB; echo 0x02 > $G/bDeviceClass
+echo q3s-ramtest > $G/strings/0x409/serialnumber; echo "Quest 3S serial console" > $G/strings/0x409/product
+echo ACM > $G/configs/c.1/strings/0x409/configuration
+ln -s $G/functions/acm.usb0 $G/configs/c.1/
+echo "$UDC" > $G/UDC && { L "serial console on $UDC"; led green; }
+mdev -s
+
+# What stock Quest OS hides from a non-root shell: /tmp/report.tgz (over serial: base64 /tmp/report.tgz)
+mkdir /tmp/report; cd /tmp/report
+cp /sys/firmware/fdt fdt.dtb
+for f in cmdline bootconfig modules interrupts iomem partitions; do cat /proc/$f > $f; done
+for f in /sys/class/drm/card*-*/modes /sys/class/drm/card*-*/status; do echo "== $f"; cat $f; done > drm.txt
+ls -lR /sys/class/udc /sys/class/typec /sys/class/drm /sys/class/leds /sys/class/remoteproc /sys/bus/spi/devices > sysfs.txt
+dmesg > dmesg.txt
+tar czf /tmp/report.tgz -C /tmp report; cd /
+
+while :; do
+  if [ -c /dev/ttyGS0 ]; then getty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color; else mdev -s; sleep 2; fi
+done
