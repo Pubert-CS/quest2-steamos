@@ -1,6 +1,6 @@
 #!/bin/sh
 # Quest 2 -> SteamOS first-light init (PID 1).
-#   1. show the kernel log on the headset display (qscreen -k)
+#   1. clear the headset display black on normal desktop VR boots, or show the kernel log (qscreen -k) on other boots
 #   2. switch the USB-C port to host mode and wait for the SteamOS drive
 #      (MBR disk signature 0x20262026 = PARTUUID 20262026-01, written by steamos_fetch.py)
 #   3. mount Valve's btrfs rootfs read-only, put a RAM overlay on top, switch_root to systemd
@@ -105,11 +105,30 @@ cable_start() {
 }
 
 # 1. display
+# Normal internal-storage desktop+VR boots clear the bootloader splash to pure black (qscreen without -k, stdin /dev/null);
+# USB/recovery/overlay boots, debug/test switches, desktop/Steam/VR off, and q2_console=1 keep the kernel-log console.
+# Kernel messages still go to /dev/kmsg and the q2usbpc logs/serial in either mode.
+boot_console() {
+  [ -e /etc/q2-kmstest ] && return 0
+  [ "$(getarg q2_rootdev)" = userdata ] || return 0
+  case "$(getarg q2_root)" in ''|rw) ;; *) return 0 ;; esac
+  for qo in q2_desktop=0 q2_console=1 q2_diag=1 q2_test=1 qs_drm=1 q2_kmstest=1 q2_install=1 q2_fixups=0 q2_log=0 q2_steam=0 q2_vrauto=0 q2_kms=0; do
+    [ "$(getarg "${qo%%=*}")" = "${qo#*=}" ] && return 0
+  done
+  return 1
+}
 if cable_start; then charge_only "$why"; fi
 if [ -x /usr/bin/qscreen ]; then
   # default: draw straight into the bootloader's splash framebuffer (-S); qs_drm=1 uses the DRM driver instead
   if [ "$(getarg qs_drm)" = "1" ]; then QSMODE=""; else QSMODE="-S"; fi
-  /usr/bin/qscreen $QSMODE -r "$ROT" -k > /run/qscreen.log 2>&1 &
+  if boot_console; then
+    QSK="-k"
+    log "qscreen: boot console on (kernel log)"
+  else
+    QSK=""
+    log "qscreen: clearing panel black for normal desktop VR boot (q2_console=1 shows the kernel log)"
+  fi
+  /usr/bin/qscreen $QSMODE -r "$ROT" $QSK > /run/qscreen.log 2>&1 </dev/null &
   n=0; while [ $n -lt 30 ] && [ ! -s /run/qscreen.log ]; do sleep 0.1; n=$((n+1)); done   # was a fixed 3 s
   while read -r l; do log "qscreen: $l"; done < /run/qscreen.log
 else
@@ -1340,7 +1359,7 @@ elif [ "$(cat /var/lib/q2/kms 2>/dev/null)" != 0 ] && ! grep -q q2_kms=0 /proc/c
   if [ -e /run/q2kms.ready ]; then KMSARG=$(cat /run/q2kms.ready); L "KMS: $(grep '^kmsd:' /var/log/q2/kmsd.txt | tr '\n' ' ' | cut -c1-400)"
   else L "KMS: not used ($(cat /run/q2kms.failed 2>/dev/null | head -c 200)) - splash framebuffer path"; fi
 fi
-pkill -x qscreen 2>/dev/null          # stop the kernel-log console; the desktop owns the display now
+pkill -x qscreen 2>/dev/null          # stop the boot console/black screen; the desktop owns the display now
 rm -f /tmp/q2glenv.done
 echo "-m $MODE $BLITARGS $KMSARG -f $SWAP" > /tmp/q2blitargs
 /usr/bin/q2blit -m "$MODE" $BLITARGS $KMSARG -f "$SWAP" /tmp/q2fb/Xvfb_screen0 >>/tmp/q2-blit.log 2>&1 &
@@ -1425,7 +1444,8 @@ case "$CMD" in *q2_steam=0*) ;; *) if [ -e /etc/q2-nosteam ]; then echo "q2-stea
 
 # Boot animation covers the panel in pure black while SteamVR starts/stops: keep the recovery terminal off-screen until it
 # lets go ("desktop"), the animator exits, or a short grace passes when the service is absent (Ctrl+Alt+T and USB PC mode
-# stay available for emergencies).
+# stay available for emergencies).  Steam was started above and q2glenv.done is already written (q2vrd's readiness gate),
+# so this hold only delays xterm, never VR startup.
 if [ -e /opt/q2apps/bootanim.py ] && systemctl is-active -q q2-bootanim.service 2>/dev/null; then
   n=0; while [ $n -lt 25 ] && [ ! -s /run/q2bootanim.state ]; do sleep 0.2; n=$((n+1)); done
   [ -s /run/q2bootanim.state ] && L "boot animation owns the panel; xterm waits for the desktop"

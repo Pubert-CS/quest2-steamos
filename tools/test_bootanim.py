@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """bootanim.py without a headset: the frame file, the frame shown at a time, when the logo comes and goes, the calibrated
-per-eye lens layout, pure black compositing, and the startup display/console wiring in image/src/init/init."""
-import struct,sys,tempfile,zlib
+per-eye lens layout, pure black compositing, and the startup display/console/ordering wiring in image/src/init/init."""
+import os,shutil,struct,subprocess,sys,tempfile,zlib
 from pathlib import Path
 ROOT=Path(__file__).parent.parent
 sys.path.insert(0,str(Path(__file__).parent/'q2apps'))
@@ -47,13 +47,56 @@ with tempfile.TemporaryDirectory() as t:
     try:
         b.log('lens test');assert 'bootanim: lens test' in Path(b.LOG_PATH).read_text()
     finally:b.LOG_PATH=old
-# characterisation of the startup display path: black margin/canvas, lens -d, and xterm held until bootanim releases
+# characterisation of the startup display path: black margin/canvas, lens -d, early console policy, and xterm held until
+# bootanim releases without delaying VR
 init=(ROOT/'image/src/init/init').read_text(encoding='utf-8')
 desk=init.split("cat > $NR/usr/bin/q2desktop <<'Q2DESK_EOF'\n",1)[1].split('\nQ2DESK_EOF\n',1)[0]
 for s in ('BLITARGS="-w $VW -h $VH -b 000000"','LENSD=82','LENSD=-70','LENSD=6',
           'BLITARGS="$BLITARGS -d $LENSDARG"','/run/q2bootanim.state','xterm -fa Monospace'):
     assert s in desk,s
 assert 'q2usbpc' in init and 'serial_shell' in init
+# qscreen clears the panel black without kernel text on normal desktop+VR boots; debug/recovery/non-desktop/opt-in keep -k
+start=init.index('boot_console() {')
+policy=init[start:init.index('\n}\n',start)+2]
+assert start<init.index('/usr/bin/qscreen')
+for s in ('getarg q2_rootdev','getarg q2_root','q2_console=1','q2_diag=1','q2_test=1','qs_drm=1','q2_desktop=0',
+          'q2_steam=0','q2_vrauto=0','q2_kms=0','q2_kmstest=1','q2_fixups=0','q2_log=0','q2_install=1','/etc/q2-kmstest'):
+    assert s in policy,s
+assert '/usr/bin/qscreen $QSMODE -r "$ROT" $QSK > /run/qscreen.log 2>&1 </dev/null &' in init
+assert 'QSK="-k"' in init and 'QSK=""' in init and '-r "$ROT" -k ' not in init
+assert 'while read -r l; do log "qscreen: $l"; done < /run/qscreen.log' in init   # qscreen startup lines still in kmsg
+sh=shutil.which('sh') or next((p for p in (r'C:\Program Files\Git\bin\sh.exe',r'C:\Program Files\Git\usr\bin\sh.exe') if os.path.exists(p)),None)
+if sh:
+    def console(cmd):
+        r=subprocess.run([sh,'-c','getarg() { for w in $CMDLINE; do case "$w" in "$1="*) echo "${w#*=}"; return 0;; esac; done; return 1; }\n'+policy+'\nif boot_console; then echo console; else echo black; fi'],
+                         capture_output=True,text=True,env=dict(os.environ,CMDLINE=cmd))
+        assert r.returncode==0,r.stderr
+        return r.stdout.strip()
+    assert console('q2_rootdev=userdata')=='black' and console('q2_rootdev=userdata q2_root=rw')=='black'
+    assert console('q2_rootdev=userdata q2_console=0')=='black'
+    assert console('')=='console' and console('q2_desktop=0')=='console'
+    for extra in ('q2_root=ov','q2_desktop=0','q2_console=1','q2_diag=1','q2_test=1','qs_drm=1','q2_kmstest=1',
+                  'q2_install=1','q2_fixups=0','q2_log=0','q2_steam=0','q2_vrauto=0','q2_kms=0'):
+        cmd=extra if extra=='q2_root=ov' else 'q2_rootdev=userdata '+extra
+        assert console(cmd)=='console',(extra,console(cmd))
+# startup ordering: Steam and q2vrd's q2glenv.done readiness marker come before the xterm/bootanim hold; the hold only
+# gates xterm and exits on desktop/non-numeric/dead state
+steps=('touch /tmp/q2glenv.done','( /usr/bin/q2steam & )',
+       'if [ -e /opt/q2apps/bootanim.py ] && systemctl is-active -q q2-bootanim.service',
+       'while [ -s /run/q2bootanim.state ]','xterm -fa Monospace')
+pos=[desk.index(s) for s in steps];assert pos==sorted(pos) and len(set(pos))==len(pos)
+for s in ('kill -0 "$p" 2>/dev/null || break','*[!0-9]*) break','$n -lt 25'):
+    assert s in desk,s
+# shipped service wiring: q2-desktop is Type=simple; q2-bootanim and q2-vr start after it (never wait for xterm)
+unit=init.split("cat > $NR/etc/systemd/system/q2-desktop.service <<'UNIT'\n",1)[1].split('\nUNIT\n',1)[0]
+assert 'Type=simple' in unit and 'ExecStart=/usr/bin/q2desktop-start' in unit
+vr=init.split("cat > $NR/etc/systemd/system/q2-vr.service <<'UNIT'\n",1)[1].split('\nUNIT\n',1)[0]
+assert 'After=q2-desktop.service' in vr and 'ExecStart=/usr/bin/q2vrd' in vr
+svc=(ROOT/'tools/q2apps/q2-bootanim.service').read_text()
+assert 'After=q2-desktop.service' in svc and 'ExecStart=/usr/bin/python3 -B /opt/q2apps/bootanim.py' in svc
+assert 'WantedBy=multi-user.target' in svc
+persist=(ROOT/'tools/q2apps/persist.sh').read_text()
+assert 'q2-bootanim.service' in persist and 'multi-user.target.wants' in persist
 def run(r,steps):
     return [r.step(*s) for s in steps]
 r=b.Rule(0,True)   # boot: stopped, starting, on; then a restart; then off for good
