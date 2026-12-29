@@ -3,7 +3,7 @@
 quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load.
 usage: test_quest3s.py [modules.load modules.dep [vendor_boot.img boot_q3s_ramtest.img]]
 With files of a firmware it also checks the real driver list and the ramdisk as the bootloader joins it."""
-import gzip, os, struct, subprocess, sys, tempfile, zlib
+import gzip, io, os, re, struct, subprocess, sys, tarfile, tempfile, zlib
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "quest3s"))
@@ -59,6 +59,36 @@ def test_pack():
     assert r.startswith(first) and b"quest 2 tools" not in gzip.decompress(r)
     ours = zlib.decompress(r[len(first):], 31)
     assert ours[:6] == b"070701" and b"init\0" in ours and b"#!/bin/sh\n" in ours and b"TRAILER!!!" in ours
+    own = kernel[:60] + b"Linux version 5.10-x (me)" + b"\0" * 9000
+    img = p.pack(bytes(stock) + kernel.ljust(p.up(len(kernel)), b"\0"), bytes(base) + b"k".ljust(4096, b"\0") + rd, b"i", own, [("a.ko", b"AAA")])
+    ksz, rsz = struct.unpack_from("<II", img, 8)
+    assert img[4096:4096 + ksz] == own and files(img) == {"init": b"i", "lib/modules/a.ko": b"AAA"}
+
+
+def files(img):
+    """The files of the image's last ramdisk archive."""
+    ksz, rsz = struct.unpack_from("<II", img, 8)
+    d = img[4096 + p.up(ksz):][:rsz].lstrip(b"\0")
+    while d:
+        z = zlib.decompressobj(31); x = z.decompress(d); d = z.unused_data
+    out, i = {}, 0
+    while True:
+        size, nlen = int(x[i + 54:i + 62], 16), int(x[i + 94:i + 102], 16)
+        name = x[i + 110:i + 109 + nlen].decode(); i += (110 + nlen + 3) // 4 * 4
+        if name == "TRAILER!!!":
+            return out
+        out[name] = x[i:i + size]; i += (size + 3) // 4 * 4
+
+
+def test_built():
+    with tempfile.TemporaryDirectory() as d:
+        open(d + "/Image", "wb").write(b"Linux version 5.10-x (me)")
+        for ver, good in ((b"5.10-x", True), (b"5.10-xy", False)):
+            with tarfile.open(d + "/m.tar.gz", "w:gz") as t:
+                data = b"\0vermagic=" + ver + b" SMP\0"; i = tarfile.TarInfo("lib/modules/5/k/a.ko"); i.size = len(data)
+                t.addfile(i, io.BytesIO(data))
+            try: assert p.built(d + "/Image", d + "/m.tar.gz")[1] == [("a.ko", data)] and good
+            except AssertionError: assert not good
 
 
 def load(order, deps):
@@ -83,7 +113,7 @@ def test_loop():
     assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
-test_pack(); test_loop()
+test_pack(); test_built(); test_loop()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}
@@ -95,4 +125,7 @@ if len(sys.argv) > 4:
     ksz, rsz = struct.unpack_from("<II", b, 8)
     joined = v[4096:4096 + struct.unpack_from("<I", v, 24)[0]] + b[4096 + p.up(ksz):][:rsz]
     print("joined ramdisk:", archives(joined)); assert archives(joined)[-1] == "init"
+    ko = {n.split("/")[-1] for n in files(b) if n.endswith(".ko")}
+    print("kernel", re.search(rb"Linux version (\d\S+)", b[4096:4096 + ksz]).group(1).decode(), "with", f"{len(ko)} own drivers" if ko else "the stock drivers")
+    assert not ko or not set(order) - ko, set(order) - ko
 print("quest3s: ok")

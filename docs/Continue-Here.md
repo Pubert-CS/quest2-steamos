@@ -8,13 +8,13 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 - **The RAM test works (2026-12-29).** Stock kernel, all 128 recovery drivers, root shell on a USB serial port, no writes to storage. The hardware report is on the PC in `quest3s/report-2026-12-29/` (not in git: it holds the serial number).
 - **Screen: works (2026-12-29).** `qscreen -t -r 270` shows a clean, readable test card from our Linux at 90 Hz. The picture was scrambled until `qscreen` sent it as two planes, left and right half, like Meta's recovery and `q2kmsd`. One 1920-wide plane scrambles it, although the driver counts no underruns. `init-ramtest` also passes on the panel name from the kernel command line (`msm_drm.dsi_display0=`, "sharp EOS" here); before that the driver set up "sharp DVT".
 - Quest OS starts normally after a RAM test (`reboot -f`), with nothing written to storage.
-- RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`. Built and checked offline (`tools/test_quest3s.py`).
-- Kernel build: `.github/workflows/build-quest3s-kernel.yml`, starts when its files change on `3S`. Run 1 (52490836412) got through most of the tree but failed: Meta's drivers need the output outside the source tree (`O=../out`), and two camera/video functions were over the stack warning limit. Run 2 (52495890294) stopped at `make mrproper`, now `git clean`. Look at run 3.
+- RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`, with the stock kernel or, with `--kernel` and `--modules`, our own. Checked offline by `tools/test_quest3s.py`.
+- **Our own kernel boots (2026-12-29).** `.github/workflows/build-quest3s-kernel.yml` run 52497283596: `5.10.252-g2b9ef09509d0`, 268 drivers, none missing. From RAM all 128 recovery drivers load, the screen runs at 90 Hz without underruns, no warnings or crashes in the log, no writes to storage. devtmpfs, user/PID/IPC namespaces, cgroup2, overlayfs, SysV IPC and btrfs work, and debugfs is there. The other 140 drivers (GPU, Wi-Fi, sound, battery, cameras) have not been loaded yet.
 
 ## Next steps
 
-1. Have the 270 degree rotation confirmed through the lenses (it is what Meta's recovery uses, `ROTATION_LEFT`). To repeat the RAM test: `fastboot boot quest3s/boot_q3s_ramtest.img`, blue then green LED, serial port on the PC (115200). It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
-2. Run the kernel workflow and fix what doesn't build. Then the same RAM test with the new `Image` and `q3smodules.tar.gz`.
+1. Have the 270 degree rotation confirmed through the lenses (it is what Meta's recovery uses, `ROTATION_LEFT`). To repeat the RAM test: `fastboot boot quest3s/boot_q3s_ourkernel.img`, blue then green LED, serial port on the PC (115200). It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
+2. Load the other drivers on our kernel, GPU (`msm_kgsl`) first. They need firmware from the stock `vendor` partition (ext4, mount read-only).
 3. SteamOS from a USB drive, with `q2_rootdev` unset, before anything touches `userdata`.
 4. Display (`q2kmsd`), then GPU, SteamVR, tracking, sound, Wi-Fi and Bluetooth.
 
@@ -23,7 +23,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | Part | Quest 2 | Quest 3S | Work |
 | --- | --- | --- | --- |
 | Chip | SXR2130 (kona), 8 cores, 6 GB | SXR2230P (anorak), 6 cores: 0-1 up to 2.05 GHz, 2-5 up to 2.36 GHz, 8 GB | New CPU placement; there are no cores 6 and 7 |
-| Kernel | 4.19, most drivers built in | 5.10.252, 266 modules | Stock lacks devtmpfs, user/PID namespaces, SysV IPC, file handles and btrfs, so it can't run systemd. Rebuild all of it |
+| Kernel | 4.19, most drivers built in | 5.10.252, 266 modules | Stock lacks devtmpfs, user/PID namespaces, SysV IPC, file handles and btrfs, so it can't run systemd. Ours has them; output has to be built outside the source tree (`O=`) |
 | Boot image | Header v2 with device tree, 80 MiB | Header v4, 96 MiB; device tree and first drivers in `vendor_boot` | `inject_boot.py`, `flatten_boot.py`, `rebase_boot.py`, `patch_dtb.py` only know v2 |
 | GPU | Adreno 650 | Adreno 740v3, up to 690 MHz; `a740v3_sqe.fw`, `gmu_gen70200.bin` | Turnip patches and firmware names; `q2-dmabuf-sync-file.patch` needs a 5.10 version |
 | Panel | Both eyes stacked, 4916 lines at 90 Hz | Both eyes stacked, 1920x3664, 4915 lines at 90 Hz; 72/80/90/96/100/120 Hz by front porch | `q2kmsd` timing checks. `q2-display-vtotal` is probably not needed |

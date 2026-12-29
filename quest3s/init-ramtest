@@ -1,6 +1,6 @@
 #!/bin/sh
 # First program of the Quest 3S RAM test image (quest3s/pack_ramtest.py).
-# Stock 3S kernel + stock drivers + this: a root shell on a USB serial port. Mounts no partition of the headset.
+# 3S kernel and drivers (stock or our own) + this: a root shell on a USB serial port. Mounts no partition of the headset.
 # LED: blue = started, green = USB console up, red = no USB controller. Restarts into Quest OS after 2 minutes if no PC
 # sees it, else after 15 minutes unless /tmp/stay exists.
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
