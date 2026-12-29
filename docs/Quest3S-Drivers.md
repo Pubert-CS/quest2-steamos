@@ -1,6 +1,6 @@
 # Quest 3S: what works
 
-Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`), started from RAM. Nothing on the headset was written.
+Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS 0.5.12, started from RAM with the disk on the PC. Nothing on the headset was written.
 
 - **Works**: measured on the headset, the result is in the table.
 - **Partly**: the driver runs and something was measured, but a part is missing or wrong.
@@ -14,20 +14,21 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`), started fr
 | GPU, Vulkan | Works | Vulkan 1.4 on "Turnip Adreno (TM) 740v3"; memory shared with the CPU reads back right | `msm_kgsl`, `gpucc-anorak`, `a740v3_*`, `gmu_gen70200.bin`, the port's Mesa |
 | GPU, OpenGL ES | Works | OpenGL ES 3.2 through zink. glmark2 at 5120x2560, off screen: score 221 | same |
 | GPU and display sharing buffers | Works | GBM buffers accepted by the display driver (PRIME, ADDFB2) | same |
-| GPU sync files | Not tested | The first kernel lacked the call; `q3s-dmabuf-sync-file.patch` adds it | new kernel |
-| Screen | Works | GPU picture for 12 s: 1082 frames, 90.00 per second, none late. Needs two planes | `msm_drm` with the panel name as option |
-| Rotation and lenses | Not tested | 270 degrees, like Meta's recovery; not confirmed by eye with the GPU picture. No lens correction | |
+| GPU sync files | Works | `q2gputest`: all 11 checks pass, also export and import of sync files | `q3s-dmabuf-sync-file.patch` |
+| Screen | Works | GPU picture for 12 s: 1082 frames, 90.00 per second, none late. Needs two planes. The SteamOS desktop was seen through the lenses. Its frame pacing was not measured | `msm_drm` with the panel name as option |
+| Rotation | Works | 270 degrees; text confirmed upright through both lenses | |
+| Lens correction | Partly | The Quest 2's values are used: straight edges look bent inwards | a lens model for the 3S |
 | 72/80/96/100/120 Hz | Not tested | The modes are listed | |
-| GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load, 55 °C at most | |
-| CPU clock | Partly | The scaling drivers are there; no load test | |
+| GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load in the RAM test, 55 °C at most. SteamOS stops at 545 MHz (a limit of the port) | `q2_gpudcvs=1`; without it the port pins one speed and the GPU never sleeps |
+| CPU clock | Works | `schedutil` changes the speed (691 MHz to 2.05 and 2.36 GHz). The kernel starts with `performance`: 74 °C with Steam open | `quest3s/hardware.sh` |
 | Fan | Works | Levels 0-5, 3000-4400 rpm. It speeds up by 150 rpm a second | `pwm-tach-fan` |
 | Battery level | Works | Level, temperature, current, charge cycles | `bq27z561` |
-| Charging | Partly | The charger answers once the ADSP runs. On the PC's cable the battery went down: the port asked for 2 mA. Now 500 mA, not measured yet | `qti_battery_charger_main`, `adsp.*` |
+| Charging | Partly | With the 500 mA a PC gives, a quiet desktop almost holds the level (-58 mA), Steam loses about 1.4 A. A stronger charger was not tried | `qti_battery_charger_main`, `adsp.*`, `quest3s/hardware.sh` |
 | USB-C, device mode | Works | Serial console and network to the PC at once: 14 MB/s on a USB 2 cable, checksum right | `dwc3-msm` |
 | USB-C, host mode | Not tested | Type-C port 0 appears | |
-| Wi-Fi | Loads only | Firmware runs, `wlan0` is there. No scan, and the address is a placeholder | `cnss2`, `wlan`, `qca6490` files |
-| Bluetooth | Not supported yet | The chip answers, but in a format the driver did not know: `q3s-bluetooth-qca6490.patch`, not tried yet | `btpower`, `qca/` files |
-| Speakers | Partly | Meta's audio graph loads and plays: 3.00 s of a test tone went out in 2.91 s, and both amplifiers switched on for it and off again (register 0x210F). Nobody has listened yet. At most 10 % loud on purpose: the stream that measures the speakers' heat is not set up. SteamOS's own sound is not connected yet | ADSP; a small Android root with `libagm`, `audioadsprpcd`, `pd-mapper`; `quest3s/q3stone.c`, `quest3s/sound.sh` |
+| Wi-Fi | Partly | Finds networks on 2.4 and 5 GHz and joins the router, which then answered "wrong key"; not connected yet. The address is a placeholder | `cnss2`, `wlan`, `qca6490` files, `fs_ready` |
+| Bluetooth | Partly | Firmware loads, a search finds 8 devices, also with Wi-Fi on. Nothing paired yet | `btpower`, `q3s-bluetooth-qca6490.patch`, `qca/htbtfw21.tlv` and `htnv21.bin` (links to the `hp` files) |
+| Speakers | Works | SteamOS's sound comes out: two tones through PipeWire, 6 s each, no buffer refused, and heard by ear. At most 10 % loud on purpose: the stream that measures the speakers' heat is not set up | ADSP; a small Android root with `libagm`, `audioadsprpcd`, `pd-mapper`; `quest3s/q3stone.c`, `quest3s/sound.sh` |
 | Microphones | Not supported | Their power switch belongs to the TrustZone app `sensorlock`, which does not load outside Quest OS. Left alone on purpose | |
 | Head motion sensor | Partly | 490 samples a second, 1.003 g at rest, no bad packets. Closing it: the SyncBoss does not go to sleep within 5 s (a kernel warning) | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
 | Controllers, vibration | Not tested | The radio is in the SyncBoss | |
@@ -37,6 +38,16 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`), started fr
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
 | Head tracking (6DoF) | Not tested | Meta's tracking services, as on the Quest 2 | |
+
+## SteamOS
+
+| Part | State | What was measured, what is missing |
+| --- | --- | --- |
+| Start from RAM, disk on the PC | Works | systemd, network, sound server; the disk can be written, changes stay in a file on the PC |
+| Desktop on the GPU | Works | OpenGL 4.6 through zink on Turnip, also as user `steamos`; the picture goes to the screen without a copy |
+| Steam | Partly | Sign-in screen on the headset. Not signed in, no game started. It draws on the GPU but joins the picture on the CPU (2 to 3 cores) |
+| gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. Not tried on the panel |
+| Wayland on the panel, SteamVR | Not tested | |
 
 ## Drivers left out on purpose
 
@@ -53,10 +64,11 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`), started fr
 
 | Change | Why | Tested |
 | --- | --- | --- |
-| `config/quest3s.fragment` | What systemd and SteamOS need; no LTO; network block device; game controllers | Boots; the last two not yet |
-| `q3s-dmabuf-sync-file.patch` | Linux 6.0's sync-file calls, which gamescope and Vulkan windows use | No |
+| `config/quest3s.fragment` | What systemd and SteamOS need; no LTO; network block device; game controllers | Boots; the disk from the PC works, game controllers not tried |
+| `q3s-dmabuf-sync-file.patch` | Linux 6.0's sync-file calls, which gamescope and Vulkan windows use | Yes |
 | `q3s-no-mcu-flashing.patch` | Refuses firmware updates of the SyncBoss and the controllers | No |
-| `q3s-bluetooth-qca6490.patch` | Bluetooth setup in the newer chips' format | No |
+| `q3s-bluetooth-qca6490.patch` | Bluetooth setup in the newer chips' format | Yes |
+| `q3s-ncm-lost-timer.patch` | The USB network lost its last packets under load, and SteamOS's disk hung | No, `qmult` 50 avoids it until then |
 
 ## Things that went wrong, and the fix
 
@@ -66,3 +78,9 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`), started fr
 - **`/dev/syncboss0`: ENODEV, then EINVAL.** Load `meta_swd` first, then set `transaction_length`.
 - **Screen scrambled.** One plane cannot feed 1920 pixels of width: two planes, left and right half.
 - **Windows keeps the driver for the console alone** when the network link is added. The link has its own USB product number.
+- **SteamOS's disk hung after 20 to 170 s.** The kernel's USB network sends its last, partly filled packet from a timer. With all buffers in use nobody starts that timer again. 100 buffers (`qmult` 50) avoid it, `q3s-ncm-lost-timer.patch` repairs it.
+- **SteamOS's disk was read-only.** Its btrfs has a "block group tree", which 5.10 can only read. SteamOS's own `btrfstune` converts it once (in the changes file, not in the image).
+- **Every firmware failed (-110), so no GPU and no ADSP.** `firmware_class/parameters/path` keeps the line end of `echo`; use `printf`.
+- **The display program took the wrong screen.** The first connector is a virtual one; it now looks for the one with 1920x3664.
+- **Steam closed after a minute.** The port's `q2composer` restarts it five times to find the best drawing mode, but Steam still waited 60 s for SteamVR each time. `q2_vrauto=0` skips the wait.
+- **Sound only came through at 4 KB/s.** A stream that ran dry never plays again. `q3stone` fills gaps with silence and closes the stream after 3 s.

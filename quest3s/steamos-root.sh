@@ -23,11 +23,13 @@ done
 # The first two give the USB port a new function, and SteamOS's disk hangs on that cable. The desktop starts the others: they
 # load Quest 2 drivers and firmware and set up its Bluetooth chip.
 for f in q2usbpc q2pcvr q2wifi q2audio q2bt q2fw; do printf '#!/bin/sh\necho "not on the Quest 3S"\nexit 1\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
+mkdir -p $NR/var/lib/q2; : > $NR/var/lib/q2/nometabus   # the port's VR profile never lets the GPU sleep
 rm -f /dev/mem   # nothing may read the Quest 2's register addresses here
 
 # Nobody else may touch the link the disk is on.
 mkdir -p $NR/etc/NetworkManager/conf.d $NR/etc/systemd/network
-printf '[keyfile]\nunmanaged-devices=interface-name:usb0\n' > $NR/etc/NetworkManager/conf.d/q3s.conf
+# ... and Wi-Fi keeps one address: changing it takes the driver down and up at every search.
+printf '[keyfile]\nunmanaged-devices=interface-name:usb0\n\n[device]\nwifi.scan-rand-mac-address=no\n' > $NR/etc/NetworkManager/conf.d/q3s.conf
 printf '[Match]\nName=usb0\n\n[Link]\nUnmanaged=yes\n' > $NR/etc/systemd/network/00-q3s.network
 printf '[Match]\nOriginalName=usb0\n\n[Link]\nNamePolicy=keep\nMACAddressPolicy=none\n' > $NR/etc/systemd/network/00-q3s.link
 
@@ -36,6 +38,7 @@ if [ "$(cat $Q/modules/version 2>/dev/null)" != "$(uname -r)" ]; then
   rm -f $Q/modules/*; cp /lib/modules/* $Q/modules/ && uname -r > $Q/modules/version
 fi
 cp -ru /lib/firmware/. $Q/firmware/
+ln -sf hpbtfw21.tlv $Q/firmware/qca/htbtfw21.tlv; ln -sf hpnv21.bin $Q/firmware/qca/htnv21.bin   # the names the driver asks for
 printf /opt/q3s/firmware > /sys/module/firmware_class/parameters/path   # without a line end: the kernel takes that as part of the name
 
 # If the disk hangs, no program can be started any more. This one lives in RAM and then tells the serial port why.
@@ -59,6 +62,26 @@ ExecStart=/usr/bin/agetty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color
 Restart=always
 RestartSec=1
 UNIT
+cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote
+cat > $W/q3s-hardware.service <<'UNIT'
+[Unit]
+Description=Quest 3S: battery, Wi-Fi and Bluetooth
+[Service]
+ExecStart=/opt/q3s/hardware
+Restart=on-failure
+RestartSec=10
+UNIT
+cat > $W/q3s-remote.service <<'UNIT'
+[Unit]
+Description=Quest 3S: the desktop in a window on the PC (tools/q3s_remote.py)
+[Service]
+Environment=DISPLAY=:0
+ExecStart=/opt/q3s/remote
+Restart=on-failure
+RestartSec=5
+UNIT
+ln -sf ../q3s-hardware.service ../q3s-remote.service $W/multi-user.target.wants/
+
 mkdir -p $W/sysinit.target.wants; ln -sf ../q3s-console.service ../q3s-watch.service $W/sysinit.target.wants/
 # Sound: the DSP plays only for Qualcomm's Android libraries, so a small Android root (--add, /android) holds them.
 if [ -d /android ]; then
@@ -75,6 +98,12 @@ RestartSec=10
 StartLimitBurst=3
 UNIT
   ln -sf ../q3s-sound.service $W/multi-user.target.wants/
+  # the speakers as SteamOS's output; the pipe has to be there before the desktop's sound server
+  mkfifo -m 666 /run/q3s-sound
+  mkdir -p $NR/etc/pipewire/pipewire-pulse.conf.d
+  cat > $NR/etc/pipewire/pipewire-pulse.conf.d/q3s.conf <<'CONF'
+pulse.cmd = [ { cmd = "load-module" args = "module-pipe-sink file=/run/q3s-sound sink_name=q3s_speakers format=s16le rate=48000 channels=2 sink_properties=device.description=Quest3S-speakers" flags = [ ] } ]
+CONF
 fi
 log "Quest 3S: $(ls $W/*.wants | grep -c '^q[23]') services, drivers in /opt/q3s/modules"
 kill $CONSOLE; pkill getty; pkill -9 bash   # the console of the boot image; q3s-console takes over

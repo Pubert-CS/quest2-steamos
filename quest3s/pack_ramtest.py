@@ -73,6 +73,7 @@ def steamos(q3nbd):
     text = lambda *f: open(os.path.join(*f), "rb").read().replace(b"\r\n", b"\n")
     return [("lib/modules/modules.load.late", text(here, "modules.load.late"), 0o100644), ("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
             ("etc/q3s-watch", text(here, "disk-watch.sh"), 0o100755), ("etc/q3s-sound", text(here, "sound.sh"), 0o100755),
+            ("etc/q3s-hardware", text(here, "hardware.sh"), 0o100755), ("etc/q3s-remote", text(here, "remote.py"), 0o100755),
             ("init.q2", text(port, "src", "init", "init"), 0o100755),
             ("usr/share/q2gpu.tar.gz", open(os.path.join(port, "prebuilt", "q2gpu.tar.gz"), "rb").read(), 0o100644)]
 
@@ -89,7 +90,8 @@ def pack(stock, base, init, kernel=None, extra=(), os_=False):
     rd = b"\0" * 4 + alpine(base, os_) + gzip.compress(files + newc("TRAILER!!!", b"", 0, 0), 6, mtime=0)
     hdr = bytearray(stock[:PAGE])
     struct.pack_into("<II", hdr, 8, len(kernel), len(rd))
-    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q2_rootdev=nbd0" if os_ else b"")
+    # q2_vrauto=0: Steam does not wait 60 s for SteamVR first. q2_gpudcvs=1: the GPU picks its speed (that crashed a Quest 2)
+    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q2_rootdev=nbd0 q2_vrauto=0 q2_gpudcvs=1" if os_ else b"")
     hdr[44:44 + 1536] = cmd.ljust(1536, b"\0")
     struct.pack_into("<I", hdr, 1580, 0)   # no boot signature
     return bytes(hdr) + kernel.ljust(up(len(kernel)), b"\0") + rd.ljust(up(len(rd)), b"\0")

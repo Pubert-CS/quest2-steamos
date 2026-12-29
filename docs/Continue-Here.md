@@ -4,19 +4,26 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## State
 
-- **Nothing has been flashed.** Everything so far ran from RAM with `fastboot boot`.
-- **The RAM test works (2026-12-29).** Stock kernel, all 128 recovery drivers, root shell on a USB serial port, no writes to storage. The hardware report is on the PC in `quest3s/report-2026-12-29/` (not in git: it holds the serial number).
-- **Screen: works (2026-12-29).** `qscreen -t -r 270` shows a clean, readable test card from our Linux at 90 Hz. The picture was scrambled until `qscreen` sent it as two planes, left and right half, like Meta's recovery and `q2kmsd`. One 1920-wide plane scrambles it, although the driver counts no underruns. `init-ramtest` also passes on the panel name from the kernel command line (`msm_drm.dsi_display0=`, "sharp EOS" here); before that the driver set up "sharp DVT".
-- Quest OS starts normally after a RAM test (`reboot -f`), with nothing written to storage.
-- RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`, with the stock kernel or, with `--kernel` and `--modules`, our own. Checked offline by `tools/test_quest3s.py`.
-- **Our own kernel boots (2026-12-29).** `.github/workflows/build-quest3s-kernel.yml` run 52497283596: `5.10.252-g2b9ef09509d0`, 268 drivers, none missing. From RAM all 128 recovery drivers load, the screen runs at 90 Hz without underruns, no warnings or crashes in the log, no writes to storage. devtmpfs, user/PID/IPC namespaces, cgroup2, overlayfs, SysV IPC and btrfs work, and debugfs is there. The other 140 drivers (GPU, Wi-Fi, sound, battery, cameras) have not been loaded yet.
+- **SteamOS runs on the Quest 3S (2026-12-29)**, with the desktop and Steam's sign-in screen drawn by the GPU, sound, Bluetooth and Wi-Fi search. What works and what does not: `docs/Quest3S-Drivers.md`.
+- **Nothing has been flashed.** The kernel and the start-up image come from RAM (`fastboot boot`), the disk comes from the PC over the USB cable. A restart brings Quest OS back; SteamOS does that by itself after 60 minutes, or when the PC stops answering for 40 s.
+- Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52507694626. Newer, not tried: run 52516764957, with `q3s-ncm-lost-timer.patch`.
+
+| File | What it does |
+| --- | --- |
+| `quest3s/pack_ramtest.py`, `quest3s/init-ramtest` | The image for `fastboot boot`: loads the drivers, sets up USB, gets the disk; with `--steamos` it goes on into the port's own `/init` |
+| `quest3s/steamos-root.sh` | What is different in SteamOS on a 3S: services, firmware, sound output |
+| `quest3s/hardware.sh`, `sound.sh`, `q3stone.c` | Start battery, Wi-Fi and Bluetooth; the speakers |
+| `quest3s/q3nbd.c`, `tools/q3s_serve.py` | The disk from the PC, and the headset's log into `quest3s/logs/` |
+| `quest3s/remote.py`, `tools/q3s_remote.py` | The headset's desktop in a window on the PC, with mouse and keyboard |
+| `tools/test_quest3s.py` | Checks all of it without a headset |
 
 ## Next steps
 
-1. Have the 270 degree rotation confirmed through the lenses (it is what Meta's recovery uses, `ROTATION_LEFT`). To repeat the RAM test: `fastboot boot quest3s/boot_q3s_ourkernel.img`, blue then green LED, serial port on the PC (115200). It restarts into Quest OS after 2 minutes if no PC sees it, else after 15 unless `/tmp/stay` exists.
-2. Load the other drivers on our kernel, GPU (`msm_kgsl`) first. They need firmware from the stock `vendor` partition (ext4, mount read-only).
-3. SteamOS from a USB drive, with `q2_rootdev` unset, before anything touches `userdata`.
-4. Display (`q2kmsd`), then GPU, SteamVR, tracking, sound, Wi-Fi and Bluetooth.
+1. Start the new image and see that Wi-Fi, Bluetooth, sound output, charging, the PC window and the log start by themselves (each was only started by hand so far).
+2. Join a Wi-Fi network (the first tries ended in "wrong key"), then sign in to Steam. The owner types both passwords.
+3. Steam's picture joined by the GPU instead of the CPU (`q2composer`), then measure the desktop's frame pacing.
+4. The new kernel (USB network fix).
+5. Lens model for the 3S, gamescope on the panel, SteamVR, head tracking, cameras, controllers, video decoder.
 
 ## What differs from the Quest 2
 
@@ -28,7 +35,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | GPU | Adreno 650 | Adreno 740v3, up to 690 MHz; `a740v3_sqe.fw`, `gmu_gen70200.bin` | Turnip patches and firmware names; `q2-dmabuf-sync-file.patch` needs a 5.10 version |
 | Panel | Both eyes stacked, 4916 lines at 90 Hz | Both eyes stacked, 1920x3664, 4915 lines at 90 Hz; 72/80/90/96/100/120 Hz by front porch | `q2kmsd` timing checks. `q2-display-vtotal` is probably not needed |
 | Tracking | Meta's services in `q2island` | Same services, firmware 2.10 paths (`/odm/bin/trackingservice`), slot B | Start from `island_fix_2_10_rev2/v14`. Partition names end in `_b` |
-| Lenses, IPD | Quest 2 model | Not looked at | New lens model in `driver_q2hmd` |
+| Lenses, IPD | Quest 2 model | Different: straight edges look bent with the Quest 2's values | New lens model in `driver_q2hmd` |
 | Cameras | 4 tracking | 4 tracking + 2 colour | Later |
 | Wi-Fi, Bluetooth, sound | QCA6390, Kona sound modules | `cnss2` + `wlan`, `btpower`, WCD938x/937x, MAX98388 | Rebuilt by the kernel workflow |
 
