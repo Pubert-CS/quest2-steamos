@@ -63,21 +63,24 @@ def test_pack():
 
 def load(order, deps):
     """Run the loop with a fake insmod that refuses a driver until everything it needs is loaded."""
-    loop = INIT[INIT.index("cd /lib/modules;"):INIT.index('cd /; L "')].replace("cd /lib/modules;", "")
+    loop = INIT[INIT.index("cd /lib/modules;"):INIT.index('cd /; L "')].replace("cd /lib/modules;", "").replace("/proc/cmdline", "cmdline")
     with tempfile.TemporaryDirectory() as d:
         open(d + "/modules.load.recovery", "w", newline="\n").write("\n".join(order) + "\n")
         open(d + "/deps", "w", newline="\n").write("".join(f"{m}:{' '.join(x)}\n" for m, x in deps.items()))
-        fake = 'insmod() { for x in $(sed -n "s/^$1://p" deps); do case " $ok " in *" $x "*) ;; *) return 1;; esac; done; ok="$ok $1"; }\nok=""\n'
+        open(d + "/cmdline", "w", newline="\n").write("quiet msm_drm.dsi_display0=meta,panel_x: qcom_dload_mode.download_mode=1\n")
+        fake = 'insmod() { [ -z "$2" ] || echo "$*" >> opts; for x in $(sed -n "s/^$1://p" deps); do case " $ok " in *" $x "*) ;; *) return 1;; esac; done; ok="$ok $1"; }\nok=""\n'
         r = subprocess.run(["sh", "-c", fake + loop + 'echo "$ok"; echo "$left"'], cwd=d, capture_output=True, text=True, timeout=100)
         assert r.returncode == 0, r.stderr
         ok, left = r.stdout.split("\n")[:2]
+        opts = set(open(d + "/opts").read().split("\n")) - {""} if os.path.exists(d + "/opts") else set()
+        assert opts == ({"msm_drm.ko dsi_display0=meta,panel_x:"} if "msm_drm.ko" in order else set()), opts
         return ok.split(), left.split()
 
 
 def test_loop():
     ok, left = load(["c.ko", "b.ko", "x.ko", "a.ko"], {"a.ko": [], "b.ko": ["a.ko"], "c.ko": ["b.ko"], "x.ko": ["gone.ko"]})
     assert ok == ["a.ko", "b.ko", "c.ko"] and left == ["x.ko"], (ok, left)
-    assert load(["a.ko"], {"a.ko": []}) == (["a.ko"], [])
+    assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
 test_pack(); test_loop()

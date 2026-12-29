@@ -6,10 +6,10 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 - **Nothing has been flashed.** Everything so far ran from RAM with `fastboot boot`.
 - **The RAM test works (2026-12-29).** Stock kernel, all 128 recovery drivers, root shell on a USB serial port, no writes to storage. The hardware report is on the PC in `quest3s/report-2026-12-29/` (not in git: it holds the serial number).
-- **Screen:** `qscreen -t` sets 1920x3664 at 90 Hz through `/dev/dri/card0`, frames run at 90 per second and brightness commands reach the panel, but the first try looked black. Suspected cause: the display driver bound 61 s after start, after Linux had switched off unused supplies, and it skips the panel setup because it expects the bootloader's picture. Turning the output off and on again (kill and restart `qscreen`) powers the panel down and sets it up fully; whether that shows a picture is not confirmed.
-- The image was rebuilt after that run (1 s instead of 60 s wait for the panel file); that version has not run yet.
+- **Screen:** the panel lights up from our Linux. With the default panel ("sharp DVT") the picture was scrambled. This headset has "sharp EOS", which the bootloader names on the kernel command line (`msm_drm.dsi_display0=`). `init-ramtest` now passes that on; the driver then binds the right panel after 1 s and `qscreen -t` runs without errors. Whether the picture is clean is waiting for a look through the lenses.
+- Quest OS starts normally after a RAM test (`reboot -f`), with nothing written to storage.
 - RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`. Built and checked offline (`tools/test_quest3s.py`).
-- Kernel build: `.github/workflows/build-quest3s-kernel.yml`, starts when its files change on `3S`. The first run (52490836412) failed: Meta's drivers need the output outside the source tree (`O=../out`), and two camera/video functions were over the stack warning limit. Both changed; the second run decides.
+- Kernel build: `.github/workflows/build-quest3s-kernel.yml`, starts when its files change on `3S`. Run 1 (52490836412) got through most of the tree but failed: Meta's drivers need the output outside the source tree (`O=../out`), and two camera/video functions were over the stack warning limit. Run 2 (52495890294) stopped at `make mrproper`, now `git clean`. Look at run 3.
 
 ## Next steps
 
@@ -45,6 +45,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 - `panic=10` did not bring the headset back after that hang: hold the power button.
 - Never run `q2logo`, `q2charge` or `qscreen -S` on a 3S as they are: they write to the Quest 2 splash address `0x9c000000`. The 3S splash is at `0xbfc00000`, 0x7e90000 bytes.
 - The bootloader leaves the panel at 90 Hz. A legacy SETCRTC with exactly that mode fails with EINVAL ("active without enabled"); `qscreen` retries with another mode name. `q2kmsd` may need the same.
+- Load drivers with their options from `/proc/cmdline`: `insmod` ignores them, `modprobe` reads them. Each headset can have another panel.
 - `msm_drm` waits `/sys/class/firmware/timeout` seconds for a panel file before the display appears.
 - Copying over the serial port: send at most about 24 KB at a time with a checksum; a 190 KB `base64` lost a few KB.
 

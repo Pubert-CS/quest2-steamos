@@ -78,7 +78,7 @@ jobs:
           ./scripts/config --file .config --set-val FRAME_WARN 4096
           # Meta's drivers only find their own headers when the output is outside the source tree (and not right below it)
           mkdir ../out && mv .config ../out/
-          make $MAKEVARS mrproper
+          git clean -qfdx   # "make mrproper" stops at the Wi-Fi driver once .config is gone
           make $MAKEVARS O=../out olddefconfig
           grep -x CONFIG_FRAME_WARN=4096 ../out/.config
 

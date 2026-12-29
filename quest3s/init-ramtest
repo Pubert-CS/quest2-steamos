@@ -18,9 +18,15 @@ led() { for c in red green blue; do echo $([ $c = "$1" ] && echo 60 || echo 0) >
 echo 1 > /sys/class/firmware/timeout   # msm_drm asks for a panel file we do not have and would wait 60 s for it
 # The list stock recovery uses. It is not in dependency order, so go round until a pass loads nothing new.
 cd /lib/modules; left=$(cat modules.load.recovery); n=-1
+# insmod ignores driver options on the kernel command line, and the bootloader names the panel there: without it msm_drm
+# sets up its default panel and the picture is scrambled. The only other ones, qcom_dload_mode's, turn on crash dumps.
+panel=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^msm_drm\.//p')
 while [ -n "$left" ] && [ "$n" != "$(echo $left | wc -w)" ]; do
   n=$(echo $left | wc -w); again=""
-  for m in $left; do insmod $m 2>/dev/null || again="$again $m"; done
+  for m in $left; do
+    o=""; [ $m = msm_drm.ko ] && o=$panel
+    insmod $m $o 2>/dev/null || again="$again $m"
+  done
   left=$again
 done
 cd /; L "$(wc -l < /proc/modules) drivers loaded, not loaded:${left:- none}"
