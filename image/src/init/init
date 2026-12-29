@@ -2264,7 +2264,7 @@ Q2VIS_EOF
 # file, and q2blit -G copies those rows into the panel framebuffer.  Same lens math as q2blit -v (bilinear instead of
 # nearest).  Writes --ready FILE after a self-test passes; exits non-zero on any failure (q2display then uses the CPU warp).
 #   q2gpuwarp [--xwd F] [--shm F] [--ready F] [-w 1832] [-h 1920] [-b 1060d0] [-s 95] [-t 240] [-d 0] [-f rgb|bgr] [--allow-sw]
-import ctypes as C, mmap, os, struct, sys, time
+import ctypes as C, glob, mmap, os, struct, sys, threading, time
 
 A = sys.argv[1:]
 def opt(name, default):
@@ -2519,11 +2519,12 @@ vec3 srcmap(float cx, float cy, float eye) {
 if os.path.isdir('/opt/q3s'):
     # Quest 3S: Meta's own formula, from libvrapiimpl.so (Distortion_HmdConfig.cpp, headset 0x111); the numbers are those of
     # the Quest 2 (driver_q2hmd.cpp).  The one above stretches the edges, as the lens does, so straight lines came out bent.
-    # shortcut: lens distance 63 mm (the middle position), until the slider's sensor is read
+    # lensin: the lens centers sit (63.4 mm - lens distance) / 2 toward the nose of each half of the panel
     COMMON = COMMON[:COMMON.index('/* eye pixel')] + '''
+uniform float lensin;
 vec3 srcmap(float cx, float cy, float eye) {
   const float PITCH = 0.06018085 / 1832.0, MPT = 0.0389;   /* metres per pixel, metres per tangent */
-  float x = ((cx + 0.5 - EW * 0.5) * PITCH - (eye < 0.5 ? 0.0002 : -0.0002)) / MPT;
+  float x = ((cx + 0.5 - EW * 0.5) * PITCH - (eye < 0.5 ? lensin : -lensin)) / MPT;
   float y = ((cy + 0.5 - EH * 0.5) * PITCH + 0.00125) / MPT;
   float rsq = x * x + y * y, sc = crom(rsq);
   float sx = (x * sc / hh * 0.5 + 0.5) * srcsz.x;
@@ -2532,6 +2533,34 @@ vec3 srcmap(float cx, float cy, float eye) {
   return vec3(sx, sy, 1.0);
 }
 '''
+LENSES = [63.0]   # mm apart
+def lens_distance(raw, points):
+    """mm between the lenses of a Quest 3S, as Meta's libiad-utils.so has it: a straight line through three slider positions
+    (sensor, mm or m) that the factory measured on this headset (/persist/IPD_*), no further than 2 mm past the ends."""
+    pts = []
+    for x, y in points:
+        while y > 0.1: y /= 10
+        pts.append((x, y * 1000))
+    mx, my = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+    k = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, y in pts)
+    mm = [y for _, y in pts]
+    return min(max(my + k * (raw - mx), min(mm) - 2), max(mm) + 2)
+def slider():
+    """Keeps LENSES up to date. In a thread of its own: the sensor takes its time to answer."""
+    try:
+        num = lambda f: float(open(f).read())
+        cal = '/var/lib/q2/ipdcal/IPD_'
+        pts = [(num(cal + n + '_ADC'), num(cal + n)) for n in ('MIN', 'MID', 'MAX')]
+        f = glob.glob('/sys/bus/i2c/drivers/ak09973/*/iio:device*/in_magn_z_raw')[0]
+        while True:
+            mm = lens_distance(num(f), pts)
+            if abs(mm - LENSES[0]) > 0.3:
+                LENSES[0] = mm; log('lenses %.1f mm apart' % mm)
+            time.sleep(1)
+    except (OSError, IndexError, ValueError, ZeroDivisionError) as e:
+        log('lens slider not used, picture for %.1f mm: %r' % (LENSES[0], e))
+if os.path.isdir('/opt/q3s'):
+    threading.Thread(target=slider, daemon=True).start()
 WARP = COMMON + '''
 uniform sampler2D src;
 uniform vec3 bg;
@@ -2577,7 +2606,7 @@ def program(fs):
         b = C.create_string_buffer(4096); glGetProgramInfoLog(p, 4096, None, b)
         die('program link: ' + b.value.decode(errors='replace')[:600])
     glUseProgram(p)
-    for n, v in (('srcsz', (CW, CH)), ('dctr', DCTR), ('tmax', TMAX), ('hh', MON), ('aspect', CW / CH)):
+    for n, v in (('srcsz', (CW, CH)), ('dctr', DCTR), ('tmax', TMAX), ('hh', MON), ('aspect', CW / CH), ('lensin', (63.40085 - LENSES[0]) / 2000)):
         l = glGetUniformLocation(p, n.encode())
         if l >= 0:
             (glUniform2f(l, *v) if isinstance(v, tuple) else glUniform1f(l, v))
@@ -2763,6 +2792,7 @@ def pointer():
     return None
 CUR = 40                                   # cursor box (px) around the hotspot
 cur_last = pointer()
+lenses = 0
 while True:
     if time.time() - vr_check > 0.5:
         vr_check = time.time()
@@ -2796,6 +2826,9 @@ while True:
         time.sleep(0.05)
         continue
     x0, y0, x1, y1 = CW, CH, 0, 0
+    if lenses != LENSES[0]:   # slider moved (shortcut: the rows of the path without zero-copy stay those of the start)
+        lenses = LENSES[0]; glUseProgram(pw); glUniform1f(glGetUniformLocation(pw, b'lensin'), (63.40085 - lenses) / 2000)
+        x0, y0, x1, y1 = 0, 0, CW, CH
     while X.XPending(dpy):
         X.XNextEvent(dpy, EV)
         if EV[0] & 0x7f == evb.value:     # XDamageNotifyEvent.area at byte 64: x, y (short) width, height (ushort)
@@ -3457,9 +3490,9 @@ L "controller type: ${CTLTYPE:-oculus_touch (default)} ${CTLPROF}"
 # desk-431: the IPD slider position from the headset's own sensor, as Meta reads it (libiad-utils.so): the reading against this
 # headset's factory calibration (persist, copied by q2fw), the nearest of the three positions.  /var/lib/q2/ipdpos overrides
 # it; without a reading or a calibration it is 2.  Read when VR starts: SteamVR takes the lens model only then.
-IPDRAW=$(cat /sys/bus/i2c/devices/2-0056/adc_raw_value /sys/bus/iio/devices/iio:device*/in_voltage_ipd_sensor_input 2>/dev/null | head -n 1)
+IPDRAW=$(cat /sys/bus/i2c/devices/2-0056/adc_raw_value /sys/bus/iio/devices/iio:device*/in_voltage_ipd_sensor_input /sys/bus/i2c/drivers/ak09973/*/iio:device*/in_magn_z_raw 2>/dev/null | head -n 1)
 IPDAUTO=$(cd /var/lib/q2/ipdcal 2>/dev/null && awk -v r="$IPDRAW" 'FNR == 1 { a[++n] = $1 + 0 }
-  END { if (n < 3 || r !~ /^[0-9]+$/ || (a[2] - a[1]) * (a[3] - a[2]) <= 0) exit
+  END { if (n < 3 || r !~ /^-?[0-9]+$/ || (a[2] - a[1]) * (a[3] - a[2]) <= 0) exit
         t = (r - a[1]) / (a[3] - a[1]); if (t < -0.25 || t > 1.25) exit
         print (r - (a[1] + a[2]) / 2) * (a[3] - a[1]) < 0 ? 1 : (r - (a[2] + a[3]) / 2) * (a[3] - a[1]) < 0 ? 2 : 3 }' IPD_MIN_ADC IPD_MID_ADC IPD_MAX_ADC 2>/dev/null)
 IPDPOS=$(cat /var/lib/q2/ipdpos 2>/dev/null | tr -cd 123 | head -c 1); IPDPOS=${IPDPOS:-${IPDAUTO:-2}}; echo "$IPDPOS" > /run/q2ipdpos

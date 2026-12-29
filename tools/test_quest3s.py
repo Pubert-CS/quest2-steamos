@@ -152,6 +152,16 @@ def test_hot():
         assert got == want, (zones, got)
 
 
+def test_lens_distance():
+    """The slider's sensor to mm: Meta's straight line, with this kind of numbers (made up, like a real headset's)."""
+    init = open(os.path.join(R, "image", "src", "init", "init"), encoding="utf-8").read()
+    ns = {}
+    exec(init[init.index("def lens_distance("):init.index("def slider():")], ns)
+    points = [(-5500, 58.0), (100, 63.0), (5700, 0.068)]   # mm and m both occur
+    for raw, mm in ((-5500, 58), (100, 63), (2900, 65.5), (5700, 68), (20000, 70), (-20000, 56)):
+        assert abs(ns["lens_distance"](raw, points) - mm) < 1e-6, raw
+
+
 def test_mcu_block():
     """The packets that change a chip's firmware: the kernel patch and the preload library of Meta's programs refuse the same ones."""
     def refused(path, name, end):
@@ -259,7 +269,7 @@ def test_island():
     assert kernel.search("meta_swd spi0.0:swd@0: x") and not kernel.search("CAM swdog bark")
 
 
-test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_mcu_block(); test_log(); test_remote(); test_loop(); test_island()
+test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_mcu_block(); test_lens_distance(); test_log(); test_remote(); test_loop(); test_island()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}
