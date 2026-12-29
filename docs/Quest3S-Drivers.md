@@ -17,7 +17,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | GPU sync files | Works | `q2gputest`: all 11 checks pass, also export and import of sync files | `q3s-dmabuf-sync-file.patch` |
 | Screen | Works | GPU picture for 12 s: 1082 frames, 90.00 per second, none late. Needs two planes. The SteamOS desktop was seen through the lenses. Its frame pacing was not measured | `msm_drm` with the panel name as option |
 | Rotation | Works | 270 degrees; text confirmed upright through both lenses | |
-| Lens correction | Partly | Meta's own formula and numbers for the 3S (same as the Quest 2's) run on the headset; not yet confirmed by eye. The lens distance is fixed at 63 mm | the slider's sensor (`ak09973`) |
+| Lens correction | Partly | Meta's own formula and numbers for the 3S (same as the Quest 2's). The picture follows the lens slider: its sensor is read once a second and put on the straight line through this headset's own three points (67.9 mm at the test, the points fit within 0.07 mm). Not confirmed by eye, and nobody has moved the slider yet | `ak09973`; copies of `/persist/IPD_*` in `/var/lib/q3s/ipdcal` |
 | 72/80/96/100/120 Hz | Not tested | The modes are listed | |
 | GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load in the RAM test, 55 °C at most. SteamOS stopped at 545 MHz (the Quest 2's limit); now it may use 690 MHz too, the top of Meta's own table for the 3S, not measured yet | `q3s_gpudcvs=1`; without it the port pins one speed and the GPU never sleeps |
 | CPU clock | Works | `schedutil` changes the speed (691 MHz to 2.05 and 2.36 GHz). The kernel starts with `performance`: 74 °C with Steam open | `quest3s/hardware.sh` |
@@ -31,16 +31,16 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Bluetooth | Partly | Firmware loads, a search finds 8 devices, also with Wi-Fi on. Nothing paired yet | `btpower`, `q3s-bluetooth-qca6490.patch`, `qca/htbtfw21.tlv` and `htnv21.bin` (links to the `hp` files) |
 | Speakers | Works | SteamOS's sound comes out: two tones through PipeWire, 6 s each, no buffer refused, and heard by ear. At most 10 % loud on purpose: the stream that measures the speakers' heat is not set up | ADSP; a small Android root with `libagm`, `audioadsprpcd`, `pd-mapper`; `quest3s/q3stone.c`, `quest3s/sound.sh` |
 | Microphones | Not supported | Their power switch belongs to the TrustZone app `sensorlock`, which does not load outside Quest OS. Left alone on purpose | |
-| Head motion sensor | Partly | 490 samples a second, 1.003 g at rest, no bad packets. Closing it: the SyncBoss does not go to sleep within 5 s (a kernel warning) | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
-| Controllers, vibration | Not tested | The radio is in the SyncBoss | |
-| Cameras (6) | Loads only | Four `og0ve1b` for tracking, two `imx471` in colour. No picture taken. The SyncBoss starts them, not Linux (`hw_no_io_ops` in the device tree), so the driver's own check always passes and proves nothing; pictures need Meta's tracking services | `camera` |
+| Head motion sensor | Works | 792 of 800 samples a second in Meta's tracker; 490 a second and 1.003 g at rest with our own reader. Closed by Meta's service, the SyncBoss goes to sleep in 67 ms | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
+| Controllers | Partly | The right one connects by itself, with its battery level, firmware version and hand; Meta's tracker takes it and looks for its lights in the pictures. No motion data from it arrives there yet, so it has no position. The left one was not awake. Buttons and vibration not tried | see "Meta's tracking" |
+| Cameras (6) | Partly | The four tracking cameras (`og0ve1b`) deliver pictures: 46 a second each, no picture lost, brightness controlled, judged "good" by Meta's tracker. The two colour cameras (`imx471`) stay off, nothing has asked for them. Only Meta's programs can use the cameras; the SyncBoss starts them, not Linux | `camera`, Meta's services |
 | Video decoder | Works | H.264 1280x720: 60 of 60 pictures, bit for bit the same as in software (`quest3s/q3video.c`). It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are. HEVC, VP9 and AV1 are listed, not tried | `msm_video`, `vpu33_4v` |
 | Video encoder | Works | H.264 1280x720: 60 pictures in, 60 out, 48.6 dB from the original in brightness and colour (`quest3s/q3video.c`). Its output has to run before the first picture, or its firmware crashes (the driver recovers). HEVC not tried | same |
 | Buttons | Not tested | Power, volume up, volume down and the 3S's extra button are there. The port's button program now knows their names and starts on the 3S: volume, Steam's power menu, switching off after 8 s. Nobody has pressed one yet; the extra button does nothing | `pmic_pwrkey`, `pmic_resin`, `gpio-keys` |
 | Light sensor | Works | `quest3s/light.py` reads all six colour channels, two readings within 2 %. Not compared with a light meter; nothing uses it yet | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
-| Head tracking (6DoF) | Not tested | Meta's tracking services, as on the Quest 2; the test is written, see "Meta's tracking" | `quest3s/island-inner.sh`, `quest3s/pack_island.py` |
+| Head tracking | Partly | Meta's tracker runs until it is stopped and gives the head's rotation 790 times a second, 2 ms old, to the file SteamVR's driver reads. Position (6DoF) starts only when the headset moves ("Device is static"), and nobody has moved it yet. SteamVR itself not started. Costs a third of one CPU core and 455 MB | `quest3s/island-inner.sh`, `quest3s/pack_island.py` |
 
 ## SteamOS
 
@@ -58,20 +58,31 @@ On the 3S everything the port calls `q2...` is called `q3s...` (`q2steam` is `q3
 
 ## Meta's tracking
 
-Not run on the headset yet. `quest3s/pack_island.py` packs 417 files of the headset's own firmware (270 MB, 111 MB packed) with the test script; how to build it: `docs/BUILDING.md`. On the headset:
+`quest3s/pack_island.py` packs 636 files of the headset's own firmware (353 MB, 154 MB packed) with the start script; how to build it: `docs/BUILDING.md`. On the headset:
 
 ```
 mkdir -p /opt/q3s/meta && tar -xzf q3s-meta.tar.gz -C /opt/q3s/meta
-bash /opt/q3s/meta/island-inner.sh
+bash /opt/q3s/meta/island-inner.sh         # 75 s test with a report
+bash /opt/q3s/meta/island-inner.sh live    # runs until: systemctl stop q3s-meta
 ```
 
-It runs for 75 s, stops everything and leaves its logs in `/var/log/q3s/island-<date>`; `run.txt` ends with the results. There is no mode that keeps running yet.
+Logs: `/var/log/q3s/island-<date>` (`run.txt` first), the pose: `/var/log/q3s/metapose.txt`. It does not start by itself yet.
+
+What it took on a 3S, in the order it failed:
+
+- The sensors service crashed in `camera.qcom.so`: it needs `com.qti.settings.halliday.so`.
+- The tracker needs the headset's calibration, the `IMemoryBrokerService` entry of `/system_ext`, and the models in `/odm/etc` with their links in `/system/etc`.
+- The cameras stayed off until `trackingfidelityservice` ran: it tells the tracker what to track. It needs libraries from the `art`, `i18n` and `os.statsd` APEXes.
+- The pose reader in the USB image is too old for this version; the one in `image/prebuilt/island` finds the pose.
+- The hands are numbered 0 = right, 1 = left (the Quest 2 has it the other way round).
 
 **Calibration.** Copy these files, one by one and read-only, from the headset's `/persist` to the same place under `/opt/q3s/persist`. Nothing from `/persist/data` or `/persist/certificates`: those hold keys.
 
 - `calibration/`: `camera_calibration.json`, `imu_calibration.json`, `rgb_calibration.json`, `af_calibration.json`; if there: `dtof_calibration.bin`, `proj_backscatter_limits.txt`, `online/online_calibration.json`
 - `pulsar/pulsar_host_address.bin`, if there
 - `IPD_MIN`, `IPD_MID`, `IPD_MAX`, `IPD_MIN_ADC`, `IPD_MID_ADC`, `IPD_MAX_ADC`
+
+Where they come from: the RAM test image (stock kernel) with `/persist` mounted read-only from a write-protected `/dev/sda2`; its checksum was the same before and after.
 
 **Do pictures arrive?** The driver's "Success" lines prove nothing. In `run.txt`, "camera receivers with pictures" lists the interrupts of `csid`/`ife` that grew between 30 s and 60 s. Each camera has its own receiver (a colour camera can take two), so four tracking cameras need at least four lines. A camera without pictures is named in `sensors.log`: `Camera <number> streaming stalled: no first frame received`. Cameras 0-3 are for tracking (front left, front right, side left, side right), 4 and 5 in colour.
 
@@ -83,11 +94,11 @@ It runs for 75 s, stops everything and leaves its logs in `/var/log/q3s/island-<
 | `hotplugd`, `fw_init`, `board_init`, `flashswap.sh`, charger and maintenance updaters | not packed, not in the HAL lists; the test refuses to start when one is on the disk |
 | `updateFirmware` for controllers (the sensors service calls `syncboss_input_update_firmware`) | preload library: function refused, packets refused; images not there |
 | `syncboss_update_firmware`, `reset_to_spl`, `fwupdate_unlock`, the three forced controller updates, FPGA flash, display bridge | the same |
-| Packets written to `/dev/syncboss0` directly: unlock, prepare, write, restart into the updater, controller registers 0x21 and 0x23, FPGA writes, debug shell, provisioning, pairing keys | preload library (`mcu_change()`) and, in kernels built after 2026-12-29 13:40 UTC, the kernel for every program |
+| Packets written to `/dev/syncboss0` directly: unlock, prepare, write, restart into the updater, controller registers 0x21 and 0x23, FPGA writes, debug shell, provisioning, pairing keys | preload library (`mcu_change()`) and the kernel, for every program |
 | `vendor.syncbosshal.fw_update_complete`, `persist.vendor.syncbosshal.disable_fw_version_check` | set to "nothing to update" and "check"; with a wrong version the service stops, it does not update |
 | `/dev/ttyACM0` (second way to a SyncBoss), backlight chip (`bootload`) | not among the sandbox's device files; `/sys` read-only |
 
-**Known risk.** All six cameras get their 2.9 V through a switch (GPIO 7, says the device tree) that belongs to the TrustZone app `sensorlock`, like the microphones. If it is off without that app, no camera gives a picture, and this port does not start that app.
+The cameras' 2.9 V comes through a switch that belongs to the TrustZone app `sensorlock`, like the microphones' power. For the cameras it is on without that app.
 
 ## Drivers left out on purpose
 
@@ -106,7 +117,7 @@ It runs for 75 s, stops everything and leaves its logs in `/var/log/q3s/island-<
 | --- | --- | --- |
 | `config/quest3s.fragment` | What systemd and SteamOS need; no LTO; network block device; game controllers | Boots; the disk from the PC works, game controllers not tried |
 | `q3s-dmabuf-sync-file.patch` | Linux 6.0's sync-file calls, which gamescope and Vulkan windows use | Yes |
-| `q3s-no-mcu-flashing.patch` | Refuses firmware updates of the SyncBoss, the camera FPGA and the controllers, over the debug wires (SWD) and as packets through `/dev/syncboss0` | The packet part gives the same answer as the preload library on 20 million random packets; not run in the kernel yet |
+| `q3s-no-mcu-flashing.patch` | Refuses firmware updates of the SyncBoss, the camera FPGA and the controllers, over the debug wires (SWD) and as packets through `/dev/syncboss0` | Yes: in the running kernel 40 of 40 forbidden packets got "not permitted" (sent too long on purpose, so that the driver would have thrown them away without the block). Same answers as the preload library on 20 million random packets |
 | `q3s-bluetooth-qca6490.patch` | Bluetooth setup in the newer chips' format | Yes |
 | `q3s-ncm-lost-timer.patch` | The USB network lost its last packets under load, and SteamOS's disk hung | No, `qmult` 50 avoids it until then |
 

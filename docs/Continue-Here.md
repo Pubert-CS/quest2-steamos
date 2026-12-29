@@ -6,7 +6,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 - **SteamOS runs on the Quest 3S (2026-12-29)**, with the desktop and Steam's sign-in screen drawn by the GPU, sound, Bluetooth and Wi-Fi (connected, 5 to 10 MB/s). Battery, Wi-Fi, Bluetooth, sound, the PC window and the saved log start by themselves. What works and what does not: `docs/Quest3S-Drivers.md`.
 - **Nothing has been flashed.** The kernel and the start-up image come from RAM (`fastboot boot`), the disk comes from the PC over the USB cable. A restart brings Quest OS back; SteamOS does that by itself after 60 minutes, or when the PC stops answering for 40 s.
-- Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52516764957, with `q3s-ncm-lost-timer.patch`; no USB hang seen with it so far, which does not prove the repair.
+- Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52532151147, with the packet block and `q3s-ncm-lost-timer.patch`; no USB hang seen with it so far, which does not prove the repair.
 - **Names on the headset are `q3s...`, not `q2...`** ("Names" in `docs/Quest3S-Drivers.md`). Do not start an image from before the rename on this disk: the old and the new services would both run.
 
 | File | What it does |
@@ -16,17 +16,17 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | `quest3s/hardware.sh`, `sound.sh`, `q3stone.c` | Start battery, Wi-Fi and Bluetooth; the speakers |
 | `quest3s/q3nbd.c`, `tools/q3s_serve.py` | The disk from the PC, and the headset's log into `quest3s/logs/` |
 | `quest3s/remote.py`, `tools/q3s_remote.py` | The headset's desktop in a window on the PC, with mouse and keyboard |
-| `quest3s/pack_island.py`, `quest3s/island-inner.sh` | Meta's tracking services: the archive with their files, and a 75 s test. Not run on the headset yet |
+| `quest3s/pack_island.py`, `quest3s/island-inner.sh` | Meta's tracking services: the archive with their files, and the script that runs them, as a 75 s test or `live` |
 | `tools/test_quest3s.py` | Checks all of it without a headset |
 
 ## Next steps
 
-1. Meta's tracking services: copy the calibration files, run the 75 s test ("Meta's tracking" in `docs/Quest3S-Drivers.md`). First question: do the cameras give pictures without the TrustZone app `sensorlock`? Then a mode that keeps running, with a kernel that has the packet block of `q3s-no-mcu-flashing.patch`.
-   Measure the desktop's frame rate again once Steam is signed in, and with a game.
-2. Pack a new image and start it: `quest3s/hardware.sh` now switches Bluetooth's half off before Wi-Fi connects. Done by hand it worked; a start with it has not been seen.
-3. Lens slider, see 4; buttons: press them; the GPU at 690 MHz under load.
-4. Lens distance: Meta reads the slider from `in_magn_z_raw` of the `ak09973` and draws a line through three points, `/persist/IPD_{MIN,MID,MAX}{,_ADC}`, made for each headset. Its built-in points (300, 512, 800) do not fit the 3S, which reads about 5900. Until then the picture uses a fixed 63 mm; the middle of Meta's range is 63.4 mm.
-5. The owner signs in to Steam, then a game. gamescope on the panel, cameras, buttons, controllers, SteamVR.
+1. **Controllers: no motion data.** The right one is registered, but the tracker counts 0 samples ("Imu Arrival"), while Quest OS gets 500 a second. First question: do the packets (type 0x8f) reach `/dev/syncboss_stream0`? The stand-in now sends the right hand number, hardware version and sensor name; not run with that yet.
+2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. Then start it with SteamOS, and SteamVR.
+3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again, and the GPU at 690 MHz.
+4. gamescope on the panel, HEVC/VP9/AV1, colour cameras, a stronger charger, a USB device.
+
+Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.
 
 ## Tried, and why it failed
 
@@ -36,6 +36,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | Wi-Fi joins but no answer from the router | Bluetooth's half of the chip was on during the first connection |
 | 3D windows stay black | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it; see "Desktop on the GPU" in the driver table |
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
+| Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
 | The GPU picture path falls back to the CPU | Its self-test compared the one pixel under the mouse pointer; it now looks around the middle |
 
 ## Frame rate of the desktop (goal: 60 pictures a second, reached 2026-12-29)
