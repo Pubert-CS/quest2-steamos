@@ -14,6 +14,10 @@ on:
       mesa_ref:
         description: "Mesa git ref (branch, tag or commit) from gitlab.freedesktop.org/mesa/mesa"
         default: "main"
+  # for the Quest 3S branch: the button above exists only for workflows on the default branch
+  push:
+    branches: ['3S']
+    paths: ['.github/workflows/build-mesa-gl.yml']
 
 jobs:
   build:
@@ -38,7 +42,7 @@ jobs:
         run: |
           git clone https://gitlab.freedesktop.org/mesa/mesa.git mesa
           cd mesa
-          git checkout "${{ github.event.inputs.mesa_ref }}"
+          git checkout "${{ github.event.inputs.mesa_ref || '4e1e46921e19f071437d67caaeaa0aa91da8a536' }}"
           echo "Mesa $(cat VERSION) @ $(git rev-parse --short HEAD)"
 
       - name: Patch - let zink use the real GPU on the software (drisw) path

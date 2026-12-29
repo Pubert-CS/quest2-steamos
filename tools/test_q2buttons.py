@@ -18,6 +18,9 @@ def run(events, end, pointing=False, **kw):
     return out
 names = lambda r: [a for _, a in r]
 
+with tempfile.TemporaryDirectory() as d:   # the buttons' names on a Quest 2 and a Quest 3S, and something that is no button
+    f = Path(d, 'devices'); f.write_text(''.join(f'N: Name="{n}"\nH: Handlers=kbd event{i} \n\n' for i, n in enumerate(('qpnp_pon', 'gpio-keys', 'pmic_pwrkey', 'pmic_resin', 'Xbox Wireless Controller'))))
+    q['open'] = lambda *_: f.open(); assert sorted(q['devices']()) == [f'/dev/input/event{i}' for i in range(4)]; del q['open']
 assert names(run([(0, P, 1), (.3, P, 0)], 12)) == ['tap']
 assert names(run([(0, P, 1), (3, P, 0)], 12)) == ['menu'], 'letting go after the menu opened must not also sleep'
 r = run([(0, P, 1), (15, P, 0)], 16)

@@ -27,3 +27,6 @@ vm_kernel_build/*.log
 vm_kernel_build/qemu/
 vm_kernel_build/pylib/
 vm_kernel_build/out_*/
+# RAM test logs of the owner's headset (serial numbers, addresses)
+quest3s/logs/
+q3s-meta.tar.gz

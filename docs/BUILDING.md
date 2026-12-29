@@ -56,6 +56,37 @@ What it does:
 - `image/build.sh` (and `repack-init` when run on a release's `boot_steamos.img` / `boot_steamos_usb.img`) packs `image/src/island/q2island.sh`, `image/src/island/q2island-inner.sh` and the matching `q2islandhost` from `image/src/island/host.c` **together**, alongside `driver_q2hmd.so` and `libq2vrdisplay.so`. Single-controller announcement (each controller announced as it connects) and the one-time 60 s head-pose tracker restart (`desk-430`) are in this set, so those three tracker files must ship together.
 - `tools/package_main_210.py` (and `repack-init`'s `main_210_boot_steamos.img` built from `final_prod_210_v14_*_boot_steamos.img`) deliberately **keeps the `v14` tracker scripts and `q2islandhost` from `island_fix_2_10_rev2/v14/` byte for byte** and only replaces `init`, `usr/share/q2vr/driver_q2hmd.so`, `usr/share/q2vr/libq2vrdisplay.so` (driver and display layer always use the same lens model) and the pose reader `usr/share/q2vr/island/q2metapose`. It also adds the slot repair (`sbin/q2gptfix_boot_a`), because `fastboot flash boot_a` clears the slot's priority. It verifies this after packing. Do not copy `image/src/island/` scripts or `q2islandhost` into a `v14` 2.10 image.
 
+## Quest 3S: Meta's tracking test
+
+Two small programs, built with the Android NDK (its `clang`), then the archive. `<firmware>` is the extracted Quest OS firmware. The archive holds Meta's and Qualcomm's files: keep it out of git and off the internet.
+
+```
+export MSYS_NO_PATHCONV=1    # Git Bash on Windows would change /system/bin/linker64
+F="--target=aarch64-linux-android30 -O2 -w -DQ3S -nostdlib -fuse-ld=lld -Wl,-z,max-page-size=4096"
+S="-Limage/src/island/stub -l:libc.so -l:libdl.so"
+clang $F -fPIC -shared -Wl,-soname,libq2island.so -Wl,--hash-style=both -o libq2island.so image/src/island/shim.c $S
+clang $F -fPIE -pie -Wl,-dynamic-linker,/system/bin/linker64 -Wl,-z,now -Wl,--hash-style=gnu -o q2islandhost island_fix_2_10_rev2/v14/host.c $S
+python -I quest3s/pack_island.py <firmware> libq2island.so q2islandhost q3s-meta.tar.gz
+```
+
+What to do with it on the headset: "Meta's tracking" in `docs/Quest3S-Drivers.md`.
+
+## Quest 3S: gamescope's pictures straight to the lens warp
+
+A Vulkan layer for gamescope, built like the port's own ("Rebuilding the Vulkan layer by hand" below, which also explains `<vulkan headers>` and `libc.so.6`):
+
+```
+clang --target=aarch64-linux-gnu -O2 -fPIC -shared -nostdlib -ffreestanding -fno-stack-protector -fvisibility=hidden \
+  -I<vulkan headers> -fuse-ld=lld -Wl,-soname,libq3sdirect.so -Wl,--no-undefined -o lib/libq3sdirect.so quest3s/q3sdirect.c libc.so.6
+tar -czf direct.tgz --mode=755 lib/libq3sdirect.so
+```
+
+Give `direct.tgz` to `quest3s/pack_ramtest.py` with `--add`. Without it the desktop works too, with the pictures going through Xvfb.
+
+gamescope's own Vulkan layer comes from the workflow `build-q3s-gamescope-layer.yml` (release 3.17.4, only the layer; SteamOS's gamescope 3.16.30 stays). Put its file into an archive as `lib/libVkLayer_FROG_gamescope_wsi_aarch64.so` and give that to `pack_ramtest.py` with `--add` too. `quest3s/steamos-root.sh` puts it in the place of SteamOS's and keeps the old one in `/opt/q3s/vulkan`. Without it Wayland programs crash. Why: the old layer handles the program's window events in the middle of `vkQueuePresentKHR`, so a program that then makes new pictures loses the ones the layer is still using.
+
+`build-q3s-xrtest.yml` builds `hello_xr`, Khronos' OpenXR sample, to test SteamVR without a Steam account. It is in no image.
+
 ## The base image
 
 `boot_steamos_desk204_phaseb4_caps_mmu.img` is a boot image from an earlier stage of the project. It stays frozen so builds start from the same point. It provides:
