@@ -189,6 +189,15 @@ def test_gpu_compare():
     assert compare(a, bytes([1]) * 400) == (0, 1) and compare(a, bytes([0, 0, 9, 0]) + bytes(396))[0] == .01
 
 
+def test_slowest():
+    """The warp program's own numbers for gamescope's pictures: 100 gaps of 10 ms and one of 50."""
+    init = open(os.path.join(R, "image", "src", "init", "init"), encoding="utf-8").read()
+    ns = {}
+    exec(init[init.index("def slowest("):init.index("def direct():")], ns)
+    rate, wait = ns["slowest"]([i / 100 for i in range(101)] + [1.05])
+    assert abs(rate - 20) < 1e-6 and abs(wait - 50) < 1e-6
+
+
 def test_mcu_block():
     """The packets that change a chip's firmware: the kernel patch and the preload library of Meta's programs refuse the same ones."""
     def refused(path, name, end):

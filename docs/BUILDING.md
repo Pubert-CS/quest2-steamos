@@ -71,6 +71,18 @@ python -I quest3s/pack_island.py <firmware> libq2island.so q2islandhost q3s-meta
 
 What to do with it on the headset: "Meta's tracking" in `docs/Quest3S-Drivers.md`.
 
+## Quest 3S: gamescope's pictures straight to the lens warp
+
+A Vulkan layer for gamescope, built like the port's own ("Rebuilding the Vulkan layer by hand" below, which also explains `<vulkan headers>` and `libc.so.6`):
+
+```
+clang --target=aarch64-linux-gnu -O2 -fPIC -shared -nostdlib -ffreestanding -fno-stack-protector -fvisibility=hidden \
+  -I<vulkan headers> -fuse-ld=lld -Wl,-soname,libq3sdirect.so -Wl,--no-undefined -o lib/libq3sdirect.so quest3s/q3sdirect.c libc.so.6
+tar -czf direct.tgz --mode=755 lib/libq3sdirect.so
+```
+
+Give `direct.tgz` to `quest3s/pack_ramtest.py` with `--add`. Without it the desktop works too, with the pictures going through Xvfb.
+
 ## The base image
 
 `boot_steamos_desk204_phaseb4_caps_mmu.img` is a boot image from an earlier stage of the project. It stays frozen so builds start from the same point. It provides:

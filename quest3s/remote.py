@@ -229,6 +229,9 @@ def measure(x, seconds):
     print('picture:', 'EMPTY' if len(set(desktop.sample())) < 9 else 'has content', '- /run/q3s-fps.jpg')
 
 
+OPEN = '/run/q3s-pcwindow'
+
+
 def main():
     x = library('libX11.so.6', XOpenDisplay=(c_void_p, c_void_p), XCloseDisplay=(c_int, c_void_p), XStringToKeysym=(c_ulong, ctypes.c_char_p),
                 XKeysymToKeycode=(ctypes.c_ubyte, c_void_p, c_ulong), XFlush=(c_int, c_void_p), XSync=(c_int, c_void_p, c_int),
@@ -239,6 +242,8 @@ def main():
                  XTestFakeKeyEvent=(c_int, c_void_p, ctypes.c_uint, c_int, c_ulong))
     if len(sys.argv) > 1:
         return measure(x, float(sys.argv[1]))
+    if os.path.exists(OPEN):   # from a run that crashed
+        os.unlink(OPEN)
     door = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     door.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'usb0')
     door.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -252,10 +257,12 @@ def main():
             if not display:   # the desktop is not up yet; the PC tries again
                 time.sleep(1)
                 continue
+            open(OPEN, 'w').close()   # q3sgpuwarp: gamescope has to draw into Xvfb now
             try:
                 serve(link, x, xt, display)
             except (OSError, ValueError):   # the PC closed the window
                 pass
+            os.unlink(OPEN)
         x.XCloseDisplay(display)
 
 

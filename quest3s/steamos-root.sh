@@ -76,6 +76,13 @@ Restart=always
 RestartSec=1
 UNIT
 cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote
+if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb
+  mkdir -p $Q/vulkan; cp /lib/libq3sdirect.so $Q/vulkan/
+  cat > $Q/vulkan/q3sdirect.json <<'JSON'
+{ "file_format_version": "1.2.0", "layer": { "name": "VK_LAYER_Q3S_direct", "type": "GLOBAL", "library_path": "./libq3sdirect.so",
+  "api_version": "1.3.0", "implementation_version": "1", "description": "gamescope's pictures straight to the lens warp" } }
+JSON
+fi
 cat > $W/q3s-hardware.service <<'UNIT'
 [Unit]
 Description=Quest 3S: battery, Wi-Fi and Bluetooth

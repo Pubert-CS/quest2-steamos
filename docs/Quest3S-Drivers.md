@@ -47,10 +47,12 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Part | State | What was measured, what is missing |
 | --- | --- | --- |
 | Start from RAM, disk on the PC | Works | systemd, network, sound server; the disk can be written, changes stay in a file on the PC |
-| Desktop on the GPU | Works | OpenGL 4.6 through zink on Turnip; the picture goes to the screen without a copy. `glxgears` in a window: 85 pictures a second on the panel, seen in a screenshot. Until 2026-12-29 such windows stayed black: with `GALLIUM_DRIVER=zink` this Mesa draws the frame and drops it, with `MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw` it arrives |
+| Desktop on the GPU | Works | OpenGL 4.6 through zink on Turnip; the picture goes to the screen without a copy. Steam's pictures skip the CPU completely: gamescope and the lens warp share the same memory, 89.9 a second, slowest 1 % 68.5, longest wait 22 ms. A window on top and the window on the PC still go through Xvfb (switching tested). `glxgears` in a window: 85 pictures a second on the panel, seen in a screenshot. Until 2026-12-29 such windows stayed black: with `GALLIUM_DRIVER=zink` this Mesa draws the frame and drops it, with `MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw` it arrives |
 | Steam | Partly | Sign-in screen on the headset. Not signed in, no game started. All on the GPU: 89.9 pictures a second on the desktop, before 21.7 (`docs/Continue-Here.md`) |
-| gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. As a window on the desktop, with Steam in it: 90 a second. Not tried straight on the panel |
-| Wayland on the panel, SteamVR | Not tested | |
+| gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. As a window on the desktop, with Steam in it: 90 a second, its pictures go straight to the lens warp (`quest3s/q3sdirect.c`). gamescope driving the panel by itself, without the desktop, is not done: `q3skms` owns the screen |
+| The screen path for SteamVR | Partly | The port's Vulkan layer gives programs the panel as a display. `vkcube --wsi display`, 1920x3664: 900 pictures, 89.8 a second, 894 of 899 exactly one refresh apart, no CPU copy, and the desktop came back afterwards. `vkcube` draws one cube over the whole panel, so a separate picture for each eye is not proven, and nobody looked through the lenses |
+| Wayland programs | Partly | `vkcube-wayland` in gamescope (off screen) connects and gets its pictures' memory, but it never reported the end of its 900 pictures. How many it draws is not measured |
+| SteamVR | Not tested | |
 
 ## Names
 

@@ -1671,13 +1671,14 @@ if [ -f $Q2GPUICD ] && [ "$(cat /var/lib/q2/vrgpu 2>/dev/null)" != 0 ] && comman
 fi
 # Quest 3S: the flat desktop's Steam runs in gamescope too, in a borderless window as big as the desktop.  On Xvfb Steam's
 # own GL composer has no GPU (21 pictures a second, 2-3 cores); in gamescope Steam and the composing are on the GPU and only
-# the finished picture is copied to Xvfb (MESA_VK_WSI_DEBUG=sw, for gamescope itself only).  -o: the rate without focus.
+# the finished picture is copied to Xvfb (MESA_VK_WSI_DEBUG=sw, for gamescope itself only), or goes straight to the lens warp
+# (the layer quest3s/q3sdirect.c; off: touch /var/lib/q2/nodirect, then q2display gpu).  -o: the rate without focus.
 # Off: /var/lib/q2/nogsdesktop.  Rate: /var/lib/q2/deskhz.  If Steam dies young in it: the old way until the next boot (/tmp/q2nogsdesktop)
 GSDESK=""
 if [ -d /opt/q3s ] && [ -n "$GEVR" ] && [ ! -e /var/lib/q2/nogsdesktop ]; then
   DHZ=$(cat /var/lib/q2/deskhz 2>/dev/null | tr -cd 0-9); DHZ=${DHZ:-90}
   DSZ=$(DISPLAY=:0 xwininfo -root 2>/dev/null | awk '/Width:/{w=$2} /Height:/{h=$2} END{if(w&&h)print w" "h}'); DSZ=${DSZ:-1832 1920}
-  GSDESK="env MESA_VK_WSI_DEBUG=sw SDL_VIDEODRIVER=x11 /tmp/q2gamescope-vr --backend sdl -b --steam -W ${DSZ% *} -H ${DSZ#* } -w ${DSZ% *} -h ${DSZ#* } -r $DHZ -o $DHZ -- env -u MESA_VK_WSI_DEBUG -u SDL_VIDEODRIVER Q2GSDESK=1 nice -n 10"
+  GSDESK="env MESA_VK_WSI_DEBUG=sw SDL_VIDEODRIVER=x11 VK_ADD_LAYER_PATH=/opt/q3s/vulkan VK_INSTANCE_LAYERS=VK_LAYER_Q3S_direct /tmp/q2gamescope-vr --backend sdl -b --steam -W ${DSZ% *} -H ${DSZ#* } -w ${DSZ% *} -h ${DSZ#* } -r $DHZ -o $DHZ -- env -u MESA_VK_WSI_DEBUG -u SDL_VIDEODRIVER -u VK_ADD_LAYER_PATH -u VK_INSTANCE_LAYERS Q2GSDESK=1 nice -n 10"
   L "steam: the flat desktop runs in gamescope at $DHZ Hz (off: /var/lib/q2/nogsdesktop)"
 fi
 L "steam GL: [$GE] cef: ${CEFGPU:-gpu}"
@@ -2589,6 +2590,11 @@ void main() {   /* per panel row: bounding box of the source pixels it uses */
 '''
 VERT = '#version 120\nvoid main() { gl_Position = gl_Vertex; }\n'
 
+if os.path.isdir('/opt/q3s'):   # the pointer, on pictures that do not come from Xvfb (which draws its own)
+    WARP = WARP.replace('uniform float swaprb;', 'uniform float swaprb;\nuniform sampler2D cur;\nuniform vec4 curbox;').replace('  if (swaprb', '''  vec2 k = (m.xy + 0.5 - curbox.xy) / max(curbox.zw, 1.0);
+  if (m.z > 0.5 && curbox.z > 0.5 && k == clamp(k, 0.0, 1.0)) { vec4 p = texture2D(cur, k); c = p.rgb + c * (1.0 - p.a); }
+  if (swaprb''')
+
 def shader(kind, srcs):
     s = glCreateShader(kind)
     glShaderSource(s, 1, (C.c_char_p * 1)(srcs.encode()), None)
@@ -2675,11 +2681,14 @@ def kms_poll(wait=0.0):
                 for j_ in range(KN):
                     if KST[j_] == 3: KST[j_] = 0
                 KST[k_] = 3
+                if D and k_ in D['ids']: direct_send(b'S %d' % D['ids'].pop(k_)); D['shown'].append(time.time())
             elif t_[0] == b'S':
                 KST[k_] = 0
+                if D: D['ids'].pop(k_, None)
     return True
 def kms_frame():
     """render the whole warped panel into a free scanout buffer and flip to it; False if q2kmsd went away"""
+    global KLAST
     t_end = time.time() + 0.1
     while 0 not in KST:
         if not kms_poll(0.01): return False
@@ -2689,10 +2698,11 @@ def kms_frame():
             break
     k_ = KST.index(0) if 0 in KST else 0
     glBindFramebuffer(FB, KFB[k_]); glDisable(0x0C11); draw(); glEnable(0x0C11); glFinish()
-    KST[k_] = 2
+    KST[k_] = 2; KLAST = k_
     try: KSOCK.sendall(b'F %d\n' % k_)
     except OSError: return False
     return True
+D = None                                # gamescope's own pictures, below (Quest 3S)
 kms_retry = 0.0
 def detach():
     global KSOCK
@@ -2793,6 +2803,156 @@ def pointer():
 CUR = 40                                   # cursor box (px) around the hotspot
 cur_last = pointer()
 lenses = 0
+# ---- Quest 3S: gamescope's pictures without the way through Xvfb ----
+# The layer quest3s/q3sdirect.c in gamescope (its messages are described there) offers the memory of its pictures.  While
+# its window is on top and fills the desktop, they are drawn from there and the pointer goes on top.  With another window
+# above it, or the window on the PC open (/run/q3s-pcwindow), gamescope draws into Xvfb as before.
+D = DL = None          # the connection to gamescope, the socket it comes in at
+def direct_listen():
+    global DL, XF, xfe, XERR, tcur, lcur, glActiveTexture, glUniform4f, CursorImage, WinAttr
+    import pwd
+    if 'EGL_EXT_image_dma_buf_import_modifiers' not in eext: raise RuntimeError('EGL lacks modifiers')
+    who = next(p for p in pwd.getpwall() if p.pw_name in ('steamos', 'deck'))
+    glActiveTexture = fn('glActiveTexture', None, u); glUniform4f = fn('glUniform4f', None, i, f, f, f, f)
+    lcur = glGetUniformLocation(pw, b'curbox'); glUniform1i(glGetUniformLocation(pw, b'cur'), 1); glUniform4f(lcur, 0, 0, 0, 0)
+    glActiveTexture(0x84C1); tcur = tex(1, 1, 0x8058, 0x80E1, 0x1401, 0x2601); glActiveTexture(0x84C0)
+    XF = C.CDLL('libXfixes.so.3'); a, b = i(), i()
+    XF.XFixesQueryExtension.argtypes = [vp, C.POINTER(i), C.POINTER(i)]; XF.XFixesSelectCursorInput.argtypes = [vp, C.c_ulong, C.c_ulong]
+    if not XF.XFixesQueryExtension(dpy, C.byref(a), C.byref(b)): raise RuntimeError('X has no XFIXES')
+    xfe = a.value; XF.XFixesSelectCursorInput(dpy, root, 1)
+    class CursorImage(C.Structure):
+        _fields_ = [('x', C.c_short), ('y', C.c_short), ('w', C.c_ushort), ('h', C.c_ushort), ('xhot', C.c_ushort), ('yhot', C.c_ushort),
+                    ('serial', C.c_ulong), ('pixels', C.POINTER(C.c_ulong)), ('atom', C.c_ulong), ('name', C.c_char_p)]
+    class WinAttr(C.Structure):
+        _fields_ = [(n, i) for n in ('x', 'y', 'w', 'h', 'border', 'depth')] + [('visual', vp), ('root', C.c_ulong)] + \
+                   [(n, i) for n in ('kind', 'g1', 'g2', 'store')] + [('planes', C.c_ulong), ('pixel', C.c_ulong), ('under', i), ('cmap', C.c_ulong),
+                    ('inst', i), ('state', i), ('m1', C.c_long), ('m2', C.c_long), ('m3', C.c_long), ('redir', i), ('screen', vp)]
+    XF.XFixesGetCursorImage.restype = C.POINTER(CursorImage); XF.XFixesGetCursorImage.argtypes = [vp]
+    X.XFree.argtypes = [vp]; X.XGetWindowAttributes.argtypes = [vp, C.c_ulong, vp]
+    X.XQueryTree.argtypes = [vp, C.c_ulong, vp, vp, vp, vp]; X.XClearArea.argtypes = [vp, C.c_ulong, i, i, u, u, i]
+    XERR = C.CFUNCTYPE(i, vp, vp)(lambda d_, e_: 0); X.XSetErrorHandler.argtypes = [vp]; X.XSetErrorHandler(XERR)   # a window may close while it is asked about
+    try: os.unlink('/run/q3s-pictures.sock')
+    except OSError: pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET); s.bind('/run/q3s-pictures.sock')
+    os.chown('/run/q3s-pictures.sock', who.pw_uid, -1); os.chmod('/run/q3s-pictures.sock', 0o600); s.listen(1); s.setblocking(False); DL = s
+def direct_open(s):
+    global D
+    D = {'sock': s, 'tex': [], 'on': False, 'cur': None, 'at': 0.0, 'ids': {}, 'shown': [], 'log': time.time(), 'ptr': None}
+    s.settimeout(0.5)
+    msg, fds, _, _ = socket.recv_fds(s, 256, 8)
+    try:
+        t = msg.split(); n, w, h, pitch, start, mod, D['win'] = (int(v) for v in t[1:8])
+        if t[0] != b'B' or (w, h) != (CW, CH) or len(fds) != n: raise ValueError('offered %r' % msg[:80])
+        for d_ in fds:
+            at = (C.c_int * 17)(0x3057, w, 0x3056, h, 0x3271, 0x34325258, 0x3272, d_, 0x3273, start, 0x3274, pitch, 0x3443, mod & 0xffffffff, 0x3444, mod >> 32, 0x3038)
+            im = ecimg(edpy, None, 0x3270, None, at)
+            if not im: raise RuntimeError('EGL refuses the memory')
+            t_ = u(); glGenTextures(1, C.byref(t_)); D['tex'].append((t_, im)); glBindTexture(TEX2D, t_.value)
+            for p_, v_ in ((0x2801, 0x2601), (0x2800, 0x2601), (0x2802, 0x812F), (0x2803, 0x812F)): glTexParameteri(TEX2D, p_, v_)
+            tgt(TEX2D, im)
+            if glGetError(): raise RuntimeError('OpenGL refuses the memory')
+    finally:
+        glBindTexture(TEX2D, ts)
+        for d_ in fds: os.close(d_)
+    s.setblocking(False)
+    log("gamescope's pictures can come straight: %d of %dx%d, layout 0x%x" % (n, w, h, mod))
+def direct_close(why):
+    global D, lenses
+    log('no pictures straight from gamescope: %s' % why)
+    D['sock'].close(); gpu_floor(285)
+    for t_, im in D['tex']: glDeleteTextures(1, C.byref(t_)); edimg(edpy, im)
+    glBindTexture(TEX2D, ts); D = None; lenses = 0        # 0: draw all of Xvfb's picture again
+def gpu_floor(mhz):
+    """The GPU's lowest speed.  At 285 MHz some pictures of Steam's miss their refresh (89.8 a second, slowest 1 % 57 instead of 72)."""
+    try: open('/sys/class/kgsl/kgsl-3d0/min_clock_mhz', 'w').write(str(mhz))
+    except OSError: pass
+def direct_send(m):
+    try: D['sock'].send(m)
+    except OSError: pass                                  # the next read says that it is gone
+def on_top(win):
+    """Is this window (or the frame around it) the top one, and does it fill the desktop?"""
+    def tree(w):
+        r_, up, kids, n = C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)(), u()
+        if not X.XQueryTree(dpy, w, C.byref(r_), C.byref(up), C.byref(kids), C.byref(n)): return 0, []
+        below = kids[:n.value] if n.value else []
+        if kids: X.XFree(kids)
+        return up.value, below
+    while True:
+        up, _ = tree(win)
+        if not up: return False
+        if up == root: break
+        win = up
+    a = WinAttr()
+    for w in reversed(tree(root)[1]):
+        if X.XGetWindowAttributes(dpy, w, C.byref(a)) and a.state == 2 and a.kind == 1 and a.x < CW and a.y < CH and a.x + a.w > 0 and a.y + a.h > 0:
+            return w == win and a.x <= 0 and a.y <= 0 and a.x + a.w >= CW and a.y + a.h >= CH
+    return False
+def pointer_picture():
+    p = XF.XFixesGetCursorImage(dpy)
+    if not p: return 0, 0, 0, 0
+    c = p.contents; n = c.w * c.h
+    pix = struct.pack('<%dI' % n, *(v & 0xffffffff for v in c.pixels[:n])); box = c.xhot, c.yhot, c.w, c.h; X.XFree(p)
+    glActiveTexture(0x84C1); glPixelStorei(0x0CF2, 0); glTexImage2D(TEX2D, 0, 0x8058, box[2], box[3], 0, 0x80E1, 0x1401, pix)
+    glPixelStorei(0x0CF2, bpl // 4); glActiveTexture(0x84C0)
+    return box
+def slowest(times):
+    """-> pictures a second in the slowest 1 %, longest wait in ms"""
+    gaps = sorted((b - a for a, b in zip(times, times[1:])), reverse=True); worst = gaps[:max(1, len(gaps) // 100)]
+    return len(worst) / sum(worst), 1000 * gaps[0]
+def direct():
+    """One round with gamescope's own pictures.  False: the panel shows Xvfb's."""
+    global DL, lenses
+    if D is None:
+        if DL is None: return False
+        try: s, _ = DL.accept()
+        except BlockingIOError: return False
+        try: direct_open(s)
+        except (OSError, RuntimeError, ValueError) as ex:
+            direct_close(repr(ex)); DL.close(); DL = None      # it would fail again every second
+            return False
+    now = time.time()
+    if now - D['at'] > 0.25:
+        D['at'] = now; want = not os.path.exists('/run/q3s-pcwindow') and on_top(D['win'])
+        if want != D['on']:
+            D['on'] = want; direct_send(b'M %d' % want); gpu_floor(350 if want else 285)
+            if not want:                                  # Xvfb has an old picture: gamescope draws again when its window is "exposed"
+                D['cur'] = None; X.XClearArea(dpy, D['win'], 0, 0, 0, 0, 1); X.XFlush(dpy); time.sleep(0.03); lenses = 0
+            log("gamescope's pictures: %s" % ('straight from its memory' if want else 'through Xvfb'))
+    if now - D['log'] > 30:
+        if len(D['shown']) > 2: log('%d frames in %.0f s straight from gamescope, slowest 1 %%: %.1f a second, longest wait %.0f ms' % (len(D['shown']), now - D['log'], *slowest(D['shown'])))
+        D['log'] = now; D['shown'] = []
+        if glGetError(): die('GL error while running')
+    if D['on']: select.select([D['sock'], KSOCK], [], [], 0.006)
+    new = None
+    try:
+        while True:
+            t = D['sock'].recv(64).split()
+            if not t: raise ConnectionError('gamescope has ended')
+            if t[0] == b'F' and D['on'] and 0 <= int(t[1]) < len(D['tex']):
+                if D['cur'] is not None: direct_send(b'R %d' % D['cur'])
+                D['cur'], new = int(t[1]), int(t[2])
+    except BlockingIOError: pass
+    except (OSError, ValueError, IndexError) as ex:
+        direct_close(str(ex)); return False
+    if D['cur'] is None: return False
+    at = pointer(); fresh = D['ptr'] is None              # not looked at the pointer's picture yet
+    while X.XPending(dpy):
+        X.XNextEvent(dpy, EV)
+        if EV[0] & 0x7f == xfe + 1: fresh = True
+    if fresh: D['box'] = pointer_picture()
+    if new is None and not fresh and at == D['ptr'] and lenses == LENSES[0]: return True
+    if lenses != LENSES[0]: lenses = LENSES[0]; glUniform1f(glGetUniformLocation(pw, b'lensin'), (63.40085 - lenses) / 2000)
+    D['ptr'] = at or (0, 0); xh, yh, w, h = D['box']
+    glUniform4f(lcur, D['ptr'][0] - xh, D['ptr'][1] - yh, w, h); glBindTexture(TEX2D, D['tex'][D['cur']][0].value)
+    ok = kms_frame()
+    glBindTexture(TEX2D, ts); glUniform4f(lcur, 0, 0, 0, 0)
+    if ok and new is not None: D['ids'][KLAST] = new      # kms_poll() tells gamescope when it is on the panel
+    if not ok: detach()
+    return True
+if EGLMODE and os.path.isdir('/opt/q3s') and not os.path.exists('/var/lib/q2/nodirect'):
+    try: direct_listen()
+    except (OSError, AttributeError, RuntimeError, StopIteration) as ex: log('no pictures straight from gamescope: %r' % ex)
+
 while True:
     if time.time() - vr_check > 0.5:
         vr_check = time.time()
@@ -2825,6 +2985,7 @@ while True:
                 else: detach()
         time.sleep(0.05)
         continue
+    if direct(): continue
     x0, y0, x1, y1 = CW, CH, 0, 0
     if lenses != LENSES[0]:   # slider moved (shortcut: the rows of the path without zero-copy stay those of the start)
         lenses = LENSES[0]; glUseProgram(pw); glUniform1f(glGetUniformLocation(pw, b'lensin'), (63.40085 - lenses) / 2000)
@@ -2931,10 +3092,12 @@ case "$GE" in *VK_ICD_FILENAMES*) ;; *) L "no GPU GL (apps use llvmpipe) -> keep
 arg() { echo " $BA " | grep -o -- " $1 [^ ]*" | head -n 1 | cut -d' ' -f3; }
 WA="-w $(arg -w) -h $(arg -h) -b $(arg -b) -s $(arg -s) -f $(arg -f)"
 [ -n "$(arg -t)" ] && WA="$WA -t $(arg -t)"; [ -n "$(arg -d)" ] && WA="$WA -d $(arg -d)"
+# Quest 3S: the warp goes in the GPU's first lane (see TU_KGSL_PRIO below); behind Steam's drawing it showed 82 to 85 pictures a second instead of 89
+LANE=""; [ -d /opt/q3s ] && LANE="TU_KGSL_PRIO=1,1,1,9"
 fails=0
 while [ $fails -lt 3 ]; do
   rm -f /tmp/q2warp.ready
-  env $GE DISPLAY=:0 python3 /usr/bin/q2gpuwarp --xwd $XWD --shm /dev/shm/q2warp --ready /tmp/q2warp.ready $WA >>/tmp/q2-gpuwarp.log 2>&1 &
+  env $GE $LANE DISPLAY=:0 python3 /usr/bin/q2gpuwarp --xwd $XWD --shm /dev/shm/q2warp --ready /tmp/q2warp.ready $WA >>/tmp/q2-gpuwarp.log 2>&1 &
   WP=$!
   n=0; while [ ! -f /tmp/q2warp.ready ] && kill -0 $WP 2>/dev/null && [ $n -lt 300 ]; do sleep 0.2; n=$((n+1)); done
   if [ -f /tmp/q2warp.ready ]; then
