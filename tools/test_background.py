@@ -217,7 +217,8 @@ assert 'STEAM_LAUNCH_WRAPPER_AFFINITY_LIST=0xfc ' in init and 'AFFINITY_LIST=0x7
 print('ok: small cores')
 
 # desk-450: logs of real-time programs in memory, copies on the flash
-b = init[init.index('  mkdir -p $NR/var/log/q2\n  for n in metapose'):]; b = b[:b.index('\n  done\n') + 8]
+q = init.split('cat /dev/kmsg > $D/kmsg-current.log &')[0]; b = q[q.rindex('\nfor n in metapose ctlinput kmsd; do') + 1:]; assert b.endswith('\ndone\n'), 'q2klog makes the links first'
+assert 'After=local-fs.target' in init.split('/q2-klog.service <<')[1][:300], 'when /var/log is mounted'
 k = init[init.index('  [ -f /run/q2kmsd.txt ] &&'):]; k1 = k[:k.index('\n') + 1]; k = k[k.index('  for f in metapose ctlinput; do'):]; k2 = k[:k.index('\n  done\n') + 8]
 if os.name == 'posix':
     import subprocess

@@ -547,12 +547,6 @@ PKRULE
     mkdir -p $NR/etc/sysctl.d
     printf 'kernel.sched_autogroup_enabled = 0\nvm.dirty_background_bytes = 67108864\nvm.dirty_bytes = 268435456\n' > $NR/etc/sysctl.d/90-q2-sched.conf
   fi
-  # desk-450: logs that real-time programs write are in memory: the pose loop (q2metapose, every 5 s), q2kmsd between two page flips and
-  # the button reader waited for the flash.  The names in /var/log/q2 stay; q2klog keeps copies there (NAME-copy.txt).
-  mkdir -p $NR/var/log/q2
-  for n in metapose ctlinput kmsd; do
-    f=$NR/var/log/q2/$n.txt; [ -f $f ] && [ ! -L $f ] && mv -f $f $NR/var/log/q2/$n-copy.txt; ln -sfn /run/q2$n.txt $f
-  done
   # (c) no GPU/compositor yet: boot to multi-user instead of the graphical (gamescope/steam) session
   if [ "$(getarg q2_target)" != "graphical" ]; then
     ln -sf /usr/lib/systemd/system/multi-user.target $NR/etc/systemd/system/default.target
@@ -7861,6 +7855,12 @@ D=/var/log/q2; mkdir -p $D
 [ -f $D/kmsg-current.log ] && mv -f $D/kmsg-current.log $D/kmsg-prev1.log   # keep the previous boot only
 # desk-191: SteamVR's logs of the previous boot too (a hard freeze needs a forced reboot, and the next VR start wipes vrlogs)
 [ -d $D/vrlogs ] && { rm -rf $D/vrlogs.lastboot; mv $D/vrlogs $D/vrlogs.lastboot; }
+# desk-450: logs that real-time programs write are in memory: the pose loop (q2metapose, every 5 s), q2kmsd between two page flips and
+# the button reader waited for the flash.  The names in /var/log/q2 stay, with copies next to them (NAME-copy.txt, below).
+# Here and not in the init (desk-453): SteamOS mounts its own folder over /var/log after the init, just before this starts
+for n in metapose ctlinput kmsd; do
+  [ -f $D/$n.txt ] && [ ! -L $D/$n.txt ] && mv -f $D/$n.txt $D/$n-copy.txt; ln -sfn /run/q2$n.txt $D/$n.txt
+done
 cat /dev/kmsg > $D/kmsg-current.log &
 n=0
 while sleep 15; do   # desk-445: was 3 s - each time the flash has to finish writing, and games that load wait for it
