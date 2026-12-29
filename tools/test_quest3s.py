@@ -298,7 +298,9 @@ def test_island():
     assert kernel.search("meta_swd spi0.0:swd@0: x") and not kernel.search("CAM swdog bark")
 
 
-test_pack(); test_names(); test_old_names(); test_built(); test_disk(); test_hot(); test_mcu_block(); test_lens_distance(); test_log(); test_remote(); test_loop(); test_island()
+for name, test in list(globals().items()):
+    if name.startswith("test_"):
+        test()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}
