@@ -24,9 +24,9 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 ## Next steps
 
 1. **Somebody has to pick them up.** Motion data, vibration and the button reader work with the right controller lying still (`island-inner.sh live`). Wake the left one, hold both in front of the cameras, press everything: `ctlinput.txt` shows the buttons, `metapose.txt` the positions. The parser of `hands()` fits Meta's real report, but was never needed yet.
-2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. Then start it with SteamOS, and SteamVR.
+2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. SteamVR starts the same tracking by itself.
 3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again.
-4. A program that draws something different for each eye through the port's VR layer: `vkcube --wsi display` only proves the panel, the speed and the way back to the desktop.
+4. SteamVR by eye: `q3svr start`, wait 30 s, look and turn the head. Then a VR game.
 5. Colour cameras, a stronger charger, a USB device.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.
@@ -60,7 +60,7 @@ Steam's sign-in screen, measured for 65 s (before) and 35 s (after) with the sam
 - **Steam in gamescope** (`q2steam` in `image/src/init/init`, 3S only): a window as big as the desktop, everything on the GPU, one copy to Xvfb at the end. It needs `-cef-use-vulkan`: without it Chromium stops with `EGL_BAD_CONFIG` and Steam draws on the CPU (6.6 a second). Off: `touch /var/lib/q3s/nogsdesktop`. Rate: `/var/lib/q3s/deskhz` (90). If Steam ends within 90 s it goes back to the old way until the next boot (tested).
 - **Window on the PC**: JPEG at half size, port 10812. Needs Pillow. An older window (port 10811) stays empty: close it and start `tools/q3s_remote.py` again.
 - **Measuring**: `DISPLAY=:0 /opt/q3s/remote 65` on the headset, `python tools/q3s_remote.py 60` on the PC.
-- Not measured: signed in to Steam, a game, SteamVR.
+- Not measured: signed in to Steam, a game.
 
 ### Without the CPU (2026-12-29)
 
@@ -88,6 +88,22 @@ Getting from 82 to 89.9 took three things, each measured by itself:
 - It goes back to Xvfb by itself with another window on top, with the window on the PC open (60.6 a second there), and when gamescope ends. Off: `touch /var/lib/q3s/nodirect`, then `q3sdisplay gpu`.
 - The packed image from cold: straight from the first minute, 89.2 a second (slowest 1 % 39 to 48) in the first three minutes. After `q3ssteam restart` the same warp program took the new gamescope's pictures by itself: 89.4, then 89.9 (55, then 65). gamescope crashed once while it was being stopped for that restart, on a pointer it had already cleared, in its own code; Steam started again normally.
 - `/opt/q3s/remote` sees no pictures while this is on; its "panel:" lines have the numbers.
+
+### SteamVR (2026-12-29)
+
+Steam's sign-in page in SteamVR at 90 Hz, pictures a second on the panel over 10 s:
+
+| Lowest GPU speed | Picture size | Pictures a second |
+| --- | --- | --- |
+| 285 MHz (it chose 317) | 1248x2380 | 60 to 64 |
+| 456 MHz | 1536x2928 | 82.7 |
+| 545 MHz | 1536x2928 | 90.0 |
+| 599 MHz | 1536x2928 | 90.0 |
+
+- `q2gpuwarp` sets 545 MHz while SteamVR has the panel. `steamos-root.sh` writes the 3S's settings once: 90 Hz, 80 % size, Touch Plus controllers (`/var/lib/q3s/vrhz`, `panelscale`, `ctlmodel`).
+- The left eye is on the lower half of the panel, as on the Quest 2. The port asked for the Quest 2's name there, so on the 3S the eyes would have been swapped.
+- Wait half a minute between stopping and starting SteamVR. Steam restarts itself both times, and SteamVR ends if Steam goes away while it starts ("pipe is disconnected").
+- Measuring: `grep flips/10s /var/log/q3s/vrlogs/vrserver-stdout.txt`. With `touch /var/lib/q3s/stayawake` it draws with nobody wearing the headset.
 
 ## What differs from the Quest 2
 

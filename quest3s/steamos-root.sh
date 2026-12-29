@@ -37,6 +37,11 @@ done
 # load Quest 2 drivers and firmware and set up its Bluetooth chip.
 for f in q3susbpc q3spcvr q3swifi q3saudio q3sbt q3sfw; do printf '#!/bin/sh\necho "not on the Quest 3S"\nexit 1\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
 mkdir -p $NR/var/lib/q3s; : > $NR/var/lib/q3s/nometabus   # the port's VR profile never lets the GPU sleep
+# SteamVR: 90 Hz, a sharper picture (the Quest 2 has 72 Hz and 65 %) and the 3S's own controllers. Who chose something else keeps it.
+# The two marks are the port's: without them its first start deletes panelscale.
+for d in vrhz=90 panelscale=80 ctlmodel=oculus_quest_plus_controller_ defaults185= defaults268=; do
+  [ -e $NR/var/lib/q3s/${d%%=*} ] || echo ${d#*=} > $NR/var/lib/q3s/${d%%=*}
+done
 rm -f /dev/mem   # nothing may read the Quest 2's register addresses here
 
 # Nobody else may touch the link the disk is on.

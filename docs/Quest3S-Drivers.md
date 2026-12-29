@@ -34,13 +34,13 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Head motion sensor | Works | 792 of 800 samples a second in Meta's tracker; 490 a second and 1.003 g at rest with our own reader. Closed by Meta's service, the SyncBoss goes to sleep in 67 ms | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
 | Controllers | Partly | Tried with the right one; the left one was not awake. It connects by itself. Motion: 500 samples a second in Meta's tracker, all on time, 3.3 ms old. Vibration works, measured with its own motion sensor (0.002 g at rest, 0.096 g during the second that was asked for). Battery, stick, triggers and buttons are read, but only at rest: nobody has pressed one. No position yet: it was not in front of the cameras | see "Meta's tracking" |
 | Cameras (6) | Partly | The four tracking cameras (`og0ve1b`) deliver pictures: 46 a second each, no picture lost, brightness controlled, judged "good" by Meta's tracker. The two colour cameras (`imx471`) stay off, nothing has asked for them. Only Meta's programs can use the cameras; the SyncBoss starts them, not Linux | `camera`, Meta's services |
-| Video decoder | Works | H.264, HEVC, VP9 and AV1, 1280x720: 60 of 60 pictures each, bit for bit the same as in software (`quest3s/q3video.c`). It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are. 10-bit and larger pictures not tried | `msm_video`, `vpu33_4v` |
+| Video decoder | Works | H.264, HEVC, VP9 and AV1, 1280x720: 60 of 60 pictures each, bit for bit the same as in software (`quest3s/q3video.c`). The same with 3840x2160 in H.264, HEVC and VP9, and in 10 bit in HEVC, VP9 and AV1. Speed not measured. It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are | `msm_video`, `vpu33_4v` |
 | Video encoder | Works | H.264 and HEVC, 1280x720: 60 pictures in, 60 out, 48.6 and 48.7 dB from the original (`quest3s/q3video.c`). Its output has to run before the first picture, or its firmware crashes (the driver recovers) | same |
 | Buttons | Not tested | Power, volume up, volume down and the 3S's extra button are there. The port's button program now knows their names and starts on the 3S: volume, Steam's power menu, switching off after 8 s. Nobody has pressed one yet; the extra button does nothing | `pmic_pwrkey`, `pmic_resin`, `gpio-keys` |
 | Light sensor | Works | `quest3s/light.py` reads all six colour channels, two readings within 2 %. Not compared with a light meter; nothing uses it yet | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
-| Head tracking | Partly | Meta's tracker runs until it is stopped and gives the head's rotation 790 times a second, 2 ms old, to the file SteamVR's driver reads. Position (6DoF) starts only when the headset moves ("Device is static"), and nobody has moved it yet. SteamVR itself not started. Costs a third of one CPU core and 455 MB | `quest3s/island-inner.sh`, `quest3s/pack_island.py` |
+| Head tracking | Partly | Meta's tracker gives the head's rotation 790 times a second to the file SteamVR's driver reads. SteamVR uses it (0.5 ms old on average, 4 ms at most) and says "6DoF", but the headset lay still: a position that moves was never seen. It starts and stops with SteamVR. Costs a third of one CPU core and 455 MB | `quest3s/island-inner.sh`, `quest3s/pack_island.py` |
 
 ## SteamOS
 
@@ -52,7 +52,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. As a window on the desktop, with Steam in it: 90 a second, its pictures go straight to the lens warp (`quest3s/q3sdirect.c`). gamescope driving the panel by itself, without the desktop, is not done: `q3skms` owns the screen |
 | The screen path for SteamVR | Works | The port's Vulkan layer gives programs the panel as a display. `vkcube --wsi display`, 1920x3664: 900 pictures, 89.8 a second, 894 of 899 exactly one refresh apart, no CPU copy. SteamVR draws smaller pictures and the display engine scales them up. The desktop comes back afterwards |
 | Wayland programs | Works | `vkcube-wayland` in gamescope (off screen): 3 starts of 3 drew all 600 pictures, 90.2 a second, longest gap 43 ms at the start. SteamOS's own Vulkan layer for gamescope (3.16.30) let it hang or crash after 5 to 8 pictures; the image brings the layer of gamescope 3.17.4 (`docs/BUILDING.md`). X11 programs still work with it: 900 pictures with 8 changes of resolution, and Steam's desktop goes straight to the lens warp as before |
-| SteamVR | Not tested | |
+| SteamVR | Partly | Starts from the desktop (`q3svr start`, Ctrl+Alt+V, or Steam), shows Steam's VR pages and the 3S's controllers, and stops cleanly. 90 Hz, 1536x2928 scaled to the panel: 19693 pictures in 220 s took one refresh, 31 took two, none longer; 58 to 60 °C, about -1.8 A. **Each eye has its own picture** (read from the panel's memory): a test board red for the left and blue for the right eye was red only in the left half and blue only in the right, and a board at 0.5 m is 33.5 px further towards the nose in both eyes than one at 1 m (32 expected at the slider's 68 mm). `hello_xr` (OpenXR, Vulkan) draws its cubes in it at 88 to 89 a second. Not tested: signed in, a Steam game, and nobody looked through the lenses at it |
 
 ## Names
 
@@ -68,7 +68,7 @@ bash /opt/q3s/meta/island-inner.sh         # 75 s test with a report
 bash /opt/q3s/meta/island-inner.sh live    # runs until: systemctl stop q3s-meta
 ```
 
-Logs: `/var/log/q3s/island-<date>` (`run.txt` first), the pose: `/var/log/q3s/metapose.txt`, buttons: `ctlinput.txt`, vibration: `vibration.log`. It does not start by itself yet.
+Logs: `/var/log/q3s/island-<date>` (`run.txt` first), the pose: `/var/log/q3s/metapose.txt`, buttons: `ctlinput.txt`, vibration: `vibration.log`. It starts and stops with SteamVR.
 
 What it took on a 3S, in the order it failed:
 

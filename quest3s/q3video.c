@@ -2,6 +2,7 @@
  * q3video IN.h264 WIDTH HEIGHT > OUT.nv12      decoder (/dev/video32). IN: Annex B, an access unit delimiter before each
  *   picture, no B frames: ffmpeg -i X -c:v libx264 -bf 0 -bsf:v h264_metadata=aud=insert -f h264 IN.h264
  *   IN.hevc: the same with -c:v libx265 -x265-params bframes=0 -bsf:v hevc_metadata=aud=insert. IN.ivf: VP9 or AV1.
+ * q3video IN WIDTH HEIGHT p010 > OUT.p010     the same for a 10-bit video
  * q3video IN.nv12 WIDTH HEIGHT enc|hevc > OUT  encoder (/dev/video33), H.264 or HEVC
  * clang --target=aarch64-linux-android30 -static q3video.c */
 #include <errno.h>
@@ -42,7 +43,7 @@ static int queue(int v, uint32_t type, int i, size_t used, uint32_t flags, long 
 int main(int argc, char **argv)
 {
 	if (argc < 4) return 2;
-	int enc = argc > 4, w = atoi(argv[2]), h = atoi(argv[3]), v = open(enc ? "/dev/video33" : "/dev/video32", O_RDWR | O_NONBLOCK), heap = open("/dev/dma_heap/system", O_RDWR);
+	int ten = argc > 4 && !strcmp(argv[4], "p010"), enc = argc > 4 && !ten, w = atoi(argv[2]), h = atoi(argv[3]), v = open(enc ? "/dev/video33" : "/dev/video32", O_RDWR | O_NONBLOCK), heap = open("/dev/dma_heap/system", O_RDWR);
 	FILE *f = fopen(argv[1], "rb");
 	if (v < 0 || heap < 0 || !f) { perror("open"); return 1; }
 	static uint8_t s[128 << 20]; size_t n = fread(s, 1, sizeof(s), f), at = 0;
@@ -91,12 +92,13 @@ int main(int argc, char **argv)
 		if ((p.revents & POLLPRI) && !ioctl(v, VIDIOC_DQEVENT, &ev) && ev.type == V4L2_EVENT_SOURCE_CHANGE) source = 1;
 		if ((source || enc) && !ready) {   /* the encoder knows its size from the start */
 			DO(VIDIOC_G_FMT, &fo);
+			if (ten) { fo.fmt.pix_mp.pixelformat = v4l2_fourcc('P', '0', '1', '0'); DO(VIDIOC_S_FMT, &fo); }   /* it offers its own packed format first */
 			struct v4l2_control c = { .id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE };
 			DO(VIDIOC_G_CTRL, &c);
 			r = (struct v4l2_requestbuffers){ .count = c.value + 4, .type = OUT, .memory = V4L2_MEMORY_DMABUF };
 			DO(VIDIOC_REQBUFS, &r);
 			type = OUT; DO(VIDIOC_STREAMON, &type);
-			fprintf(stderr, "%ux%u, line %u, %u buffers of %u\n", fo.fmt.pix_mp.width, fo.fmt.pix_mp.height, fo.fmt.pix_mp.plane_fmt[0].bytesperline, r.count, fo.fmt.pix_mp.plane_fmt[0].sizeimage);
+			fprintf(stderr, "%.4s %ux%u, line %u, %u buffers of %u\n", (char *)&fo.fmt.pix_mp.pixelformat, fo.fmt.pix_mp.width, fo.fmt.pix_mp.height, fo.fmt.pix_mp.plane_fmt[0].bytesperline, r.count, fo.fmt.pix_mp.plane_fmt[0].sizeimage);
 			for (int i = 0; i < (int)r.count && i < 32; i++)
 				if (make(heap, &bufs[1][i], fo.fmt.pix_mp.plane_fmt[0].sizeimage) || queue(v, OUT, i, 0, 0, 0)) { perror("QBUF out"); return 1; }
 			ready = 1;
@@ -113,7 +115,7 @@ int main(int argc, char **argv)
 				ioctl(bufs[1][q.index].fd, DMA_BUF_IOCTL_SYNC, &y);
 				size_t line = fo.fmt.pix_mp.plane_fmt[0].bytesperline; char *b = bufs[1][q.index].p + pl.data_offset;
 				if (enc) fwrite(b, 1, pl.bytesused - pl.data_offset, stdout);
-				else for (int j = 0; j < h * 3 / 2; j++) fwrite(b + (j < h ? j : fo.fmt.pix_mp.height + j - h) * line, 1, w, stdout);
+				else for (int j = 0; j < h * 3 / 2; j++) fwrite(b + (j < h ? j : fo.fmt.pix_mp.height + j - h) * line, 1, w << ten, stdout);
 				y.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ; ioctl(bufs[1][q.index].fd, DMA_BUF_IOCTL_SYNC, &y);
 				pics++;
 			}
