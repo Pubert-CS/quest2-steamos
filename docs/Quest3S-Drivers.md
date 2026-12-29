@@ -33,7 +33,8 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | Head motion sensor | Partly | 490 samples a second, 1.003 g at rest, no bad packets. Closing it: the SyncBoss does not go to sleep within 5 s (a kernel warning) | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
 | Controllers, vibration | Not tested | The radio is in the SyncBoss | |
 | Cameras (6) | Loads only | `cam-sensor0` to `5`. No picture taken | `camera` |
-| Video decoder and encoder | Loads only | `video32`, `video33`. Nothing decoded | `msm_video`, `vpu33_4v` |
+| Video decoder | Works | H.264 1280x720: 60 of 60 pictures, bit for bit the same as in software (`quest3s/q3vdec.c`). It takes only dma-buf memory, so ffmpeg and GStreamer cannot use it as they are. HEVC, VP9 and AV1 are listed, not tried | `msm_video`, `vpu33_4v` |
+| Video encoder | Loads only | Nothing encoded | same |
 | Light sensor | Loads only | No reading taken | `vd6281_adapter` |
 | ADSP, CDSP | Works | Both report "running"; the ADSP restarts cleanly | their firmware |
 | Built-in storage | Partly | The partitions can be seen. Never written. SteamOS mode leaves the driver out | `ufs_qcom` |
