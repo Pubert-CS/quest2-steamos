@@ -294,8 +294,9 @@ nows() { cut -d. -f1 /proc/uptime; }   # desk-251g: seconds since boot (the wall
 # retries a live start once; the retry must time out too instead of running without a limit.
 check_no_pose() {
   [ "$MODE" = live ] || return 1
-  local el line tag age states ok=0
-  el=$(( $(nows) - T0 ))
+  local now el line tag age age_raw age_v age_i age_frac age_neg states ok=0
+  now=$(nows)
+  el=$(( now - T0 ))
   [ "$el" -ge 60 ] || return 1
   if [ -n "${MP:-}" ] && kill -0 "$MP" 2>/dev/null; then
     # Last q2metapose head status (t+...s; controller sub-lines may follow it).
@@ -303,12 +304,39 @@ check_no_pose() {
     case "$line" in
       "t+"*"s: newest state at"*)
         tag=${line#t+}; tag=${tag%%s:*}; tag=${tag%%.*}
-        age=${line#*age }; age=${age%% ms,*}; age=${age%%.*}
+        age_raw=${line#*age }; age_raw=${age_raw%% ms,*}
         states=${line#*new states/5s }; states=${states%% *}
-        case "$tag" in ''|*[!0-9]*) tag=-999;; esac
-        case "$age" in ''|*[!0-9]*) age=999999;; esac
+        case "$tag" in ''|*[!0-9]*) tag="";; esac
         case "$states" in ''|*[!0-9]*) states=0;; esac
-        [ "$age" -le 3000 ] && [ "$states" -gt 0 ] && [ $(( el - tag )) -le 12 ] && ok=1 ;;
+        # Producer logs signed ms: a slightly future state (within its 20 ms clamp) can be negative.
+        case "$age_raw" in
+          -*) age_neg=1; age_v=${age_raw#-};;
+          +*) age_neg=0; age_v=${age_raw#+};;
+          *) age_neg=0; age_v=$age_raw;;
+        esac
+        case "$age_v" in
+          ''|.|*[!0-9.]*|*.*.*) age=999999;;
+          *.*)
+            age_i=${age_v%%.*}; age_frac=${age_v#*.}; [ -n "$age_i" ] || age_i=0
+            if [ "$age_neg" = 1 ]; then
+              case "$age_frac" in *[1-9]*) age_i=$(( age_i + 1 ));; esac   # floor: -20.5 is beyond -20 ms
+              age=$(( -age_i ))
+            else age=$age_i; fi ;;
+          *) if [ "$age_neg" = 1 ]; then age=$(( -age_v )); else age=$age_v; fi ;;
+        esac
+        if [ -n "$tag" ] && [ "$states" -gt 0 ] && [ "$age" -le 3000 ] && [ "$age" -ge -20 ]; then
+          # Watch status progression on the shell's own clock; never compare el to t+ (q2metapose uses
+          # CLOCK_MONOTONIC while /proc/uptime includes suspend, so el - tag stays wrong after a resume).
+          if [ "${POSE_TAG:-}" != "$tag" ]; then
+            POSE_TAG=$tag; POSE_SEEN=$now; POSE_RESUME_TAG=
+          elif [ -n "${POSE_LAST_NOW:-}" ] && [ $(( now - POSE_LAST_NOW )) -gt 3 ] && [ "${POSE_RESUME_TAG:-}" != "$tag" ]; then
+            # A local clock jump (sleep/resume or a long snapshot) gets one bounded grace window for
+            # the producer to write its next status; if it stays stale it still times out below.
+            POSE_SEEN=$now; POSE_RESUME_TAG=$tag
+          fi
+          POSE_LAST_NOW=$now
+          [ $(( now - POSE_SEEN )) -le 12 ] && ok=1
+        fi ;;
     esac
   fi
   [ "$ok" = 1 ] && return 1

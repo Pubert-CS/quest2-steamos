@@ -62,6 +62,7 @@ clear_case() {
   mkdir -p "$RUN" "$(dirname "$METAPOSE")"
   : > "$T/log"
   MP=$$
+  unset POSE_TAG POSE_LAST_NOW POSE_SEEN POSE_RESUME_TAG
 }
 pose_status() {   # t+ seconds, state age (ms), new states/5s; same q/p (still head is healthy)
   printf 't+%s.0s: newest state at 7f00, age %s ms, new states/5s %s (biggest gap 1.0 ms; state age avg 0.1 max 0.2 ms, 0 unstable reads), q=(1.000 0.000 0.000 0.000) p=(0.000 1.600 0.000) flags 0\n' "$1" "$2" "$3" >> "$METAPOSE"
@@ -114,12 +115,64 @@ CLOCK=120
 pose_status 120 3100.0 0
 if ! check_no_pose; then fail "zero new states did not time out"; fi
 
-# Bridge alive but stopped writing status (last status too old for the clock).
+# Producer signed age: a slightly future Meta state (-0.5 ms) is valid within its 20 ms clamp.
 clear_case
 MODE=live
-CLOCK=120
+CLOCK=60
+pose_status 60 -0.5 500
+if check_no_pose; then fail "small negative pose age timed out"; fi
+[ ! -e "$RUN/crashed" ] && [ ! -e "$RETRY" ] || fail "negative pose age touched markers"
+
+# Excessively future pose is bounded and rejected.
+clear_case
+MODE=live
+CLOCK=60
+pose_status 60 -25.0 500
+if ! check_no_pose; then fail "excessively future pose did not time out"; fi
+
+# Bridge alive but stopped writing status: local observation ages out after the grace window.
+clear_case
+MODE=live
+CLOCK=60
 pose_status 60 0.2 500
+if check_no_pose; then fail "fresh bridge status timed out"; fi
+for t in 63 66 69 72; do
+  CLOCK=$t
+  if check_no_pose; then fail "bridge status timed out before local stale window"; fi
+done
+CLOCK=73
 if ! check_no_pose; then fail "stale bridge status did not time out"; fi
+
+# Sleep/resume: shell uptime jumps while producer t+ (CLOCK_MONOTONIC) stays on active time.
+clear_case
+MODE=live
+CLOCK=60
+pose_status 60 0.2 500
+if check_no_pose; then fail "pre-sleep pose timed out"; fi
+CLOCK=3660
+if check_no_pose; then fail "resume grace falsely timed out"; fi
+CLOCK=3665
+pose_status 62 0.2 500
+if check_no_pose; then fail "post-resume progressed pose timed out"; fi
+CLOCK=3670
+pose_status 67 0.2 500
+if check_no_pose; then fail "post-resume continuing pose timed out"; fi
+[ ! -e "$RUN/crashed" ] && [ ! -e "$RETRY" ] || fail "healthy post-resume pose touched markers"
+[ ! -s "$T/log" ] || fail "healthy post-resume pose logged"
+
+# If the bridge stays stale after resume, its bounded grace expires and it still times out.
+clear_case
+MODE=live
+CLOCK=60
+pose_status 60 0.2 500
+if check_no_pose; then fail "pre-sleep pose timed out"; fi
+CLOCK=3700
+if check_no_pose; then fail "resume grace rejected unchanged status too early"; fi
+CLOCK=3710
+if check_no_pose; then fail "resume grace expired before stale window"; fi
+CLOCK=3713
+if ! check_no_pose; then fail "stale status after resume did not time out"; fi
+[ -e "$RUN/crashed" ] && [ -e "$RETRY" ] || fail "stale after resume missing markers"
 
 # Bridge process intentionally stopped/exited, even with a fresh-looking last status.
 clear_case
