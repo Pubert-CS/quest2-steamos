@@ -1905,12 +1905,12 @@ chmod 755 /tmp/q2steam-run.sh
 # steamwebhelper wrapper: appends Chromium switches from /var/lib/q2/cefflags (used to pick a GPU path that actually shows up)
 WH="$SD/steamrtarm64/steamwebhelper"
 # desk-291: re-written whenever it is not the current version (desk-285's change never reached the installed wrapper)
-if [ -f "$WH.q2real" ] && ! grep -q 'q2wrap297' "$WH" 2>/dev/null && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" != '177ELF' ]; then rm -f "$WH"; cp -p "$WH.q2real" "$WH"; fi
+if [ -f "$WH.q2real" ] && ! grep -q 'q2wrap298' "$WH" 2>/dev/null && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" != '177ELF' ]; then rm -f "$WH"; cp -p "$WH.q2real" "$WH"; fi
 if [ -f "$WH" ] && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" = '177ELF' ]; then
   mv -f "$WH" "$WH.q2real"
   cat > "$WH" <<'WRAP'
 #!/bin/sh
-# q2wrap297 - q2 wrapper: /var/lib/q2/cefflags holds tokens: -switch (Chromium), VAR=value (export), unset:VAR
+# q2wrap298 - q2 wrapper: /var/lib/q2/cefflags holds tokens: -switch (Chromium), VAR=value (export), unset:VAR
 A=""
 for w in $(cat /var/lib/q2/cefflags 2>/dev/null); do
   case "$w" in gpu:*) ;; -*) A="$A $w";; unset:*) unset "${w#unset:}";;
@@ -1919,6 +1919,7 @@ for w in $(cat /var/lib/q2/cefflags 2>/dev/null); do
     # MESA_VK_WSI_DEBUG=sw = CPU-copy presents) are skipped by default; /var/lib/q2/vrcefenv keeps them
     *=*) [ -n "$Q2VR_LAYER" ] && { [ -n "$Q2B_CEFCLEAN" ] || [ ! -e /var/lib/q2/vrcefenv ]; } && continue; export "$w";; esac
 done
+[ "$GALLIUM_DRIVER" != llvmpipe ] || unset MESA_LOADER_DRIVER_OVERRIDE   # the 3S desktop has it, and it comes first
 A="$A $Q2B_CEFEXTRA"
 # desk-194: in VR mode (our Vulkan layer is on) also the GL texture-sharing trace (q2gltrace), unless /var/lib/q2/nogltrace
 # desk-285: off by default now (debug only, costs every frame); touch /var/lib/q2/gltrace to turn it back on
@@ -2672,8 +2673,10 @@ def cvt(v):
     v &= 0xffffff
     return 0xff000000 | (((v & 255) << 16 | (v & 0xff00) | (v >> 16)) if SWAP else v)
 bgv = cvt(BG)
+NEAR = 40 if os.path.isdir('/opt/q3s') else 0
 for attempt in range(3):
-    srcpx = struct.unpack_from('<I', C.string_at(SRC + (CH // 2) * bpl + (CW // 2) * 4, 4))[0]
+    # the 3S lens formula puts a point a few pixels beside the middle there: compare with the ones around it (the pointer starts there)
+    srcs = {v for y in range(-NEAR, NEAR + 1) for v in struct.unpack('<%dI' % (2 * NEAR + 1), C.string_at(SRC + (CH // 2 + y) * bpl + (CW // 2 - NEAR) * 4, 8 * NEAR + 4))}
     t0 = time.time()
     upload(0, 0, CW, CH); render_read(0, PH)
     e = glGetError()
@@ -2682,7 +2685,7 @@ for attempt in range(3):
     tfull = time.time() - t0
     bad = [(r, c, hex(px(r, c))) for r, c in ((0, 0), (EW, 0), (EW - 1, PW - 1), (PH - 1, PW - 1)) if px(r, c) != bgv]
     centre = px(EW - 1 - CW // 2, CH // 2)
-    diff = max(abs(((cvt(srcpx) >> s) & 255) - ((centre >> s) & 255)) for s in (0, 8, 16))
+    srcpx, diff = min(((v, max(abs(((cvt(v) >> s) & 255) - ((centre >> s) & 255)) for s in (0, 8, 16))) for v in srcs), key=lambda x: x[1])
     log('self-test %d: first full frame %.0f ms, border %s, centre %08x vs source %08x' %
         (attempt + 1, tfull * 1000, 'ok' if not bad else 'WRONG %s' % bad, centre, cvt(srcpx)))
     if not bad and diff <= 80:
