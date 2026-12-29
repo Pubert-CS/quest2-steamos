@@ -8,7 +8,8 @@ trap '[ -n "$H" ] && kill $H 2>/dev/null; exit 0' TERM INT
 id() { sed -n "s/^$1  *\([0-9a-fA-F]\{1,16\}\).*/\1/p" "$IDS" 2>/dev/null | head -n 1; }
 while :; do
   P=$(cat "$RUN/tracking.pid" 2>/dev/null)
-  if [ -n "$P" ] && [ "$(cat "$PROC/$P/comm" 2>/dev/null)" = trackingservice ]; then
+  # desk-456: by its command line: the running tracker renames itself (comm is "binder:5167_7")
+  if [ -n "$P" ] && tr '\0' '\n' < "$PROC/$P/cmdline" 2>/dev/null | head -n 1 | grep -q '/trackingservice$'; then
     # the tracker's environment, without the folder with libraries of its own
     E=$(tr '\0' '\n' < "$PROC/$P/environ" | sed 's#:/q2/tracklib:.*##')
     if nsenter -t "$P" -m cp /usr/lib/q2apps/q2haptics "$R/q2/"; then

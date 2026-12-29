@@ -116,7 +116,7 @@ p.stdin.write(struct.pack('<ifq', 0, .5, t + 300_000_000) + struct.pack('<ifq', 
 sent = [x for x in out if x.startswith('ab12')]; assert sent[-1] == 'ab12 0.00' and 4 <= sent.count('ab12 0.50') <= 10 and not any(x.startswith('0 ') for x in out), out
 # its keeper: starts it for the tracker with the controllers' ids, starts it again for a new tracker, ends with a signal
 bin_ = T / 'bin'; bin_.mkdir(); put('bin/nsenter', '#!/bin/sh\nshift 3; [ "$1" = cp ] && exit 0; [ "$1" = /usr/bin/env ] && shift 2; while case "$1" in *=*) ;; *) false;; esac; do echo "env $1"; shift; done; echo "run $4 $5"; exec sleep 60\n').chmod(0o755)
-for n in ('501', '502'): put('proc/%s/comm' % n, 'trackingservice\n'); put('proc/%s/environ' % n, b'A=1\0LD_LIBRARY_PATH=/x:/q2/tracklib:/y\0')
+for n in ('501', '502'): put('proc/%s/comm' % n, 'binder:%s_7\n' % n); put('proc/%s/cmdline' % n, b'/odm/bin/trackingservice\0'); put('proc/%s/environ' % n, b'A=1\0LD_LIBRARY_PATH=/x:/q2/tracklib:/y\0')
 put('run2/tracking.pid', '501'); put('ids', 'left 1A2b:SER:1\nright 77:S:1\n'); (T / 'shm').mkdir()
 with open(T / 'keep.txt', 'w') as log:
     p = subprocess.Popen(['sh', R / 'image/src/island/q2haptics-run.sh'], stdout=log, stderr=log, env=dict(os.environ, PATH='%s:%s' % (bin_, os.environ['PATH']), Q2SHM=str(T / 'shm'), Q2RUN=str(T / 'run2'), Q2IDS=str(T / 'ids'), Q2PROC=str(T / 'proc'), Q2WAIT='0.2'))

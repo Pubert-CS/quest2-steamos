@@ -12248,6 +12248,8 @@ if [ -f /usr/share/q2vr/q2apps.tar.gz ]; then
     done
     for u in q2-settings.path q2-apk.path; do ln -sf ../$u $W/multi-user.target.wants/$u; done   # q2vrtest starts the menu itself when it is chosen
   fi
+  # desk-456: a Q1-style image flashed earlier leaves its reader on the disk; q2vrtest then took this image for one and left out the settings page
+  [ -e /usr/share/q2vr/island/q2track_ossdk ] || rm -f $NR/usr/share/q2vr/island/q2track_ossdk
   # the controllers vibrate (the Q1-style build has its own way)
   if [ ! -e /usr/share/q2vr/island/q2track_ossdk ]; then
     cat > $W/q2-haptics.service <<'Q2HAPTICS_UNIT'
