@@ -1,0 +1,14 @@
+diff --git a/drivers/staging/oculus/mcu/swd/swd_driver.c b/drivers/staging/oculus/mcu/swd/swd_driver.c
+--- a/drivers/staging/oculus/mcu/swd/swd_driver.c
++++ b/drivers/staging/oculus/mcu/swd/swd_driver.c
+@@ -23,7 +23,9 @@ static ssize_t swd_driver_update_firmware_store(struct device *dev,
+ 				     struct device_attribute *attr,
+ 				     const char *buf, size_t count)
+ {
+-	return fwupdate_update_firmware_store(dev, buf, count);
++	/* Quest 3S SteamOS port: only Quest OS updates this chip; a bad image here means no tracking and no controllers */
++	dev_warn(dev, "firmware update refused (Quest 3S SteamOS port)");
++	return -EPERM;
+ }
+ 
+ static int swd_driver_init_flash_parameters(struct device *dev, struct swd_mcu_data *mcudata, struct device_node *node)

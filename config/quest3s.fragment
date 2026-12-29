@@ -8,3 +8,12 @@ CONFIG_LTO_NONE=y
 # CONFIG_CFI_CLANG is not set
 # stock sends every helper program the kernel starts to an empty path; SteamOS needs modprobe
 # CONFIG_STATIC_USERMODEHELPER is not set
+
+# SteamOS from a disk image on the PC, over the USB cable (nothing on the headset's storage)
+CONFIG_BLK_DEV_NBD=y
+# kcmp(), which Mesa and gamescope use to compare file descriptions
+CONFIG_CHECKPOINT_RESTORE=y
+# game controllers
+CONFIG_INPUT_JOYDEV=y
+CONFIG_HID_STEAM=y
+CONFIG_HID_NINTENDO=y
