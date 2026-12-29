@@ -84,7 +84,7 @@ def eye_scale(file=Path('/var/lib/q2/apkscale')):
     return value if .5 <= value <= 1 else EYE_SCALE
 
 
-def install_layer(oculus, needed, source=HERE, target=LAYER, scale=1.0):
+def install_layer(oculus, needed, source=HERE, target=LAYER, scale=1.0, packed=False):
     """Oculus mode: the layer offers Meta's extensions.  SteamVR mode: apps with Meta's plugin get it without them, as they
     do not start at all otherwise; every other app talks to SteamVR alone."""
     target.mkdir(exist_ok=True)
@@ -97,6 +97,7 @@ def install_layer(oculus, needed, source=HERE, target=LAYER, scale=1.0):
     if not oculus:
         data['api_layer'].pop('instance_extensions', None)
     data['q2_eye_scale'] = scale   # not part of the format: the layer reads it, the loader does not mind
+    data['q2_pack_eyes'] = packed
     manifest.write_text(json.dumps(data, indent=4) + '\n')
     for name in ('libXrApiLayer_Q2_quest.so', manifest.name):
         (target / name).chmod(0o644)
@@ -142,6 +143,31 @@ def command(apk, folder, number, quest, loader, steam_env, steam_limits):
             '/bin/bash', '-c', WRAPPER, str(LEPTON), 'waitforexitandrun', '--', str(apk)]
 
 
+def stamp(path):
+    st = path.stat()
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def stage(path, dest, cache):
+    """Skip the full byte comparison only while both files remain unchanged."""
+    source = stamp(path)
+    try:
+        cached = json.loads(cache.read_text())
+        dest_stamp = stamp(dest)
+        if cached == [source, dest_stamp] and stamp(path) == source and stamp(dest) == dest_stamp:
+            return
+    except (OSError, ValueError):
+        pass
+    if sp.run([*AS_USER, 'cmp', '-s', str(path), str(dest)]).returncode:
+        sp.run([*AS_USER, 'cp', '--reflink=auto', str(path), str(dest)], check=True)
+    if stamp(path) != source:
+        raise RuntimeError('APK changed during startup')
+    try:
+        cache.write_text(json.dumps([source, stamp(dest)]))
+    except OSError:
+        pass
+
+
 def launch(path):
     path = Path(path).resolve(strict=True)
     if path.suffix.lower() != '.apk' or HOME not in path.parents or not path.is_file():
@@ -157,18 +183,19 @@ def launch(path):
     if not steam:
         raise RuntimeError('Steam is not running')
     oculus = xr_mode()
-    install_layer(oculus, found[1] == '1', scale=eye_scale())
     print('OpenXR:', 'Oculus mode' if oculus else 'SteamVR mode', flush=True)
     number = app_id(path)
     folder = HOME / 'Applications' / f'q2-{number}'
     sp.run(['systemctl', 'stop', UNIT], stderr=sp.DEVNULL)
     sp.run(['systemctl', 'reset-failed', UNIT], stderr=sp.DEVNULL)
+    # Only the two tested Unity builds on this headset use the GLES workaround.
+    packed = number in (2162708352, 3437692726) and found[2] == 'fb0a743ce293707a6d1a94e5fef2bc87b60ee8aa'
+    install_layer(oculus, found[1] == '1', scale=eye_scale(), packed=packed)
     # Steam replaces Lepton's scripts when it updates it; the port's edits otherwise come back only at the next boot
     sp.run(['bash', str(HERE / 'lepton-patch.sh')], check=True)
     sp.run([*AS_USER, 'mkdir', '-p', str(folder), *(str(STEAM / f'steamapps/{d}/{number}') for d in ('compatdata', 'shadercache'))],
            check=True)
-    if sp.run([*AS_USER, 'cmp', '-s', str(path), str(folder / 'game.apk')]).returncode:
-        sp.run([*AS_USER, 'cp', '--reflink=auto', str(path), str(folder / 'game.apk')], check=True)
+    stage(path, folder / 'game.apk', Path('/var/lib/q2') / f'apk-{number}.json')
     env = dict(x.split('=', 1) for x in Path(f'/proc/{steam}/environ').read_bytes().decode(errors='replace').split('\0') if '=' in x)
     sp.run(command(folder / 'game.apk', folder, number, oculus or found[1] == '1', found[2], env,
                    limits(Path(f'/proc/{steam}/limits').read_text())), check=True)

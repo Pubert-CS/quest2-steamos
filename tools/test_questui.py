@@ -89,3 +89,51 @@ assert set(have) == {s[0] for s in q.SETTINGS} | {'restart'}, have
 (q.runtime / 'q2-set').unlink(); click(('set', 'xrmode')); assert (q.runtime / 'q2-set').read_text() == 'xrmode oculus\n'
 click('next'); assert ui.page == 1 and not any(isinstance(t[4], tuple) for t in ui.targets); click('prev'); assert ui.page == 0
 print('settings page: ok')
+
+# Re-selecting an unchanged, already running APK should dismiss the menu.
+from panel import Launch
+def rewrite(path,data):
+    st=path.stat();path.write_bytes(data);os.utime(path,ns=(st.st_atime_ns,st.st_mtime_ns+1_000_000))
+pkg=home/'fast.apk';pkg.write_bytes(b'one')
+unit=home/'unit';game=Launch(unit,home/'missing-error')
+game.start('fast',1,0,pkg)
+assert game.same_game(pkg,0)   # repeated select while the launch is still pending
+unit.mkdir()
+assert game.step(2,123,True)==(True,'')
+assert game.same_game(pkg,123) and not game.same_game(pkg,0) and not game.same_game(pkg,124)
+unit.rmdir();assert not game.same_game(pkg,123)
+unit.mkdir();assert not game.same_game(pkg,123)   # stale scene with a new unit
+unit.rmdir()
+
+# A fresh launch of the same APK must not mistake the old scene for ready.
+again=home/'again.apk';again.write_bytes(b'game')
+u2=home/'unit2';g2=Launch(u2,home/'missing-error2')
+g2.start('again',1,0,again);u2.mkdir();assert g2.step(2,123,True)==(True,'')
+g2.start('again',3,123,again);u2.rmdir();u2.mkdir()
+assert g2.step(4,123,True)==(False,'Starting again, 0 s')
+assert g2.step(5,456,True)==(True,'') and g2.same_game(again,456) and not g2.same_game(again,123)
+u2.rmdir()
+
+# Changing the APK, even to one of the same size, must not reuse the running game.
+changed=home/'changed.apk';changed.write_bytes(b'game')
+u3=home/'unit3';g3=Launch(u3,home/'missing-error3')
+g3.start('changed',1,0,changed);u3.mkdir();assert g3.step(2,321,True)==(True,'')
+rewrite(changed,b'next');assert not g3.same_game(changed,321)
+u3.rmdir()
+
+# A failed launch is reported and is not treated as resumable.
+bad=home/'bad.apk';bad.write_bytes(b'bad');err=home/'error'
+fg=Launch(home/'no-unit',err);fg.start('bad',1,0,bad);assert fg.same_game(bad,0)
+err.write_text('boom');assert not fg.same_game(bad,0)
+assert fg.step(2,0,False)==(False,'boom') and not fg.same_game(bad,0)
+err.unlink();fg.start('bad',3,0,bad);assert fg.same_game(bad,0)
+print('resume: ok')
+
+# The panel hooks skip launching and writing a request when resuming.
+launched=[]
+ui.resume=lambda path:path==apk;ui.launched=lambda *a:launched.append(a)
+(q.runtime/'q2-apk').unlink(missing_ok=True);ui.start_apk(apk)
+assert not (q.runtime/'q2-apk').exists() and not launched
+ui.resume=lambda path:False;ui.start_apk(apk)
+assert (q.runtime/'q2-apk').read_text()==str(apk) and launched[-1][1]==apk
+(q.runtime/'q2-apk').unlink();print('panel resume: ok')

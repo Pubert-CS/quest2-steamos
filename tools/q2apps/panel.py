@@ -172,11 +172,29 @@ class Launch:
     """An APK on its way: says how far it is, and puts the menu away: when the game reaches SteamVR (with the
     menu open it loads 10 s longer) and once more when its picture is there."""
     def __init__(self,unit=Path('/sys/fs/cgroup/system.slice/q2-apk-game.service'),error=Path('/run/q2-apk-error')):
-        self.unit,self.error=unit,error;self.began=self.told=0;self.name='';self.up=self.met=False;self.ident=self.inode();self.old=0;self.since=0
-    def start(self,name,now,scene):
+        self.unit,self.error=unit,error;self.began=self.told=0;self.name='';self.up=self.met=False
+        self.ident=self.inode();self.old=0;self.since=0;self.source=None;self.ready_scene=0
+    @staticmethod
+    def identity(path):
+        if not path:return None
+        try:
+            path=Path(path);st=path.stat()
+            return (path,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+        except (OSError,TypeError):return None
+    def failure(self):
+        try:return self.error.read_text().strip()[-80:] if self.error.stat().st_mtime>=self.since else ''
+        except OSError:return ''
+    def same_game(self,path,scene):
+        if not self.source or self.identity(path)!=self.source:return False
+        if self.began:return not self.failure()
+        return bool(scene and scene==self.ready_scene and self.ident is not None and self.inode()==self.ident)
+    def start(self,name,now,scene,path=None):
+        self.source=self.identity(path);self.ready_scene=0
         self.began=self.told=now;self.name=name[:28];self.up=self.met=False;self.old=scene;self.ident=self.inode();self.since=time.time()-.1
     def inode(self):
-        try:return self.unit.stat().st_ino
+        try:
+            st=self.unit.stat()
+            return (st.st_dev,st.st_ino,st.st_ctime_ns)
         except OSError:return None
     def step(self,now,scene,running):
         """(close the menu, text or None).  scene: process of the game SteamVR shows, running: it has drawn something"""
@@ -187,16 +205,15 @@ class Launch:
             if new:self.start('the app',now,scene);self.up=True
             return False,None
         took=int(now-self.began)
-        try:text=self.error.read_text().strip()[-80:] if self.error.stat().st_mtime>=self.since else ''
-        except OSError:text=''
-        if text:self.began=0;return False,text
+        text=self.failure()
+        if text:self.began=0;self.ready_scene=0;self.source=None;return False,text
         ident=self.inode()
         if ident is not None and ident!=self.ident:self.up=True;self.ident=ident   # not the game that was open before
-        if self.up and ident is None:self.began=0;return False,self.name+' closed before it was ready'
+        if self.up and ident is None:self.began=0;self.ready_scene=0;self.source=None;return False,self.name+' closed before it was ready'
         if self.up and scene and scene!=self.old:
-            if running:self.began=0;return True,''
+            if running:self.began=0;self.ready_scene=scene;return True,''
             if not self.met:self.met=True;return True,None
-        if took>240 or not self.up and took>45:self.began=0;return False,self.name+' did not start'
+        if took>240 or not self.up and took>45:self.began=0;self.ready_scene=0;self.source=None;return False,self.name+' did not start'
         return False,'Starting %s, %d s'%(self.name,took//5*5)
 
 def hide():
@@ -219,8 +236,15 @@ def main():
     api=Overlay();ui=Panel();ui.hide=lambda:api.hide(api.main)
     ui.eye_test=api.eye_test;ui.show_steam=lambda:show_steam(api,ui)
     game=Launch();world=None
+    def resume(path):
+        nonlocal again,first,closing
+        if not game.same_game(path,api.scene()):return False
+        again=0;first=False;closing=time.monotonic()+2
+        hide()
+        return True
+    ui.resume=resume
     def launched(name,path=None):
-        game.start(name,time.monotonic(),api.scene())
+        game.start(name,time.monotonic(),api.scene(),path)
     ui.launched=launched
     ui.focus=0;quest=ui.style=='quest';shown=False;hidden=False
     if quest:

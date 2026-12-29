@@ -170,6 +170,7 @@ class Panel:
         tmp.write_text(''.join('%s %s\n'%x for x in self.asked.items())+('restart now\n' if key in ('restart','uistyle') else ''))
         tmp.replace(runtime/'q2-set')
     def start_apk(self,path):
+        if hasattr(self,'resume') and self.resume(path):return
         if not (STEAM/'steamapps/common/Lepton/lepton').exists():self.message='Install Lepton Development in Steam first';return
         tmp=runtime/'q2-apk.tmp';tmp.write_text(str(path));tmp.replace(runtime/'q2-apk')
         self.message='Starting '+path.stem[:28]

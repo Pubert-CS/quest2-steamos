@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Exercise the APK launcher and the driver fix without a headset or Android container."""
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 import zipfile
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -99,6 +103,59 @@ class Launcher(unittest.TestCase):
             self.assertEqual(apk.app_id(staged), number)
         for folder in ('q2-1000000000', 'q2-4294967296', 'q2-bad'):
             self.assertEqual(apk.app_id(apk.HOME / 'Applications' / folder / 'game.apk'), apk.app_id('game.apk'))
+
+    def test_stage_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            source, dest, cache = tmp / 'source.apk', tmp / 'game.apk', tmp / 'cache.json'
+            source.write_bytes(b'one')
+            calls, during_copy = [], [None]
+
+            def run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[4] == 'cmp':
+                    same = dest.exists() and source.read_bytes() == dest.read_bytes()
+                    return types.SimpleNamespace(returncode=0 if same else 1)
+                self.assertEqual(cmd[4], 'cp')
+                self.assertTrue(kwargs.get('check'))
+                shutil.copyfile(source, dest)
+                if during_copy[0]:
+                    during_copy[0]()
+                return types.SimpleNamespace(returncode=0)
+
+            with mock.patch.object(apk.sp, 'run', side_effect=run):
+                apk.stage(source, dest, cache)
+                self.assertEqual((dest.read_bytes(), len(calls)), (b'one', 2))
+                apk.stage(source, dest, cache)
+                self.assertEqual(len(calls), 2)   # both files unchanged: no cmp/cp
+
+                # Same-size replacement of either file invalidates the cache.
+                st = source.stat()
+                source.write_bytes(b'two')
+                os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                apk.stage(source, dest, cache)
+                self.assertEqual((dest.read_bytes(), len(calls)), (b'two', 4))
+                dest.write_bytes(b'bad')
+                st = dest.stat()
+                os.utime(dest, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                apk.stage(source, dest, cache)
+                self.assertEqual((dest.read_bytes(), len(calls)), (b'two', 6))
+
+                # An APK modified while it is staged must not be cached.
+                st = source.stat()
+                source.write_bytes(b'old')
+                os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                def changed():
+                    st = source.stat()
+                    source.write_bytes(b'new')
+                    os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                during_copy[0] = changed
+                with self.assertRaisesRegex(RuntimeError, 'changed during startup'):
+                    apk.stage(source, dest, cache)
+                during_copy[0] = None
+                self.assertNotEqual(json.loads(cache.read_text())[0], apk.stamp(source))
+                apk.stage(source, dest, cache)
+                self.assertEqual(dest.read_bytes(), b'new')
 
     def test_scale_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
