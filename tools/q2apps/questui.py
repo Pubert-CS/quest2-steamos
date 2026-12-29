@@ -7,6 +7,7 @@ import io,json,math,os,queue,re,shutil,struct,subprocess as sp,threading,time,zi
 from pathlib import Path
 import cairo
 import camera
+import capture_bindings as cb
 W,H=1440,900
 WIN=780                   # height of the pages; below them the title strip (Quest) or the page tabs (Steam)
 X,CW=48,W-96              # the page's left edge and width
@@ -105,6 +106,7 @@ class Panel:
         self.volume=None;self.muted=False;self.wifi=None;self.mic=None
         self.cache={}
         self.asked={}
+        self.capture={};self.capture_sig=object()
         self.awake=threading.Event()
         self.jobs=queue.Queue(maxsize=16)
         self.changed=threading.Event()
@@ -151,6 +153,20 @@ class Panel:
                     ('Camera','Quest 2','Camera','Camera'),('Gallery','Quest 2','Gallery','Gallery'),('Files','Quest 2','Files','Files'),
                     ('Quick settings','Quest 2','Quick','Quick'),('Settings','Quest 2','Display','Display')]
         self.listed=(time.monotonic(),out);return out
+    # ---- capture bindings
+    def camera_bindings(self):
+        sig=cb.file_signature()
+        if sig!=self.capture_sig:
+            self.capture_sig=sig;self.capture=cb.load_bindings()
+        return self.capture
+    def bind_capture(self,action,key):
+        try:new=cb.assign(self.camera_bindings(),action,key)
+        except ValueError as e:self.message=str(e)[:58];return False
+        try:cb.save_bindings(new)
+        except OSError as e:self.message=('Could not save buttons: '+str(e))[:58];return False
+        self.capture_sig=object()
+        self.message='%s is now %s'%(cb.ACTION_NAMES[action],cb.chord_label(new[action]))
+        return True
     # ---- actions
     def navigate(self,path):
         self.tab='Files';self.page=0;self.folder=path;self.preview=None;self.message=''
@@ -188,6 +204,7 @@ class Panel:
         kind=action[0] if isinstance(action,tuple) else ''
         try:
             if kind=='set':self.setting(action[1]);return
+            if kind=='bind':self.bind_capture(action[1],action[2]);return
             if kind=='volume':
                 if action[1] is not None:self.set_volume((self.volume or 0)+action[1])
                 elif self.at is not None:self.set_volume(self.at)
@@ -212,15 +229,17 @@ class Panel:
                     self.caption=action.name[:60]
                 elif action.suffix.lower()=='.apk':self.start_apk(action)
                 else:self.message=action.name[:44]+'   '+size(action.stat().st_size)
-            elif action in ('Apps','Camera','Gallery','Files','Display','Quick'):
-                self.tab=action;self.page=0;self.message='';self.preview=None;self.shut=False;self.want=True
+            elif action in ('Apps','Camera','Gallery','Files','Display','Quick','bindings','bindings_back'):
+                self.tab='Camera' if action in ('bindings','bindings_back') else action
+                self.page=1 if action=='bindings' else 0
+                self.message='';self.preview=None;self.shut=False;self.want=True
             elif action in ('photo','record'):
                 camera.launch(action)
                 self.message='Saving screenshot' if action=='photo' else 'Updating recording'
             elif action=='back':
                 if self.preview:self.preview=None;self.message=''
                 else:self.navigate(self.folder.parent)
-            elif action=='next':self.page+=1
+            elif action=='next':self.page=min(1,self.page+1) if self.tab=='Camera' else self.page+1
             elif action=='prev':self.page=max(0,self.page-1)
             elif action=='desktop':
                 sp.Popen(['dolphin',str(self.folder)],env=ENV)
@@ -304,9 +323,9 @@ class Panel:
         def tile(x,y,w,h,f,color=TILE,r=22,grow=5):   # grows a little and gets an outline when lit
             e=grow*f;rect(g,x-e,y-e,w+2*e,h+2*e,mix(color,'ffffff',.10*f),r+e)
             if f:paint(g,'ffffff',.9*f);g.set_line_width(3);shape(g,x-e,y-e,w+2*e,h+2*e,r+e);g.stroke()
-        def button(x,y,w,h,name,a,color=TILE):
+        def button(x,y,w,h,name,a,color=TILE,size=23):
             f=hit(x,y,w,h,a);tile(x,y,w,h,f,color,h/2,3)
-            label(x+w/2,y+h/2+8,name,23,TEXT,1,w-24,.5)
+            label(x+w/2,y+h/2+round(size*.35),name,size,TEXT,1,w-24,.5)
         def stroke(col,width,*pts):
             paint(g,col);g.set_line_width(width);g.set_line_cap(1);g.set_line_join(1)
             g.move_to(*pts[0])
@@ -469,16 +488,34 @@ class Panel:
                 x=X+i*(tw+16);c=BLUE if on else TILE;f=hit(x,y,tw,84,a);tile(x,y,tw,84,f,c,42,3);glyph(kind,x+tw/2,y+42,TEXT,mix(c,'ffffff',.10*f),1.1)
                 label(x+tw/2,y+116,name,20,SOFT,0,tw,.5)
         elif self.tab=='Camera':
-            title('Camera','One eye, videos have no sound')
-            for i,(name,bind,a,kind) in enumerate((('Take screenshot','Right grip + A','photo','Camera'),('Stop recording' if rec else 'Record video','Right grip + B','record','stop' if rec else 'record'))):
-                w=(CW-GAP)/2;x=X+i*(w+GAP);f=hit(x,120,w,164,a);tile(x,120,w,164,f,TILE,28)
-                circle(x+88,202,44,BLUE if not i else TILE2);glyph(kind,x+88,202,'ffffff',BLUE if not i else TILE2,1.35)
-                label(x+158,197,name,29,TEXT,2,w-180);label(x+158,233,bind,22,SOFT)
-            label(X,344,'Recent',27,TEXT,2)
-            items=self.media()[:3]
-            for i,item in enumerate(items):card(X+i*(CARD+GAP),370,CARD,item)
-            if items:button(X,700,240,54,'View gallery','Gallery')
-            else:label(X,410,'Your screenshots and recordings will appear here.',24,SOFT)
+            binds=self.camera_bindings()
+            if not self.page:
+                title('Camera','One eye, videos have no sound')
+                for i,(name,bind,a,kind) in enumerate((('Take screenshot',cb.chord_label(binds['photo']),'photo','Camera'),('Stop recording' if rec else 'Record video',cb.chord_label(binds['record']),'record','stop' if rec else 'record'))):
+                    w=(CW-GAP)/2;x=X+i*(w+GAP);f=hit(x,120,w,164,a);tile(x,120,w,164,f,TILE,28)
+                    circle(x+88,202,44,BLUE if not i else TILE2);glyph(kind,x+88,202,'ffffff',BLUE if not i else TILE2,1.35)
+                    label(x+158,197,name,29,TEXT,2,w-180);label(x+158,233,bind,22,SOFT,0,w-180)
+                label(X,344,'Recent',27,TEXT,2)
+                items=self.media()[:3]
+                for i,item in enumerate(items):card(X+i*(CARD+GAP),370,CARD,item)
+                button(X,700,240,54,'Capture buttons','bindings')
+                if items:button(X+260,700,240,54,'View gallery','Gallery')
+                else:label(X,410,'Your screenshots and recordings will appear here.',24,SOFT)
+            else:
+                title('Capture buttons','Hold a grip, then press the second input')
+                w=(CW-GAP)/2;bw=(w-12)/2
+                for i,action in enumerate(cb.ACTIONS):
+                    x=X+i*(w+GAP);rect(g,x,108,w,66,TILE,20)
+                    label(x+24,140,cb.ACTION_NAMES[action],24,TEXT,1,w-48)
+                    label(x+24,166,cb.chord_label(binds[action]),20,SOFT,0,w-48)
+                    for j,chord in enumerate(cb.CHORDS):
+                        bx=x+(j%2)*(bw+12);by=190+(j//2)*45
+                        current=binds[action]==chord
+                        button(bx,by,bw,38,cb.chord_label(chord),('bind',action,cb.chord_key(chord)),BLUE if current else TILE,18)
+                label(X,548,'Oculus / Menu stay system buttons: a short press toggles the dashboard, a 1.2 s hold recenters.',20,SOFT,0,CW)
+                label(X,576,'Trigger and buttons still reach SteamVR and games, so every capture chord is also seen by them.',20,SOFT,0,CW)
+                label(X,604,'Left grip + X / Y stay reserved for Files and Camera. Changes apply immediately.',20,SOFT,0,CW)
+                button(X,700,240,54,'Back','bindings_back')
         elif self.tab=='Gallery':
             items=self.media();self.page=min(self.page,max(0,(len(items)-1)//6));w=CARD*.94
             title('Gallery','%d item%s'%(len(items),'' if len(items)==1 else 's'))

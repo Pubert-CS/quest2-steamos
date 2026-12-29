@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """The Quest panel's pages without a headset: every target can be reached, clicks do what they say, lists and messages behave."""
-import os, sys, tempfile, time, types, zipfile, struct
+import json, os, sys, tempfile, time, types, zipfile, struct
 from pathlib import Path
 
 home = Path(tempfile.mkdtemp()); os.environ['HOME'] = os.environ['USERPROFILE'] = str(home)
-class Ctx:   # a cairo context that draws nothing
+texts = []
+class Ctx:   # a cairo context that draws nothing, but keeps the labels for checks
     def __init__(s, *a): s.size = 10
     def set_font_size(s, n): s.size = n
     def text_extents(s, t): return (0, 0, 0, 0, .55 * s.size * len(t), 0)
+    def show_text(s, t): texts.append(t)
     def __getattr__(s, n): return lambda *a: None
 class Surf:
     def __init__(s, f, w, h): s.w, s.h = w, h
@@ -89,6 +91,37 @@ assert set(have) == {s[0] for s in q.SETTINGS} | {'restart'}, have
 (q.runtime / 'q2-set').unlink(); click(('set', 'xrmode')); assert (q.runtime / 'q2-set').read_text() == 'xrmode oculus\n'
 click('next'); assert ui.page == 1 and not any(isinstance(t[4], tuple) for t in ui.targets); click('prev'); assert ui.page == 0
 print('settings page: ok')
+
+# Camera page shows the saved capture chords; the binding editor saves, guards conflicts and updates both labels.
+def drawn():
+    texts.clear(); ui.draw(); return list(texts)
+ui.activate('Camera'); page = drawn()
+assert 'Right grip + A' in page and 'Right grip + B' in page and 'Capture buttons' in page, page
+click('bindings'); assert ui.tab == 'Camera' and ui.page == 1
+editor = drawn()
+for i, (x, y, w, h, a) in enumerate(ui.targets):
+    assert 0 <= x and 0 <= y and x + w <= q.W and y + h <= q.H, a
+    ui.point(x + w / 2, y + h / 2, False); assert ui.focus == i, ('covered bind target', a)
+choices = [t[4] for t in ui.targets if isinstance(t[4], tuple) and t[4][0] == 'bind']
+assert ('bind', 'photo', 'right_grip+right_trigger') in choices and len(choices) == 2 * len(q.cb.CHORDS)
+assert not any(('left_grip+left_x' in a or 'left_grip+left_y' in a or 'oculus' in a or 'menu' in a) for _, _, a in choices)
+assert 'Left grip + Right trigger' in editor and 'Oculus / Menu stay system buttons: a short press toggles the dashboard, a 1.2 s hold recenters.' in editor, editor
+cfg = home / '.config/q2-capture-bindings.json'
+assert not cfg.exists()
+click(('bind', 'photo', 'right_grip+right_trigger'))
+assert json.loads(cfg.read_text())['photo'] == 'right_grip+right_trigger' and 'Right grip + Right trigger' in ui.message
+click(('bind', 'record', 'right_grip+right_trigger'))   # collision with Screenshot
+assert 'already used by Screenshot' in ui.message, ui.message
+assert json.loads(cfg.read_text())['record'] == 'right_grip+right_b', cfg.read_text()
+click(('bind', 'record', 'left_grip+left_trigger'))
+assert json.loads(cfg.read_text())['record'] == 'left_grip+left_trigger'
+click('bindings_back'); assert ui.page == 0
+page = drawn()
+assert 'Right grip + Right trigger' in page and 'Left grip + Left trigger' in page, page
+assert 'Right grip + A' not in page and 'Right grip + B' not in page, page
+# a malformed config falls back to the defaults
+cfg.write_text('{broken'); page = drawn()
+assert 'Right grip + A' in page and 'Right grip + B' in page, page
 
 # Re-selecting an unchanged, already running APK should dismiss the menu.
 from panel import Launch

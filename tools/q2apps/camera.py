@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import socket,datetime,fcntl,mmap,os,shutil,signal,struct,subprocess as sp,sys,time
 from pathlib import Path
+import capture_bindings as cb
 
 HOME=Path.home()
 RUN=Path('/run/user/1000')
@@ -12,6 +13,8 @@ CTL=Path('/dev/shm/q2ctl')
 STOP=RUN/'q2-stop'
 LOCK=RUN/'q2-record'
 FPS=15
+STALE=1.0
+POLL=.025
 
 def notify(text):
     sp.Popen(['timeout','5','notify-send','Quest Camera',text],stdout=sp.DEVNULL,stderr=sp.DEVNULL)   # waits for ever when no desktop answers
@@ -24,6 +27,9 @@ def active():
 
 def launch(action):
     sp.Popen([sys.executable,__file__,action])
+
+def stop_hint():
+    return cb.chord_label(cb.load_bindings()['record'])+' to stop'
 
 def capture(video):
     directory=VIDEO if video else PHOTO
@@ -66,7 +72,7 @@ def capture(video):
         else: args+=['-vf','transpose=clock,format=rgb24','-frames:v','1']
         proc=sp.Popen(args+[str(out)],stdin=sp.PIPE)
         start=time.monotonic()
-        if video: notify('Recording | Right grip + B to stop')
+        if video: notify('Recording | '+stop_hint())
         try:
             while True:
                 now=time.monotonic()
@@ -83,46 +89,81 @@ def capture(video):
         if rc or not out.exists() or not out.stat().st_size: raise RuntimeError('Encoder failed')
         notify('Saved '+out.name)
 
-def binding(left,right):
-    l,r=int(left[12])&3,int(right[12])&3
-    if right[9]>.8 and r:return {1:'photo',2:'record'}.get(r)
-    if left[9]>.8 and l:return {1:'Files',2:'Camera'}.get(l)
-    if r:return {1:'select',2:'close'}.get(r)
-    return {1:'prev',2:'next'}.get(l)
+def read_sample(f):
+    data=f.read(cb.SAMPLE_SIZE)
+    if len(data)!=cb.SAMPLE_SIZE or data[0]&1:return None
+    f.seek(0)
+    if f.read(4)!=data[:4]:return None
+    return cb.parse_sample(data)
 
-def pressed(left,right,previous):
-    # Grip release while A/B/X/Y is held must not trigger a second action.
-    current=(int(left[12])&3,int(right[12])&3)
-    if previous is None:return current,None
-    l,r=(v & ~old for v,old in zip(current,previous))
-    if not (l or r) or 3 in current:return current,None
-    return current,binding(left[:12]+(l,),right[:12]+(r,))
+def panel_action(ev):
+    l,r=ev.left_new&3,ev.right_new&3
+    if not (l or r) or 3 in (ev.left_buttons&3,ev.right_buttons&3):return None
+    if r:
+        if ev.right_grip:return None
+        return {1:'select',2:'close'}.get(r)
+    if l:
+        if ev.left_grip:return {1:'Files',2:'Camera'}.get(l)
+        return {1:'prev',2:'next'}.get(l)
+    return None
 
 def ask(action):
     (RUN/'quest-panel.tmp').write_text(action)
     (RUN/'quest-panel.tmp').replace(RUN/'quest-panel')
 
-def buttons():
-    previous=None
-    while True:
+class Watcher:
+    """One poll of the q2ctl seqlock buffer and one dispatched shortcut."""
+    def __init__(self, ctl=None, config=None, launch=None, ask=None, visible=None, clock=time.monotonic, sleep=time.sleep, stale=STALE):
+        self.ctl=Path(ctl) if ctl else CTL
+        self.config=Path(config) if config else None
+        self.launch=launch if launch is not None else globals()['launch']
+        self.ask=ask if ask is not None else globals()['ask']
+        self.visible=visible if visible is not None else (lambda:(RUN/'quest-visible').exists())
+        self.clock=clock
+        self.sleep=sleep
+        self.detector=cb.Detector(cb.load_bindings(self.config),stale=stale,clock=clock)
+        self._sig=object()
+        self.reload()
+
+    def reload(self):
+        sig=cb.file_signature(self.config)
+        if sig==self._sig:return
+        self._sig=sig
+        bindings=cb.load_bindings(self.config)
+        if bindings!=self.detector.bindings:self.detector.set_bindings(bindings)
+
+    def step(self, now=None):
+        if now is None:now=self.clock()
+        self.reload()
         try:
-            with CTL.open('rb',buffering=0) as f:
-                data=f.read(264)
-                if len(data)!=264 or data[0]&1:continue
-                f.seek(0)
-                if f.read(4)!=data[:4]:continue
-            left,right=[struct.unpack_from('<16d',data,n) for n in (8,136)]
-            previous,action=pressed(left,right,previous)
-            if action:
-                if action in ('photo','record'):
-                    if (RUN/'quest-visible').exists():
-                        ask('close')
-                        time.sleep(.25)
-                    launch(action)
-                elif action in ('Files','Camera') or (RUN/'quest-visible').exists():
-                    ask(action)
-        except (OSError,ValueError,OverflowError):previous=None
-        finally:time.sleep(.025)
+            with self.ctl.open('rb',buffering=0) as f:
+                sample=read_sample(f)
+        except (OSError,ValueError,OverflowError,struct.error):
+            sample=None
+        if sample is None:
+            self.detector.reset()
+            return None
+        self.detector.expire(now)
+        ev=self.detector.observe(sample,now)
+        if ev.action in ('photo','record'):
+            if self.visible():
+                self.ask('close')
+                self.sleep(.25)
+            self.launch(ev.action)
+            return ev.action
+        action=panel_action(ev)
+        if action and (action in ('Files','Camera') or self.visible()):
+            self.ask(action)
+            return action
+        return None
+
+def buttons():
+    watcher=Watcher()
+    while True:
+        try:watcher.step(time.monotonic())
+        except (OSError,ValueError,OverflowError,struct.error):
+            watcher.detector.reset()
+        finally:time.sleep(POLL)
 
 def ui():
     import gi
@@ -143,7 +184,8 @@ def ui():
         b.connect('clicked',lambda *_:fn())
         box.add(b)
         return b
-    button('Screenshot     |     Right grip + A',lambda:launch('photo')).set_name('primary')
+    shot=button('',lambda:launch('photo'))
+    shot.set_name('primary')
     record=button('',lambda:launch('record'))
     def browse(folder):
         folder.mkdir(parents=True,exist_ok=True)
@@ -152,9 +194,11 @@ def ui():
     button('Recordings',lambda:browse(VIDEO))
     button('Files',lambda:browse(HOME))
     def tick():
+        binds=cb.load_bindings()
         r=active()
         status.set_text('[REC]   Recording' if r else 'Quest Camera   /   Single eye   |   Silent video')
-        record.set_label(('Stop recording' if r else 'Record video')+'     |     Right grip + B')
+        shot.set_label('Screenshot     |     '+cb.chord_label(binds['photo']))
+        record.set_label(('Stop recording' if r else 'Record video')+'     |     '+cb.chord_label(binds['record']))
         return True
     tick()
     GLib.timeout_add(500,tick)
