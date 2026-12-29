@@ -20,7 +20,9 @@ i=0; until [ -e /sys/class/net/wlan0 ]; do i=$((i+1)); [ $i -gt 30 ] && { echo "
 
 i=0; until nmcli -t -f DEVICE,STATE dev 2>/dev/null | grep -q '^wlan0:connected'; do i=$((i+1)); [ $i -gt 30 ] && { echo "Wi-Fi is not connected"; break; }; sleep 1; done
 
-echo 500000 > /sys/class/power_supply/usb/input_current_limit   # what a PC's USB port gives; the charger starts at 100 mA. The ADSP makes this file, 17 s after the start
+# What a PC's USB port gives; the charger starts at 100 mA. The ADSP makes this file, 17 s after the start. A wall charger agrees on more.
+u=/sys/class/power_supply/usb
+[ "$(cat $u/online)" = 1 ] && [ "$(cat $u/input_current_limit)" -lt 500000 ] && echo 500000 > $u/input_current_limit
 
 bt 0; sleep 1
 exec /usr/bin/q3sbtattach /dev/ttyHS0 8

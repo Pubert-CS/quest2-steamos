@@ -100,6 +100,7 @@ def test_names():
         assert p.rename(old) == new, p.rename(old)
     port = open(os.path.join(R, "image", "src", "init", "init"), "rb").read().replace(b"\r\n", b"\n")
     init = p.rename(port)
+    assert b"oculus_quest2_controller_" in port and b"oculus_quest_plus_controller_" not in port, "the Quest 2 keeps its own controller model"
     assert p.rename(init) == init and b"\nexec switch_root" in init
     assert subprocess.run(["sh", "-n"], input=init, capture_output=True).stderr == b""
     lines = list(zip(port.split(b"\n"), init.split(b"\n"), strict=True))
@@ -122,7 +123,8 @@ def test_names():
     paths = {w for d in programs for w in re.findall(rb"/(?:dev|run|tmp|opt|usr|var|data)/[\w./-]*", d) if b"/q2" in w}
     lost = {w for w in paths if p.rename(w) != w and p.rename(w) in text and not re.match(rb"/var/(lib|log)/q2|/usr/share/q2vr/", w)}
     assert len(paths) > 40 and not lost, lost
-    assert "usr/share/q3svr/driver_q2hmd.so" in port and "usr/share/q3svr/q3sbtattach" in port and "init" not in port
+    assert b"\0Touch Plus (Left)\0" in port["usr/share/q3svr/driver_q2hmd.so"] and b"oculus_quest2_controller_" not in text
+    assert "usr/share/q3svr/q3sbtattach" in port and "init" not in port
 
 
 def test_old_names():
@@ -150,6 +152,90 @@ def test_hot():
                     open(os.path.join(d, f"thermal_zone{i}", f), "w", newline="\n").write(v + "\n")
             got = subprocess.run(["sh", "-c", fn + 'if hot; then echo "$name $temp"; else echo no; fi'], cwd=d, capture_output=True, text=True).stdout.strip()
         assert got == want, (zones, got)
+
+
+def test_storage():
+    """quest3s/storage.sh on a made-up headset: it writes to userdata and the active boot partition only, and notices when that fails."""
+    text = open(os.path.join(R, "quest3s", "storage.sh"), encoding="utf-8").read()
+    for old, new in (("/sys/class/block", "./sys"), ("/dev/$", "./dev/$"), ("/dev/nbd0", "./dev/nbd0"), ("/proc/", "./proc/"), ("/var/lib/q3s", "./var")):
+        text = text.replace(old, new)
+    fake = """uname() { echo 5.10-x; }
+blockdev() { case $1 in --setro) echo 1;; *) echo 0;; esac > ./sys/${2##*/}/ro; }
+dd() { case "$*" in *of=./dev/$BAD*) [ -z "$BAD" ] || { BAD=; echo junk | command dd conv=notrunc of=./dev/sde7; return; } ;; esac; command dd "$@"; }
+"""
+    disk, stock = os.urandom(3 << 20), b"ANDROID!stock".ljust(1 << 20, b"s")
+    image = (b"ANDROID!" + b"Linux version 5.10-x (me) q3s_storage=run").ljust(8192, b"n")
+
+    def go(*args, extra=(), bad="", size=80 << 21, file=image):
+        with tempfile.TemporaryDirectory() as d:
+            at = lambda *f: os.path.join(d, *f)
+            for f in ("dev", "var", "proc/sys/vm"): os.makedirs(at(f))
+            open(at("proc", "bootconfig"), "w", newline="\n").write('androidboot.slot_suffix = "_b"\n')
+            for name, label, sectors, data in (("nbd0", "", len(disk) // 512, disk), ("sda", "", size, b""), ("sda9", "userdata", size, b"u" * (4 << 20)), ("sde7", "boot_b", 2048, stock),
+                                               ("sde3", "boot_a", 2048, b"a"), ("sda2", "persist", 64, b"keys"), *extra):
+                os.makedirs(at("sys", name)); open(at("dev", name), "wb").write(data)
+                for f, v in (("uevent", "DEVTYPE=x\n" + f"PARTNAME={label}\n" * bool(label)), ("size", f"{sectors}\n"), ("ro", "0\n")):
+                    open(at("sys", name, f), "w", newline="\n").write(v)
+            open(at("new.img"), "wb").write(file)
+            open(at("s.sh"), "w", newline="\n").write(fake + text)
+            r = subprocess.run(["sh", "s.sh", *args], cwd=d, capture_output=True, text=True, env={**os.environ, "BAD": bad})
+            read = lambda n: open(at("dev", n), "rb").read()
+            assert (read("sda2"), read("sde3")) == (b"keys", b"a")
+            free = {n for n in os.listdir(at("sys")) if n[:2] == "sd" and open(at("sys", n, "ro")).read() == "0\n"}
+            return r.returncode, r.stdout, free, read("sda9"), read("sde7")
+
+    assert go("lock")[0:3:2] == (0, {"sda9"}) and go("lock", "all")[0:3:2] == (0, set())
+    twin = [("sdb1", "userdata", 80 << 21, b"")]
+    for command in ("lock", "copy"):
+        code, said, _, data, _ = go(command, extra=twin)
+        assert code and "more than one" in said and data == b"u" * (4 << 20), said
+    assert go("lock", size=1 << 21)[0] and go("copy", size=1 << 11)[0]
+    code, said, _, data, boot = go("copy")
+    assert code == 0 and data == disk + b"u" * (1 << 20) and boot == stock, said
+    code, said, _, data, boot = go("boot", "new.img")
+    assert code == 0 and boot == image + stock[8192:] and data == b"u" * (4 << 20), said
+    for wrong in (b"x" * 8192, image[:-1], image + bytes(1 << 20), image.replace(b"5.10-x", b"5.10-y"), image.replace(b"=run", b"=cop")):
+        code, said, _, _, boot = go("boot", "new.img", file=wrong)
+        assert code and boot == stock, said
+    code, said, _, _, boot = go("boot", "new.img", bad="sde7")
+    assert code and "the old one is back" in said and boot == stock, said
+
+
+def test_adb():
+    """quest3s/adb.sh: adbd asks for no key, so it may only start when both firewalls close its port to everything but the cable."""
+    with tempfile.TemporaryDirectory() as d:
+        body = open(os.path.join(R, "quest3s", "adb.sh"), encoding="utf-8").read()
+        fake = """iptables() { :; }
+f() { n=$1; shift 3; op=$1; shift; echo "$op $*" >> $n
+  case "$op $n $BAD" in "-C "*) [ -n "$HAVE" ];; "-I $BAD $BAD") return 1;; esac; }
+"""
+        body = body.replace("$t-legacy", "f $t")
+        for have, bad, code, rules in (("", "", 0, 2), ("1", "", 0, 0), ("", "iptables", 1, 1), ("", "ip6tables", 1, 2)):
+            for n in ("iptables", "ip6tables"):
+                open(os.path.join(d, n), "w").close()
+            r = subprocess.run(["sh", "-c", fake + body, "adb", "net"], cwd=d, env={**os.environ, "HAVE": have, "BAD": bad}, capture_output=True, text=True)
+            got = [x for n in ("iptables", "ip6tables") for x in open(os.path.join(d, n)).read().split("\n") if x.startswith("-I")]
+            assert (r.returncode, len(got)) == (code, rules), (have, bad, r, got)
+            assert all(x == "-I INPUT -p tcp --dport 5555 ! -i usb0 -j DROP" for x in got), got
+    root = open(os.path.join(R, "quest3s", "steamos-root.sh"), encoding="utf-8").read()
+    unit = root[root.index("adb over the network"):]
+    assert unit.index("ExecStartPre=/opt/q3s/adb net") < unit.index("ExecStart=/usr"), "adbd would start without the rule"
+
+
+def test_again():
+    """quest3s/island-inner.sh: a controller that the tracker has not taken is announced again every 8 s, one that it has is not."""
+    inner = open(os.path.join(R, "quest3s", "island-inner.sh"), encoding="utf-8").read()
+    fn = inner[inner.index("again() {"):inner.index("buzz() {")]
+    with tempfile.TemporaryDirectory() as d:
+        os.mkdir(os.path.join(d, "q2"))
+        open(os.path.join(d, "tracking.log"), "w", newline="\n").write("I x: Registering primary controller aa11 in RIGHT slot\n")
+        run = fn + """R=.; O=.; taken=; announced=0; tries=0; log() { :; }; told='0 aa11:s:f:h
+1 bb22:s:f:h'
+SECONDS=5; again; [ -e q2/ctl-again ] && echo early
+SECONDS=9; again; cat q2/ctl-again; SECONDS=18; again; cat q2/ctl-again
+echo 'Registering primary controller bb22 in LEFT slot' >> tracking.log; SECONDS=27; again; cat q2/ctl-again; [ "$taken" = "$told" ] && echo all"""
+        got = subprocess.run(["sh", "-c", run], cwd=d, capture_output=True, text=True).stdout.split("\n")
+    assert got == ["1 1", "2 1", "2 1", "all", ""], got
 
 
 def test_lens_distance():
@@ -180,6 +266,65 @@ def test_controller_packets():
     right, left = ns["CTLS"][7], ns["CTLS"][8]
     assert (right.name, right.batt, right.sx, right.sy, right.btn, right.touch) == ("right", 80, 1, -1, 2, 0)
     assert (left.name, left.btn) == ("left", 1)
+
+
+def test_check():
+    """quest3s/check.py with a made-up person: one who does as told, one who is not there, one with X and Y mixed up.
+    The buttons go through q2ctlinput.py's own writer, the positions are laid out as metapose.c does."""
+    import check, time
+    text = open(os.path.join(R, "image", "src", "island", "q2ctlinput.py"), encoding="utf-8").read()
+    ns = {"struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
+    exec(text[text.index("BTN = ["):text.index("try:\n    st = os.open")], ns)
+    assert check.presses(struct.pack("<qqHHi", 1, 2, 1, 115, 1) + struct.pack("<qqHHi", 1, 2, 1, 114, 0) + bytes(24)) == {115}
+    assert check.nodes('N: Name="gpio-keys"\nP: Phys=\nH: Handlers=kbd event2 \nB: EV=3\n\nN: Name="mouse"\nH: Handlers=event7\n') == ["event2"]
+
+    def go(kind, *only):
+        now, told, notes, turn = [0.0], [""], [], [0]
+        ctl = [ns["Ctl"](hand, hand, 0) for hand in (0, 1)]
+        class Person(check.Headset):
+            def __init__(self): self.down = set(); self.at = 0.0
+            def keys(self): got, self.down = self.down, set(); return got
+            def lens(self): return self.at
+            def shake(self, hand): self.shook = hand
+        person = Person()
+        def sleep(seconds):   # what the person does between two looks
+            now[0] += seconds; turn[0] += 1
+            words, step = told[0], turn[0]
+            if kind == "away":
+                return
+            person.down = {114} if kind == "blurred" and "= no" in words else {115} if "VOLUME UP" in words else {114} if "VOLUME DOWN" in words else {116} if "POWER" in words else {172} if "extra" in words else set()
+            person.at = min(1, person.at + 0.05) if "lenses" in words else 0
+            for hand, c in enumerate(ctl):
+                mine = check.HANDS[hand].upper() + " controller" in words
+                c.btn = c.trig = c.grip = c.sx = c.sy = 0
+                for i, name in enumerate(check.BUTTONS[hand]):
+                    if mine and words.endswith("press " + name) and step % 4 > 1:
+                        c.btn = 1 << (i ^ 1 if kind == "mixed" and hand == 0 and i < 2 else i)
+                if mine and step % 4 > 1:
+                    c.trig, c.grip = "TRIGGER" in words or "shakes" in words and person.shook == hand, "GRIP" in words
+                    if "stick round" in words:
+                        c.sx, c.sy = ((1, 0), (0, 1), (-1, 0), (0, -1))[step // 4 % 4]
+                c.publish()
+            pose = bytearray(512)
+            t = time.monotonic(); x = 0.01 * (step % 200) if "30 cm" in words else 0
+            struct.pack_into("<4d", pose, 8, 1, 0, 0, 0); struct.pack_into("<3d", pose, 72, x, 1.6, 0); pose[96:100] = b"META"; struct.pack_into("<d", pose, 104, t)
+            for hand in (0, 1):
+                struct.pack_into("<4s4x8d", pose, 256 + hand * 128, b"MCTL", t, 1, 0, 0, 0, x, 1, 0)
+            open(check.POSE, "wb").write(pose); open(check.CTL, "wb").write(ns["cm"])
+        good, count = check.run(person, lambda words: told.__setitem__(0, words), notes.append, only, sleep, lambda: now[0])
+        return good, count, notes
+
+    with tempfile.TemporaryDirectory() as d:
+        check.CTL, check.POSE = os.path.join(d, "ctl"), os.path.join(d, "pose")
+        good, count, notes = go("away")
+        assert (good, count) == (0, 30) and sum(n.endswith("not tried") for n in notes) == 19, notes
+        good, count, notes = go("there")
+        assert (good, count) == (30, 30), notes
+        assert "extra button: yes, key 172" in notes and any(re.fullmatch(r"left position: yes, 2\d cm, turned 0 degrees", n) for n in notes), notes
+        assert go("there", "left controller", "left position")[:2] == (2, 2)
+        good, _, notes = go("mixed")
+        assert go("blurred", "sharp", "single", "straight")[:2] == (0, 3)
+        assert good == 28 and "left X: NO, came instead: Y" in notes, notes
 
 
 def test_gpu_compare():

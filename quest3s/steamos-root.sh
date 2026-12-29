@@ -80,7 +80,7 @@ ExecStart=/usr/bin/agetty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color
 Restart=always
 RestartSec=1
 UNIT
-cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote
+cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage
 if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb
   mkdir -p $Q/vulkan; cp /lib/libq3sdirect.so $Q/vulkan/
   cat > $Q/vulkan/q3sdirect.json <<'JSON'
@@ -111,6 +111,33 @@ Restart=on-failure
 RestartSec=5
 UNIT
 ln -sf ../q3s-hardware.service ../q3s-remote.service $W/multi-user.target.wants/
+cp /etc/q3s-adb $Q/adb
+if grep -q q3s_storage=run /proc/cmdline; then
+  cat > $W/q3s-adb.service <<'UNIT'
+[Unit]
+Description=Quest 3S: adb over the USB cable
+[Service]
+Environment=ADB_USER=steamos ADB_ALLOW_ROOT=true
+ExecStartPre=/opt/q3s/adb pre
+ExecStart=/usr/lib/android-sdk/platform-tools/adbd
+ExecStartPost=/opt/q3s/adb on
+ExecStopPost=-/opt/q3s/adb off
+Restart=always
+RestartSec=1
+UNIT
+else   # the disk is on the cable, and a new USB device would interrupt it
+  cat > $W/q3s-adb.service <<'UNIT'
+[Unit]
+Description=Quest 3S: adb over the network of the USB cable
+[Service]
+Environment=ADB_USER=steamos ADB_ALLOW_ROOT=true ADBD_PORT=5555
+ExecStartPre=/opt/q3s/adb net
+ExecStart=/usr/lib/android-sdk/platform-tools/adbd
+Restart=always
+RestartSec=1
+UNIT
+fi
+ln -sf ../q3s-adb.service $W/multi-user.target.wants/
 
 mkdir -p $W/sysinit.target.wants; ln -sf ../q3s-console.service ../q3s-watch.service $W/sysinit.target.wants/
 # Sound: the DSP plays only for Qualcomm's Android libraries, so a small Android root (--add, /android) holds them.

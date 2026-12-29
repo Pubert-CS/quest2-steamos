@@ -24,10 +24,17 @@ hot() {   # the limits at which Quest OS shuts down (vendor/etc/thermal_info_con
   done
   return 1
 }
-n=0; old=; h=0
+empty() {
+  read -r state < /sys/class/power_supply/battery/status; read -r left < /sys/class/power_supply/battery/capacity
+  [ "$state" = Discharging ] && [ "${left:-100}" -le 2 ]
+} 2>/dev/null
+end=reboot; bb grep -q q3s_storage=run /proc/cmdline && end=poweroff   # there a restart would only start SteamOS again
+n=0; old=; h=0; e=0
 while bb sleep 2; do
   if hot; then h=$((h + 1)); else h=0; fi
-  [ $h = 3 ] && { echo "q3s-watch: too hot, $name is at $temp, restarting" > /dev/kmsg; echo s > /proc/sysrq-trigger; bb sleep 1; bb reboot -n -f; }
+  [ $h = 3 ] && { echo "q3s-watch: too hot, $name is at $temp: $end" > /dev/kmsg; echo s > /proc/sysrq-trigger; bb sleep 1; bb $end -n -f; }
+  if [ $end = poweroff ] && empty; then e=$((e + 1)); else e=0; fi
+  [ $e = 5 ] && { echo "q3s-watch: the battery is empty, switching off" > /dev/kmsg; /usr/bin/systemctl poweroff; }
   read -r r _ _ _ w _ _ _ open _ < /sys/block/nbd0/stat
   if [ "$open" != 0 ] && [ "$r $w" = "$old" ]; then n=$((n + 1)); else n=0; fi
   old="$r $w"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs the parts of Quest OS that Meta's tracking needs on a Quest 3S. Unpack the result into /opt/q3s/meta on SteamOS's disk.
 
-  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <out.tar.gz>
+  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <q3camera> <out.tar.gz>
 
 The firmware folder has 02_Filesystems/{Partitions,APEX} and 03_Metadata/fs_inventory in it and is only read. Needs pyelftools.
 The archive holds Meta's and Qualcomm's files: never put it in git or on a server.
@@ -38,7 +38,7 @@ PROGRAMS = [(SYSTEM, p) for p in (
     (VENDOR, "/vendor/bin/hw/vendor.qti.hardware.display.allocator-service libadreno_utils.so libcamxexternalformatutils.so"),
     (VENDOR, "/odm/bin/hw/vendor.oculus.hardware.sensors@1.0-service libdeviceid.so libxrcameratal.so libxrcamerahal_adapter.so"
              " libxrcamerahal.so libispcontroller.so camera.qcom.so com.qti.settings.halliday.so com.qti.chi.override.so com.qti.chiusecaseselector.so libgipp.so"
-             " libipebpsstriping.so android.hardware.graphics.mapper@4.0-impl-qti-display.so libadreno_utils.so"
+             " libipebpsstriping.so libqmcl.so libcamxtintlessalgo.so android.hardware.graphics.mapper@4.0-impl-qti-display.so libadreno_utils.so"
              " libcamxexternalformatutils.so /vendor/lib64/camera/components/*")]
 # Settings, models and DSP code. Left out: the hand and body models (130 MB).
 MODELS = "input_tracking iot object_tracking scene_objects tkb facetracking".split()   # the tracker opens them below /system/etc, a link to /odm/etc
@@ -50,9 +50,10 @@ TREES = """/system/bin/linker64 /system/bin/bootstrap/linker64 /system/bin/getpr
 /odm/etc/camera /odm/etc/cameramuxmode /vendor/etc/camera /vendor/etc/peripheralconfig
 /vendor/dsp/cdsp /vendor/lib/rfsa/adsp""".split() + [f"/odm/etc/{m}" for m in MODELS]
 # Never in the archive: firmware images and the programs that write them, and everything with keys or TrustZone.
+# (libqmcl.so is not one of them: it is Meta's exposure and white balance. Without it, or without libcamxtintlessalgo.so, the colour cameras end the sensors service.)
 DENY = re.compile(r"(?i)/firmware/|syncboss[^/]*\.bin|unwind-|-unwind|_archive|-archive|pdfu|caldera|coulee|jedi|hotplugd|fw_init|board_init"
                   r"|flashswap|vrsensorsctl|fwupdate|fwmgmt|maintenanceboot-service|charging_accessory|\.mbn$|\.tlv$|\.apex$|qsee|smcinvoke|trusted"
-                  r"|qmcl|sensorlock(?!-V\d-ndk\.so$)|keystore|keymint|keymaster|keybox|gatekeeper|attest|devicecert|/persist/")
+                  r"|sensorlock(?!-V\d-ndk\.so$)|keystore|keymint|keymaster|keybox|gatekeeper|attest|devicecert|/persist/")
 # The HALs that run here. A lookup of a listed one that does not run waits for ever, and nobody may find an updater.
 KEEP = ("android.hidl.", "android.system.suspend", "android.hardware.sensors", "vendor.oculus.hardware.sensors",
         "vendor.oculus.hardware.telemetry", "android.hardware.graphics.allocator", "android.hardware.graphics.mapper",
@@ -81,7 +82,7 @@ def inventory(fw):
     return fs
 
 
-def main(fw, shim, host, out):
+def main(fw, shim, host, camera, out):
     fs, files, elfs = inventory(fw), set(), {}
 
     def take(path):
@@ -137,7 +138,7 @@ def main(fw, shim, host, out):
     listed = b"".join(data.values())
     assert b"ICameraProvider" in listed and b"IDomainPowerGate" in listed and b"ISystemSuspend" in listed and b"IMemoryBrokerService" in listed, "manifests: a HAL that runs here is missing"
     assert not re.search(rb"(?i)hotplug|fwupdate|keystore|keymint|qsee|sensorlock|attest", listed), "manifests: a HAL that must not be found is listed"
-    for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host)):
+    for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host), ("/q2/q3camera", camera)):
         data[name] = open(src, "rb").read()
     here = os.path.dirname(os.path.abspath(__file__))
     for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py"), ("/q2ctlinput.py", "../image/src/island/q2ctlinput.py")):
@@ -176,6 +177,6 @@ def main(fw, shim, host, out):
 
 if __name__ == "__main__":
     assert DENY.search("/odm/firmware/syncboss-app.bin") and DENY.search("/odm/bin/hw/hotplugd") and not DENY.search("/odm/lib64/libsyncboss.so")
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6:
         sys.exit(__doc__)
     main(*sys.argv[1:])

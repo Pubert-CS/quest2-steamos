@@ -3,13 +3,15 @@
 
 usage: pack_ramtest.py --stock boot.img --base boot_steamos_desk204_phaseb4_caps_mmu.img --out boot_q3s_ramtest.img
                        [--kernel Image --modules q3smodules.tar.gz] [--firmware <vendor/firmware>] [--add files.tar.gz]...
-                       [--steamos q3nbd --base boot_steamos_usb.img]
+                       [--steamos q3nbd --base boot_steamos_usb.img [--storage look|copy|run]]
 
-For `fastboot boot` only, never flash it. The drivers come from the vendor_boot partition on the headset, so
+For `fastboot boot` only, never flash it (but see --storage run). The drivers come from the vendor_boot partition on the headset, so
 --stock has to be the boot image of the firmware that is installed. With --kernel and --modules (both from one run of
 build-quest3s-kernel.yml) our own kernel and drivers take the place of the stock ones.
 --steamos makes the image that starts SteamOS from the PC (tools/q3s_serve.py). It takes the compiled quest3s/q3nbd.c, and
 --base is then the port's USB image, whose whole ramdisk is used. Everything the port calls q2 is called q3s there (rename()).
+--storage is for SteamOS on the headset's own storage (quest3s/storage.sh). look: only reads it. copy: ERASES Quest OS's apps and
+data and puts SteamOS's disk there. run: starts that one, without a PC; storage.sh can write this image to the boot partition.
 --firmware adds the GPU's files from the stock vendor partition, --add unpacks an archive (q3sgputest.tar.gz) over the root.
 """
 import argparse, glob, gzip, os, re, struct, tarfile, zlib
@@ -30,8 +32,22 @@ RULE = re.compile(rb"(" + KEEP + rb") | (?<![\w.])(?: q2 | (\[q\])2 )", re.X)
 TEXTS = (   # right on a Quest 2, wrong here
     (b"hostname quest2", b"hostname quest3s"),
     (b"type on the USB keyboard", b"type in the window on the PC (tools/q3s_remote.py)"),
+    (b"oculus_quest2_controller_", b"oculus_quest_plus_controller_"),   # SteamVR's own model of the 3S's controllers
     (b"Display (splash fb): 1920x3664 (qscreen)", b"Panel: 1920x3664"),
 )
+
+DRIVER = (   # the names SteamVR shows; compiled, so a new one can not be longer
+    (b"Quest 2 Touch (Left)", b"Touch Plus (Left)"),
+    (b"Quest 2 Touch (Right)", b"Touch Plus (Right)"),
+    (b"Quest 2 (SteamOS)", b"Quest 3S SteamOS"),
+)
+
+
+def driver(data):
+    for old, new in DRIVER:
+        assert data.count(old + b"\0") == 1, f"driver_q2hmd.so: {old} is not there once"
+        data = data.replace(old + b"\0", new.ljust(len(old) + 1, b"\0"))
+    return data
 
 
 def rename(data):
@@ -79,7 +95,7 @@ def tools(archives):
     while archives := archives.lstrip(b"\0"):
         z = zlib.decompressobj(31)
         for name, data, mode in cpio(z.decompress(archives)):
-            out[rename(b"/" + name.encode())[1:].decode()] = data if b"\0" in data else rename(data), mode
+            out[rename(b"/" + name.encode())[1:].decode()] = driver(data) if name.endswith("/driver_q2hmd.so") else data if b"\0" in data else rename(data), mode
         archives = z.unused_data
     out.pop("init", None)   # an older one of the port
     return [(n, *f) for n, f in out.items()]
@@ -124,11 +140,12 @@ def steamos(q3nbd):
     return [("lib/modules/modules.load.late", text(here, "modules.load.late"), 0o100644), ("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
             ("etc/q3s-watch", text(here, "disk-watch.sh"), 0o100755), ("etc/q3s-sound", text(here, "sound.sh"), 0o100755),
             ("etc/q3s-hardware", text(here, "hardware.sh"), 0o100755), ("etc/q3s-remote", text(here, "remote.py"), 0o100755),
+            ("etc/q3s-check", text(here, "check.py"), 0o100755), ("etc/q3s-storage", text(here, "storage.sh"), 0o100755), ("etc/q3s-adb", text(here, "adb.sh"), 0o100755),
             ("init.q3s", rename(text(port, "src", "init", "init")), 0o100755),
             ("usr/share/q3sgpu.tar.gz", open(os.path.join(port, "prebuilt", "q2gpu.tar.gz"), "rb").read(), 0o100644)]
 
 
-def pack(stock, base, init, kernel=None, extra=(), os_=False):
+def pack(stock, base, init, kernel=None, extra=(), os_=False, storage=None):
     assert stock[:8] == b"ANDROID!" and struct.unpack_from("<I", stock, 40)[0] == 4, "--stock: not a header v4 boot image"
     ksz = struct.unpack_from("<I", stock, 8)[0]
     kernel = kernel or stock[PAGE:PAGE + ksz]
@@ -139,15 +156,25 @@ def pack(stock, base, init, kernel=None, extra=(), os_=False):
     linux, port = alpine(base)
     files = {n: (d, m) for n, d, m in [("init", init, 0o100755), *(tools(port) if os_ else ()), *extra]}
     files = b"".join(newc(n, d, m, 0x7001 + i) for i, (n, (d, m)) in enumerate(files.items()))
-    rd = b"\0" * 4 + linux + gzip.compress(files + newc("TRAILER!!!", b"", 0, 0), 6, mtime=0)
+    files += newc("TRAILER!!!", b"", 0, 0)
+    if storage:   # with gzip it is bigger than the partition
+        import zstandard
+        files = zstandard.ZstdCompressor(level=19, threads=-1).compress(files)
+    else:
+        files = gzip.compress(files, 6, mtime=0)
+    rd = b"\0" * 4 + linux + files
     hdr = bytearray(stock[:PAGE])
     struct.pack_into("<II", hdr, 8, len(kernel), len(rd))
     # q3s_vrauto=0: Steam does not wait 60 s for SteamVR first. q3s_gpudcvs=1: the GPU picks its speed (that crashed a Quest 2)
     # q3s_mon=75: the desktop is 2 x 37 degrees wide
     cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q3s_rootdev=nbd0 q3s_vrauto=0 q3s_gpudcvs=1 q3s_mon=75" if os_ else b"")
+    if storage:
+        cmd = (cmd.replace(b"nbd0", b"userdata") if storage == "run" else cmd) + b" q3s_storage=" + storage.encode()
     hdr[44:44 + 1536] = cmd.ljust(1536, b"\0")
     struct.pack_into("<I", hdr, 1580, 0)   # no boot signature
-    return bytes(hdr) + kernel.ljust(up(len(kernel)), b"\0") + rd.ljust(up(len(rd)), b"\0")
+    img = bytes(hdr) + kernel.ljust(up(len(kernel)), b"\0") + rd.ljust(up(len(rd)), b"\0")
+    assert storage != "run" or len(img) <= 96 << 20, f"{len(img)} bytes do not fit into the boot partition"
+    return img
 
 
 if __name__ == "__main__":
@@ -160,14 +187,17 @@ if __name__ == "__main__":
     ap.add_argument("--firmware")
     ap.add_argument("--add", action="append", default=[])
     ap.add_argument("--steamos", metavar="q3nbd")
+    ap.add_argument("--storage", choices=("look", "copy", "run"))
     a = ap.parse_args()
+    if a.storage and not a.steamos:
+        ap.error("--storage needs --steamos")
     if bool(a.kernel) != bool(a.modules):
         ap.error("--kernel and --modules go together")
     init = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "init-ramtest"), "rb").read().replace(b"\r\n", b"\n")
     kernel, extra = built(a.kernel, a.modules) if a.kernel else (None, [])
     extra += (gpu_firmware(a.firmware) if a.firmware else []) + [f for t in a.add for f in unpacked(t)]
     extra += steamos(a.steamos) if a.steamos else []
-    img = pack(open(a.stock, "rb").read(), open(a.base, "rb").read(), init, kernel, extra, bool(a.steamos))
+    img = pack(open(a.stock, "rb").read(), open(a.base, "rb").read(), init, kernel, extra, bool(a.steamos), a.storage)
     with open(a.out, "wb") as f:
         f.write(img)
     print(f"{a.out}: {len(img)} bytes - RAM only: fastboot boot {a.out}")

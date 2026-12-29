@@ -9,7 +9,7 @@ typedef unsigned long size_t; typedef __builtin_va_list va_list;
 #define va_start __builtin_va_start
 #define va_end __builtin_va_end
 int vsnprintf(char *, size_t, const char *, va_list); long write(int, const void *, size_t); char *strdup(const char *);
-size_t strlen(const char *); void free(void *); int getpid(void);
+size_t strlen(const char *); void free(void *); void *malloc(size_t); int getpid(void);
 static const char P[] = "VDIWEFS";
 static void emit(int prio, const char *tag, const char *msg)
 {
@@ -319,11 +319,11 @@ static long sys4(long n, long a, long b, long c, long d) { register long x8 __as
 static void numout(char *m, int *k, long v) { char t[24]; int j = 0; if (v < 0) { m[(*k)++] = '-'; v = -v; } do { t[j++] = '0' + v % 10; v /= 10; } while (v); while (j) m[(*k)++] = t[--j]; }
 q2nh_t *native_handle_clone(const q2nh_t *h)
 {
-	static q2nh_t *(*cr)(int, int); static int (*cl)(const q2nh_t *); static int (*de)(q2nh_t *);
-	if (!cr) { *(void **)&cr = dlsym((void *)-1L, "native_handle_create"); *(void **)&cl = dlsym((void *)-1L, "native_handle_close"); *(void **)&de = dlsym((void *)-1L, "native_handle_delete"); }
-	if (!h || !cr) return 0;
-	q2nh_t *c = cr(h->numFds, h->numInts);
-	if (!c) { char m[120]; int k = 0; for (const char *a = "native_handle_create failed: fds "; *a; a++) m[k++] = *a; numout(m, &k, h->numFds); for (const char *a = " ints "; *a; a++) m[k++] = *a; numout(m, &k, h->numInts); m[k] = 0; emit(6, "q2handle", m); return 0; }
+	if (!h) return 0;
+	// made here: libcutils cannot be looked up in a program that loaded its libraries with dlopen()
+	q2nh_t *c = (unsigned)h->numFds > 1024 || (unsigned)h->numInts > 1024 ? 0 : malloc(sizeof *c + 4UL * (h->numFds + h->numInts));
+	if (!c) { char m[120]; int k = 0; for (const char *a = "no memory for a handle: fds "; *a; a++) m[k++] = *a; numout(m, &k, h->numFds); for (const char *a = " ints "; *a; a++) m[k++] = *a; numout(m, &k, h->numInts); m[k] = 0; emit(6, "q2handle", m); return 0; }
+	c->version = sizeof *c; c->numFds = h->numFds; c->numInts = h->numInts;
 	for (int i = 0; i < h->numFds; i++) {
 		long r = sys3(23, h->data[i], 0, 0);   /* dup */
 		if (r < 0) {
@@ -333,7 +333,8 @@ q2nh_t *native_handle_clone(const q2nh_t *h)
 			for (const char *a = " failed, errno "; *a; a++) m[k++] = *a; numout(m, &k, -r);
 			for (const char *a = " (24=too many open files, 9=bad fd); open-file limit "; *a; a++) m[k++] = *a; numout(m, &k, (long)lim[0]);
 			m[k] = 0; emit(6, "q2handle", m);
-			c->numFds = i; if (cl) cl(c); if (de) de(c); return 0;
+			while (i) sys3(57, c->data[--i], 0, 0);   /* close */
+			free(c); return 0;
 		}
 		c->data[i] = (int)r;
 	}

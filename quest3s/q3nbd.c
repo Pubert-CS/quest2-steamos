@@ -3,6 +3,7 @@
  * The port after it gives the PC the kernel log, from the start and as it grows (SteamOS's services log there too).
  *
  * q3nbd <network interface> <port> <minutes>
+ * q3nbd bootloader     restarts the headset into its boot menu; busybox can't
  *
  * Exits with 0 once the disk is there; a process stays behind that restarts the headset (into Quest OS, nothing is
  * flashed) when the connection ends, when the PC leaves a request unanswered for 40 s, or after <minutes>. It keeps working after switch_root: it is static and needs no file. */
@@ -23,6 +24,7 @@
 #include <sys/mman.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #define BLOCK 4096
@@ -64,6 +66,11 @@ int main(int argc, char **argv)
 	int one = 1, ready[2], minutes, l, log, s, n;
 	char ok = 0;
 
+	if (argc == 2 && !strcmp(argv[1], "bootloader")) {
+		sync();
+		syscall(SYS_reboot, 0xfee1dead, 672274793, 0xa1b2c3d4, "bootloader");
+		die("reboot");
+	}
 	if (argc != 4 || (minutes = atoi(argv[3])) < 1) {
 		fprintf(stderr, "usage: q3nbd <interface> <port> <minutes>\n");
 		return 2;
