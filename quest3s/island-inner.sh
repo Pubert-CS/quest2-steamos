@@ -190,14 +190,23 @@ hands() {   # q2metapose asks which controller is which: Meta's own report says 
     /ControllerTrackerHost|ControllerTracker/{c=1} /(^|[^A-Za-z])Right --/{h="Right"} /(^|[^A-Za-z])Left --/{h="Left"}
     h!="" && match($0,/trans=\([^)]*\)/){t=substr($0,RSTART+7,RLENGTH-8); gsub(/,/," ",t); print h, t; h=""}' > /run/q2metactl.tmp && mv /run/q2metactl.tmp /run/q2metactl.hands
 }
+buzz() {   # SteamVR's driver writes into this pipe when a controller should vibrate; q2haptics gives it to Meta's tracker
+  [ $MODE = live ] && [ -n "$told" ] && [ $((SECONDS-tried)) -ge 10 ] || return
+  [ "$told" = "$buzzing" ] && kill -0 $BUZZ 2>/dev/null && return
+  [ -z "$BUZZ" ] || kill $BUZZ 2>/dev/null
+  buzzing=$told; tried=$SECONDS
+  ( exec env -i $ENVIRONMENT LD_LIBRARY_PATH=$SYSTEM /usr/bin/chroot $R /q2/q2haptics "0$(sed -n 's/^1 \([0-9a-f]*\):.*/\1/p' <<< "$told")" \
+    "0$(sed -n 's/^0 \([0-9a-f]*\):.*/\1/p' <<< "$told")" ) <> /dev/shm/q2haptic >> $O/vibration.log 2>&1 & BUZZ=$!
+}
 if [ $MODE = live ]; then
+  [ -p /dev/shm/q2haptic ] || mkfifo -m 666 /dev/shm/q2haptic
   $M/q2metapose ${PID[tracking]} > /dev/null 2>&1 & LOGGERS="$LOGGERS $!"
   python3 $M/q2ctlinput.py > $O/ctlinput.txt 2>&1 & LOGGERS="$LOGGERS $!"   # only listens
-  log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt), buttons to /dev/shm/q2ctl. Stop: systemctl stop q3s-meta"
+  log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt), buttons to /dev/shm/q2ctl, vibration from /dev/shm/q2haptic. Stop: systemctl stop q3s-meta"
 else log "== 75 s: put the headset on or turn it slowly in a lit room, press a button on both controllers and hold them in view"; fi
-T0=$SECONDS; told=""; both=""; dead=" "
+T0=$SECONDS; told=""; both=""; dead=" "; buzzing=""; BUZZ=""; tried=-10
 while [ $MODE = live ] || [ $((SECONDS-T0)) -lt 75 ]; do
-  sleep 1; watchdog; hands
+  sleep 1; watchdog; hands; buzz
   for n in "${!PID[@]}"; do alive $n || [[ $dead == *" $n "* ]] || { dead="$dead$n "; log "$n ENDED: $(tail -n 6 $O/$n.log)"; }; done
   [[ $dead == *" sensors "* || $dead == *" tracking "* ]] && break
   if [ -z "$both" ] && [ $((SECONDS % 3)) = 0 ]; then   # each controller is announced to the tracker once it has connected
