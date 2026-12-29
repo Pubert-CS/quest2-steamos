@@ -17,7 +17,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | GPU sync files | Works | `q2gputest`: all 11 checks pass, also export and import of sync files | `q3s-dmabuf-sync-file.patch` |
 | Screen | Works | GPU picture for 12 s: 1082 frames, 90.00 per second, none late. Needs two planes. The SteamOS desktop was seen through the lenses. Its frame pacing was not measured | `msm_drm` with the panel name as option |
 | Rotation | Works | 270 degrees; text confirmed upright through both lenses | |
-| Lens correction | Partly | The Quest 2's values are used: straight edges look bent inwards | a lens model for the 3S |
+| Lens correction | Partly | Meta's own formula and numbers for the 3S (same as the Quest 2's) run on the headset; not yet confirmed by eye. The lens distance is fixed at 63 mm | the slider's sensor (`ak09973`) |
 | 72/80/96/100/120 Hz | Not tested | The modes are listed | |
 | GPU clock and heat | Works | 285 MHz with a light picture, 690 MHz under load in the RAM test, 55 °C at most. SteamOS stops at 545 MHz (a limit of the port) | `q2_gpudcvs=1`; without it the port pins one speed and the GPU never sleeps |
 | CPU clock | Works | `schedutil` changes the speed (691 MHz to 2.05 and 2.36 GHz). The kernel starts with `performance`: 74 °C with Steam open | `quest3s/hardware.sh` |
@@ -84,3 +84,4 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 - **The display program took the wrong screen.** The first connector is a virtual one; it now looks for the one with 1920x3664.
 - **Steam closed after a minute.** The port's `q2composer` restarts it five times to find the best drawing mode, but Steam still waited 60 s for SteamVR each time. `q2_vrauto=0` skips the wait.
 - **Sound only came through at 4 KB/s.** A stream that ran dry never plays again. `q3stone` fills gaps with silence and closes the stream after 3 s.
+- **Straight lines looked bent inwards.** The port's desktop view used the lens curve the wrong way round, so it added to the lens's own bending. Meta's formula was read from `libvrapiimpl.so` in the headset's firmware (`Distortion_HmdConfig.cpp`, headset type 0x111 = 3S).

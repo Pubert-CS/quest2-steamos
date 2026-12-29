@@ -2494,6 +2494,22 @@ vec3 srcmap(float cx, float cy, float eye) {
   return vec3(sx, sy, 1.0);
 }
 '''
+if os.path.isdir('/opt/q3s'):
+    # Quest 3S: Meta's own formula, from libvrapiimpl.so (Distortion_HmdConfig.cpp, headset 0x111); the numbers are those of
+    # the Quest 2 (driver_q2hmd.cpp).  The one above stretches the edges, as the lens does, so straight lines came out bent.
+    # shortcut: lens distance 63 mm (the middle position), until the slider's sensor is read
+    COMMON = COMMON[:COMMON.index('/* eye pixel')] + '''
+vec3 srcmap(float cx, float cy, float eye) {
+  const float PITCH = 0.06018085 / 1832.0, MPT = 0.0389;   /* metres per pixel, metres per tangent */
+  float x = ((cx + 0.5 - EW * 0.5) * PITCH - (eye < 0.5 ? 0.0002 : -0.0002)) / MPT;
+  float y = ((cy + 0.5 - EH * 0.5) * PITCH + 0.00125) / MPT;
+  float rsq = x * x + y * y, sc = crom(rsq);
+  float sx = (x * sc / hh * 0.5 + 0.5) * srcsz.x;
+  float sy = (y * sc / (hh / aspect) * 0.5 + 0.5) * srcsz.y;
+  if (rsq >= 1.0 || sx < 0.0 || sy < 0.0 || sx >= srcsz.x || sy >= srcsz.y) return vec3(0.0);
+  return vec3(sx, sy, 1.0);
+}
+'''
 WARP = COMMON + '''
 uniform sampler2D src;
 uniform vec3 bg;

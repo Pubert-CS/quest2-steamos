@@ -35,7 +35,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | GPU | Adreno 650 | Adreno 740v3, up to 690 MHz; `a740v3_sqe.fw`, `gmu_gen70200.bin` | Turnip patches and firmware names; `q2-dmabuf-sync-file.patch` needs a 5.10 version |
 | Panel | Both eyes stacked, 4916 lines at 90 Hz | Both eyes stacked, 1920x3664, 4915 lines at 90 Hz; 72/80/90/96/100/120 Hz by front porch | `q2kmsd` timing checks. `q2-display-vtotal` is probably not needed |
 | Tracking | Meta's services in `q2island` | Same services, firmware 2.10 paths (`/odm/bin/trackingservice`), slot B | Start from `island_fix_2_10_rev2/v14`. Partition names end in `_b` |
-| Lenses, IPD | Quest 2 model | Different: straight edges look bent with the Quest 2's values | New lens model in `driver_q2hmd` |
+| Lenses, IPD | Quest 2 model | Same lens numbers as the Quest 2 (read from Meta's program); the desktop's formula was wrong, fixed for the 3S | New lens model in `driver_q2hmd` |
 | Cameras | 4 tracking | 4 tracking + 2 colour | Later |
 | Wi-Fi, Bluetooth, sound | QCA6390, Kona sound modules | `cnss2` + `wlan`, `btpower`, WCD938x/937x, MAX98388 | Rebuilt by the kernel workflow |
 

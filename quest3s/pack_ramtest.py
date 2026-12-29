@@ -91,7 +91,8 @@ def pack(stock, base, init, kernel=None, extra=(), os_=False):
     hdr = bytearray(stock[:PAGE])
     struct.pack_into("<II", hdr, 8, len(kernel), len(rd))
     # q2_vrauto=0: Steam does not wait 60 s for SteamVR first. q2_gpudcvs=1: the GPU picks its speed (that crashed a Quest 2)
-    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q2_rootdev=nbd0 q2_vrauto=0 q2_gpudcvs=1" if os_ else b"")
+    # q2_mon=75: the desktop is 2 x 37 degrees wide
+    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q2_rootdev=nbd0 q2_vrauto=0 q2_gpudcvs=1 q2_mon=75" if os_ else b"")
     hdr[44:44 + 1536] = cmd.ljust(1536, b"\0")
     struct.pack_into("<I", hdr, 1580, 0)   # no boot signature
     return bytes(hdr) + kernel.ljust(up(len(kernel)), b"\0") + rd.ljust(up(len(rd)), b"\0")
