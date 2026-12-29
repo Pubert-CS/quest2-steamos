@@ -16,7 +16,7 @@ FILES={ # installed path: (sha256 of the image's own file, sha256 of the matched
 }
 # Independent of the display/pose pair. Never overwrite a newer image's helper.
 DASHBOARD={'q2vrdash':('b92134d575896e2cb9acd3c412127566b838850d51a5b562fd10f44576ac2ad3',
-                       '521796da0f50e72e91de089b0a820d774364d9746426108851b56bae69ebd4a2')}
+                       '54e2c4c818981b3c1e654ca0df7fc24e008564d6b331481065d7780d73df57bb')}
 DRIVER={'driver_q2hmd.so':('ea9c648ac89cdd43f64298415d3d863d5ae8ba5f48c024f611c6c55ec0dfb019',
                             '44035811b41e2a3a4dcc9a992a7d9229b8c09776c17b43cd5a131f0226b58e7e')}   # tells SteamVR whether the headset is worn; without it games get no controllers
 def install(src=SRC,dst=DST,files=FILES):

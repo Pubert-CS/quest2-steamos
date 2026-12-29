@@ -40,6 +40,7 @@ on:
       - tools/test_boot_memory.py
       - tools/test_q2pcvr.py
       - tools/test_background.py
+      - tools/test_refresh.py
       - tools/test_deskblit.py
       - tools/q2apps/**
       - tools/test_runtime.py
@@ -99,6 +100,7 @@ jobs:
       - name: Background programs next to SteamVR
         run: |
           python3 -B tools/test_background.py
+          python3 -B tools/test_refresh.py
           python3 -B tools/test_deskblit.py
           python3 -B tools/test_ntsync.py
 

@@ -67,17 +67,17 @@ Q2GPUICD=/opt/q2gpu/share/vulkan/icd.d/freedreno_icd.aarch64.json
 if [ -f "$Q2GPUICD" ] && [ "$(cat /var/lib/q2/vrgpu 2>/dev/null || true)" != 0 ]; then ICD=$Q2GPUICD; fi
 [ -n "$ICD" ] || { echo "no freedreno ICD json found" >&2; exit 1; }
 
-# Panel 72 Hz switch via q2kmsd (exact q2vrtest logic)
+# Panel rate via q2kmsd (as in q2vrtest): 60, 72, 90; 120 only if the screen offers it, else 90
 VRHZ=$(tr -cd 0-9 < /var/lib/q2/vrhz 2>/dev/null || true); VRHZ=${VRHZ:-72}
-[ "$VRHZ" = 90 ] || VRHZ=72
+case $VRHZ in 60|72|90|120) ;; *) VRHZ=72;; esac
 PANELHZ=90
-if [ "$VRHZ" = 72 ] && [ -S /run/q2kms-ctl.sock ]; then
-  if q2kms hz 72 >/dev/null 2>&1; then PANELHZ=72; else VRHZ=90; fi
+if [ "$VRHZ" != 90 ] && [ -S /run/q2kms-ctl.sock ]; then
+  if q2kms hz "$VRHZ" >/dev/null 2>&1; then PANELHZ=$VRHZ; else VRHZ=90; fi
 elif [ -S /run/q2kms-ctl.sock ]; then
   q2kms hz 90 >/dev/null 2>&1 || true
 fi
 echo "$PANELHZ" > /run/q1q2/panel_hz_state
-PDEF=22; [ -e /run/q2kms.ready ] && { PDEF=27; [ "$PANELHZ" = 72 ] && PDEF=32; }
+PDEF=22; [ -e /run/q2kms.ready ] && { PDEF=27; case $PANELHZ in 60) PDEF=35;; 72) PDEF=32;; 120) PDEF=24;; esac; }
 PHOTON=$(tr -cd 0-9 < /var/lib/q2/photonms 2>/dev/null || true); PHOTON=${PHOTON:-$PDEF}
 PSCALE=$(tr -cd 0-9 < /var/lib/q2/panelscale 2>/dev/null || true); PSCALE=${PSCALE:-65}
 DW=1920; DH=3664
@@ -227,7 +227,7 @@ cleanup() {
   for p in vrserver vrcompositor vrmonitor vrwebhelper vrcompositor-launcher; do
     pkill -KILL -x "$p" 2>/dev/null || true
   done
-  if [ "$(cat /run/q1q2/panel_hz_state 2>/dev/null)" = "72" ] && [ -S /run/q2kms-ctl.sock ]; then
+  if [ "$(cat /run/q1q2/panel_hz_state 2>/dev/null || echo 90)" != 90 ] && [ -S /run/q2kms-ctl.sock ]; then
     q2kms hz 90 >/dev/null 2>&1 && echo "$(date +%T.%3N) panel restored to 90 Hz" >> "$LOGD/launcher.log"
   fi
   rm -f "$S/pid" "$S/stop"; echo stopped > "$S/state"

@@ -509,7 +509,9 @@ PKRULE
   # the port's own log (/var/log/q2) is unaffected.  Undo: rm /etc/systemd/journald.conf.d/q2-volatile.conf
   # desk-391: at most 16 MB of RAM (was 48; ~14 MB in use after an hour of VR)
   mkdir -p $NR/etc/systemd/journald.conf.d
-  printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\n' > $NR/etc/systemd/journald.conf.d/q2-volatile.conf
+  # desk-454: Audit=no: journald switches the kernel's auditing on by default, and from then on every system call of every program
+  # takes the slow way through the kernel to be recorded (kernel/auditsc.c, audit_alloc) - for messages nobody reads here
+  printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\nAudit=no\n' > $NR/etc/systemd/journald.conf.d/q2-volatile.conf
   # The root filesystem fills its device.  Valve's rootfs is 10 GiB; on a locked headset (kexec) it is written into a
   # bigger pinned file, so the first boot grows it (a no-op after that, and on the unlocked install, whose q2install
   # already grew it).
@@ -1000,7 +1002,7 @@ HOT[26] = ('eye separation -1 mm', lambda: adjust('ipdmm', -1, 40, 80, ipd_defau
 HOT[27] = ('eye separation +1 mm', lambda: adjust('ipdmm', 1, 40, 80, ipd_default, 'eye separation (mm)', False))    # ]
 HOT[39] = ('pictures apart 4 px', lambda: adjust('eyeshift', -4, -200, 200, lambda: 0, 'eye picture shift (px, + = toward the nose)', False))   # ;
 HOT[40] = ('pictures together 4 px', lambda: adjust('eyeshift', 4, -200, 200, lambda: 0, 'eye picture shift (px, + = toward the nose)', False))  # '
-HOT[35] = ('toggle 45/90 Hz', lambda: setting('vrhz', ['45', '90'], '45', 'VR refresh (Hz)'))          # H
+HOT[35] = ('60/72/90/120 Hz', lambda: setting('vrhz', ['60', '72', '90', '120'], '72', 'VR refresh (Hz)'))   # H
 HOT[18] = ('swap eyes', lambda: setting('eyeswap', ['0', '1'], '1' if os.path.exists('/run/q2-left-lower') else '0', 'eye swap'))  # E
 HOT[23] = ('IPD slider position', lambda: setting('ipdpos', ['1', '2', '3'], '2', 'IPD slider position'))  # I
 HOT[24] = ('render scale', lambda: setting('vrscale', ['1.0', '0.85', '0.7', '0.55'], '0.7', 'VR render scale'))   # O
@@ -1612,7 +1614,7 @@ if [ -f $Q2GPUICD ] && [ "$(cat /var/lib/q2/vrgpu 2>/dev/null)" != 0 ] && comman
     # gamescope assumed DMA-BUF modifiers it never asked SteamVR for and aborted (rendervulkan.cpp "!modifiers.empty()")
   DR=$(cat /var/lib/q2/deskres 2>/dev/null|tr -cd 0-9x); DRW=${DR%x*}; DRH=${DR#*x}; [ -n "$DRW" ] && [ -n "$DRH" ] && [ "$DRW" != "$DRH" ] || { DRW=1280; DRH=720; }
     # desk-356: Steam's UI in VR at the panel rate (gamescope -r); /var/lib/q2/steamvrhz overrides (e.g. 45 = less GPU)
-    SVRHZ=$(cat /var/lib/q2/steamvrhz 2>/dev/null | tr -cd 0-9); SVRHZ=${SVRHZ:-$(cat /var/lib/q2/vrhz 2>/dev/null | tr -cd 0-9)}; SVRHZ=${SVRHZ:-72}   # desk-382: follows vrhz
+    SVRHZ=$(cat /var/lib/q2/steamvrhz 2>/dev/null | tr -cd 0-9); SVRHZ=${SVRHZ:-$(cat /run/q2vrhz /var/lib/q2/vrhz 2>/dev/null | head -n 1 | tr -cd 0-9)}; SVRHZ=${SVRHZ:-72}   # desk-382: follows vrhz (desk-454: what the panel really runs at)
     GSOVR="/tmp/q2gamescope-vr --backend openvr -r $SVRHZ --xwayland-count 2 --nested-width ${DRW:-1280} --nested-height ${DRH:-720} --output-width 1920 --output-height 1080 --steam --virtual-connector-strategy PerAppId --vr-overlay-key valve.steam.gamepadui.fallback --vr-app-overlay-key valve.steam.desktopgame --"
   fi
   L "steam: gamescope for VR mode: ${GSOVR:+OpenVR backend (like the Frame), fallback }headless"
@@ -3387,13 +3389,16 @@ PANELHZ=90
 # the parameter here (/var/lib/q2/dfpsppm) only matters for a kernel that recomputes on switch.
 DPPM=$(cat /var/lib/q2/dfpsppm 2>/dev/null | tr -cd 0-9-); DPPM=${DPPM:-0}   # desk-408: 0 - the clock is nominal (q2vblank: 90.0013 Hz); the 72.507 was q2blit's drifting estimate
 [ -w /sys/module/msm_drm/parameters/q2_dfps_ppm ] && echo "$DPPM" > /sys/module/msm_drm/parameters/q2_dfps_ppm
-if [ "$VRHZ" = 72 ]; then
+# desk-454: 60, 72, 90 or 120.  The driver's list has every rate from 60 to 90 (one panel entry, longer pauses between pictures).
+# 120 needs Meta's other panel entry, with start-up commands of its own: only there when the boot image picked that one; otherwise 90.
+if [ "$VRHZ" != 90 ] && [ "$VRHZ" != 45 ]; then
   [ -w /sys/module/msm_drm/parameters/q2_dfps_ppm ] && [ "$PANELHZ" = 90 ] && q2kms hz 90 >/dev/null 2>&1   # a new ppm applies at the next switch down
-  if R=$(q2kms hz 72 2>&1); then PANELHZ=72; L "panel: 72 Hz ($R), dfps trim ${DPPM} ppm"
-  else VRHZ=90; L "panel: 72 Hz asked for, but q2kmsd could not switch ($R) - staying at 90 Hz"; fi
+  if R=$(q2kms hz "$VRHZ" 2>&1); then PANELHZ=$VRHZ; L "panel: $VRHZ Hz ($R), dfps trim ${DPPM} ppm"
+  else L "panel: $VRHZ Hz asked for, but the screen did not switch ($R) - staying at 90 Hz"; VRHZ=90; fi
 elif [ -S /run/q2kms-ctl.sock ]; then q2kms hz 90 >/dev/null 2>&1; fi
-export Q2VR_PANEL_HZ=$PANELHZ
-PDEF=22; [ -e /run/q2kms.ready ] && { PDEF=27; [ "$PANELHZ" = 72 ] && PDEF=32; }   # desk-371: zero-copy with the 13 ms vsync lead: tick -> on the panel 24 ms at 90 Hz; desk-378: one refresh is 13.9 ms at 72 Hz; desk-379: 15 ms lead -> 26 ms -> 27; desk-382: 72 Hz measured 31 ms -> 32
+export Q2VR_PANEL_HZ=$PANELHZ; echo "$VRHZ" > /run/q2vrhz
+[ "$VRHZ" = "$PREFHZ" ] || sed -i "s/\\(\"preferredRefreshRate\": *\\)[0-9]*/\\1$VRHZ/" "$CFG/steamvr.vrsettings"
+PDEF=22; [ -e /run/q2kms.ready ] && case $PANELHZ in 60) PDEF=35;; 72) PDEF=32;; 120) PDEF=24;; *) PDEF=27;; esac   # desk-454: 60 and 120 are worked out (15 ms lead + one refresh + the 1-3 ms left over at 90 and 72), not measured; desk-371: zero-copy with the 13 ms vsync lead: tick -> on the panel 24 ms at 90 Hz; desk-378: one refresh is 13.9 ms at 72 Hz; desk-379: 15 ms lead -> 26 ms -> 27; desk-382: 72 Hz measured 31 ms -> 32
 PHOTON=$(cat /var/lib/q2/photonms 2>/dev/null | tr -cd 0-9); PHOTON=${PHOTON:-$PDEF}   # desk-140: 16 -> 22 ms (layer copy + panel copy + scan-out measured ~20 ms); Ctrl+Alt+P cycles
 # real-time scheduling for the compositor (it asks for priority 80 and was refused) and for the panel copy
 mkdir -p /etc/security/limits.d; printf '%s - rtprio 95\n%s - nice -20\n' $U $U > /etc/security/limits.d/90-q2vr.conf
@@ -3419,7 +3424,7 @@ L "display: GPU-direct frames $VRDIRECT (echo 0 > /var/lib/q2/vrdirect for the o
 # Share the session default with Ctrl+Alt+Q without writing a persistent override.
 PDEFAULT=65
 rm -f /run/q2-panel80
-if [ "$PANELHZ" = 72 ] && [ -s /run/q2kms.scale ] && [ "$LEFT_LOWER" = 1 ]; then
+if [ "$PANELHZ" -le 72 ] && [ -s /run/q2kms.scale ] && [ "$LEFT_LOWER" = 1 ]; then
   PDEFAULT=80
   touch /run/q2-panel80
 fi
@@ -3578,7 +3583,8 @@ if [ -z "$STOPREQ" ] && [ "$T" -lt 60 ] && grep -a -q "Compositor exited unexpec
   exec env Q2VR_LEVEL=$NL "$0" "$ORIGT"
 fi
 [ "$T" -ge 60 ] && { [ "$LVL" -ge 2 ] && rm -f /var/lib/q2/vrlevel2 || echo $LVL > /var/lib/q2/vrlevel2; }   # this level ran: remember it (level 2 is never kept)
-[ "$PANELHZ" = 72 ] && q2kms hz 90 >/dev/null 2>&1 && L "panel: back to 90 Hz"   # desk-377, desk-382
+[ "$PANELHZ" != 90 ] && q2kms hz 90 >/dev/null 2>&1 && L "panel: back to 90 Hz"   # desk-377, desk-382
+rm -f /run/q2vrhz
 echo stopped > $S/state; rm -f $S/pid $S/stop
 L "done"
 Q2VRT_EOF
@@ -4422,7 +4428,7 @@ HANDS = [h for h in os.environ.get('Q2VR_DASH_HANDS', 'right,left').split(',') i
 IDX_VISIBLE, IDX_SHOW = 68, 72           # VR_IVROverlay_FnTable (openvr_capi.h, IVROverlay_028)
 def slot(ver, index):
     # IVROverlay_028's index -> the same function's in the neighbouring versions (tools/test_q2buttons.py has the lists)
-    if ver.endswith('_029'): return index + (index > 44) + (index > 63)
+    if ver.endswith('_029'): return index + (index > 44) + (index > 66)
     if ver.endswith('_027'): return index - (index > 1) - (index > 35)
     return index
 
@@ -4818,11 +4824,38 @@ def make_tuner():
     app = lambda i: b'steam.app.' + i.encode()
     def read(i): e = ctypes.c_int(0); n = get(app(i), b'resolutionScale', ctypes.byref(e)); return 0 if e.value else n
     def write(i, n): e = ctypes.c_int(0); put(app(i), b'resolutionScale', n, ctypes.byref(e)); log('resolution of game %s: %d %% (error %d)' % (i, n, e.value))
-    return Tuner('/var/lib/q2/gametune', 1000.0 / (90 if text('vrhz') == '90' else 72), read, write)
+    try: hz = float(open('/run/q2vrhz').read())                    # q2vrtest: what SteamVR runs at
+    except (OSError, ValueError): hz = 72.0
+    return Tuner('/var/lib/q2/gametune', 1000.0 / hz, read, write)
 def frames(n):
     arr = (FT * n)()
     for k in range(n): arr[k].size = ctypes.sizeof(FT)
     return [arr[k] for k in range(timings(arr, n)) if arr[k].index]
+class Shapes:
+    """desk-454: the menu is sometimes squished and nobody knows by what.  While it is open: the shape of each of Steam's windows as SteamVR
+    has it (picture, part of it shown, shape its owner gives it, width); one line when that changes, SQUISHED when they do not fit."""
+    KEYS = STEAM_KEYS + (b'valve.steam.gamepadui.bar',)
+    def __init__(s):
+        P = ctypes.POINTER; s.tex = ovl(66, i32, u64, P(u32), P(u32)); s.mouse = ovl(51, i32, u64, P(flt)); s.part = ovl(31, i32, u64, P(flt))
+        s.wide = ovl(23, i32, u64, P(flt)); s.old = {}; s.lines = 0; s.at = 0.0
+    def read(s, key):
+        h = u64(0); w = u32(0); t = u32(0); m = (flt * 2)(); b = (flt * 4)(0, 0, 1, 1); x = flt(0)
+        if find(key, ctypes.byref(h)) or not h.value or s.tex(h.value, ctypes.byref(w), ctypes.byref(t)) or not t.value: return None
+        s.mouse(h.value, m); s.part(h.value, b); s.wide(h.value, ctypes.byref(x))
+        return w.value, t.value, round(m[0]), round(m[1]), round(abs(b[2] - b[0]), 3), round(abs(b[3] - b[1]), 3), round(x.value, 2)
+    @staticmethod
+    def fits(v):
+        w, t, mw, mh, pw, ph, _ = v
+        return not (mh > 1 and pw and ph) or abs(w * pw * mh / (t * ph * mw or 1) - 1) < 0.03
+    def step(s, now):
+        if now - s.at < 0.5 or s.lines >= 300: return              # ponytail: 300 lines per SteamVR start, enough to catch it a few times
+        s.at = now
+        for k in s.KEYS:
+            v = s.read(k)
+            if v and v != s.old.get(k):
+                s.old[k] = v; s.lines += 1
+                log('menu window %s: picture %dx%d, shape %dx%d, part shown %.3f x %.3f, %.2f m wide%s' % ((k.decode(),) + v + ('' if s.fits(v) else ' - SQUISHED',)))
+shapes = Shapes()
 timings = None
 for ver in (b'FnTable:IVRCompositor_029', b'FnTable:IVRCompositor_028', b'FnTable:IVRCompositor_027'):
     e3 = ctypes.c_int(0)
@@ -4869,7 +4902,7 @@ mm = None; oss = False; press = Press(); count = None; fresh = 0.0; asked = requ
 tick = 0; stream = seen = False
 def step():
     # everything but the buttons
-    global asked, beat, power_menu, streams, shown, pc_close, timings, t_timing, t_tune, tuner
+    global asked, beat, power_menu, streams, shown, pc_close, timings, t_timing, t_tune, tuner, shapes
     r = (asked, '')
     try:
         r = request(); now = time.time()
@@ -4889,6 +4922,10 @@ def step():
             power_menu.step(now, pointing(now, mm if mm and not oss else None), r)
         except Exception as e:
             log('power menu failed: %s' % e); power_menu = None
+    if shapes:
+        try:
+            if visible(): shapes.step(time.time())
+        except Exception as e: log('menu windows: %s' % e); shapes = None
     # desk-442: Steam's "Remote Play" page stays open over the PC's picture when a stream starts: closed once
     # Valve's client also opens the PC's menu 0.2 s after the headset's, at the same place: closed again, whatever opened ours
     if not os.path.exists(STREAM): streams = None; shown = False; pc_close = 0
@@ -9296,10 +9333,12 @@ cat > "$NR/usr/bin/q2vraffinity" <<'Q2VRAFF'
 # desk-450: vrserver (tracking, controllers) goes before Steam and games too, on any core.  And while SteamVR runs, idle cores only
 # doze: from deep sleep a fast core takes 1.06 ms to wake up, 6.6 ms when all slept (Qualcomm's kona-pm.dtsi), again and again within a
 # frame of 13.9 ms.  Costs some battery and warmth.  Not in sleep mode (SteamVR is stopped then).  Off: /var/lib/q2/nofastwake
+# desk-454: a game goes before Steam's interface and everything else in the background (they were equals), after the compositor,
+# tracking and vrserver.  Off: /var/lib/q2/nogamefirst
 import os, sys, time
 STEAM, COMP, WEB, UI, SMALL = range(0, 6), range(6, 8), range(2, 7), range(4, 7), range(0, 4)
 GAME, FAST = range(2, 8), range(4, 8); MOST = 3; BUSY = 0.15       # BUSY = part of a core
-FIRST = {'comp': -10, 'server': -5}
+FIRST = {'comp': -10, 'server': -5, 'game': -4}
 def kind(cmd):
     """what a program is, by its command line (bytes) -> CPUs of its threads, or None: not ours"""
     a = cmd.replace(b' ', b'\0').split(b'\0'); p = a[0]; n = p.rsplit(b'/', 1)[-1]      # Chromium writes its own over it, with spaces
@@ -9322,7 +9361,7 @@ def cpus(k, thread):
 class Places:
     def __init__(s, proc='/proc', put=getattr(os, 'sched_setaffinity', None), get=getattr(os, 'sched_getaffinity', None),
                  nice=lambda t, n: os.setpriority(os.PRIO_PROCESS, t, n), clock=time.monotonic, hz=100):
-        s.proc = proc; s.put = put; s.get = get; s.nice = nice; s.clock = clock; s.hz = hz
+        s.proc = proc; s.put = put; s.get = get; s.nice = nice; s.clock = clock; s.hz = hz; s.even = '/var/lib/q2/nogamefirst'
         s.seen = {}; s.n = 0                                    # pid: [kind, looks, threads done]
         s.games = {}; s.ticks = {}; s.fast = set(); s.at = None # pid: is it a game's; thread: CPU time; threads we moved
     def rd(s, *p):
@@ -9356,12 +9395,14 @@ class Places:
             except (OSError, IndexError): pass
         return False
     def game(s):
-        now = s.clock(); dt = now - s.at if s.at is not None else 0; s.at = now; ticks = {}
+        now = s.clock(); dt = now - s.at if s.at is not None else 0; s.at = now; ticks = {}; first = not os.path.exists(s.even)
         for p in (p for p, g in s.games.items() if g):
             try: ts = os.listdir('%s/%s/task' % (s.proc, p))
             except OSError: continue
             for t in ts:
-                try: f = s.rd(p, 'task', t, 'stat').rsplit(b')', 1)[1].split(); ticks[int(t)] = int(f[11]) + int(f[12])
+                try:
+                    f = s.rd(p, 'task', t, 'stat').rsplit(b')', 1)[1].split(); ticks[int(t)] = int(f[11]) + int(f[12])
+                    if f[16] == b'0' and first: s.nice(int(t), FIRST['game'])      # one with a priority of its own keeps it
                 except (OSError, IndexError, ValueError): pass
         used = {t: (n - s.ticks[t]) / s.hz / dt for t, n in ticks.items() if t in s.ticks} if dt > 0 else {}
         s.ticks = ticks; s.fast &= set(ticks); want = busiest(used, s.fast)
