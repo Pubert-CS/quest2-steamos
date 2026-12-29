@@ -41,7 +41,7 @@ Private files with this headset's calibration (serial number inside, never commi
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
 | Controllers connected, but 0 motion samples | Meta's library threw them away without its update file; see "Meta's tracking" in the driver table |
-| `vkcube-wayland` in gamescope stops after a few pictures | gamescope's own Vulkan layer; `DISABLE_GAMESCOPE_WSI=1` for that program. Not our kernel's sync files: without the layer the same program does 6900 pictures a second |
+| `vkcube-wayland` in gamescope stopped after a few pictures | A bug in the Vulkan layer of gamescope 3.16.30, repaired in 3.17.4. The image brings the newer layer |
 | The GPU picture path falls back to the CPU | Its self-test compared the one pixel under the mouse pointer; it now looks around the middle |
 
 ## Frame rate of the desktop (goal: 60 pictures a second, reached 2026-12-29)

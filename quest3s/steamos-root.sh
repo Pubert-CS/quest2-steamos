@@ -31,7 +31,7 @@ CONF
 # Only the services that work here. The rest drives Quest 2 hardware: cameras, SyncBoss, Meta's tracker, CPU
 # numbers of an 8-core chip.
 for l in $W/*.wants/q3s-*; do
-  case "${l##*/}" in q3s-kmsd.service|q3s-desktop.service|q3s-klog.service|q3s-shmclean.service|q3s-buttons.service) ;; *) rm -f "$l" ;; esac
+  case "${l##*/}" in q3s-kmsd.service|q3s-desktop.service|q3s-klog.service|q3s-shmclean.service|q3s-buttons.service|q3s-vr.service) ;; *) rm -f "$l" ;; esac
 done
 # The first two give the USB port a new function, and SteamOS's disk hangs on that cable. The desktop starts the others: they
 # load Quest 2 drivers and firmware and set up its Bluetooth chip.
@@ -82,6 +82,11 @@ if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the le
 { "file_format_version": "1.2.0", "layer": { "name": "VK_LAYER_Q3S_direct", "type": "GLOBAL", "library_path": "./libq3sdirect.so",
   "api_version": "1.3.0", "implementation_version": "1", "description": "gamescope's pictures straight to the lens warp" } }
 JSON
+fi
+L=libVkLayer_FROG_gamescope_wsi_aarch64.so
+if [ -f /lib/$L ]; then   # gamescope's own layer from a newer release (docs/BUILDING.md): SteamOS's lets Wayland programs crash
+  mkdir -p $Q/vulkan; [ -e $Q/vulkan/$L.steamos ] || cp -p $NR/usr/lib/$L $Q/vulkan/$L.steamos
+  cp /lib/$L $NR/usr/lib/$L.new && mv $NR/usr/lib/$L.new $NR/usr/lib/$L
 fi
 cat > $W/q3s-hardware.service <<'UNIT'
 [Unit]

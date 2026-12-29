@@ -83,6 +83,10 @@ tar -czf direct.tgz --mode=755 lib/libq3sdirect.so
 
 Give `direct.tgz` to `quest3s/pack_ramtest.py` with `--add`. Without it the desktop works too, with the pictures going through Xvfb.
 
+gamescope's own Vulkan layer comes from the workflow `build-q3s-gamescope-layer.yml` (release 3.17.4, only the layer; SteamOS's gamescope 3.16.30 stays). Put its file into an archive as `lib/libVkLayer_FROG_gamescope_wsi_aarch64.so` and give that to `pack_ramtest.py` with `--add` too. `quest3s/steamos-root.sh` puts it in the place of SteamOS's and keeps the old one in `/opt/q3s/vulkan`. Without it Wayland programs crash. Why: the old layer handles the program's window events in the middle of `vkQueuePresentKHR`, so a program that then makes new pictures loses the ones the layer is still using.
+
+`build-q3s-xrtest.yml` builds `hello_xr`, Khronos' OpenXR sample, to test SteamVR without a Steam account. It is in no image.
+
 ## The base image
 
 `boot_steamos_desk204_phaseb4_caps_mmu.img` is a boot image from an earlier stage of the project. It stays frozen so builds start from the same point. It provides:

@@ -2960,6 +2960,7 @@ while True:
         if v != vr_on:
             vr_on = v
             log('SteamVR %s the panel' % ('has' if v else 'released'))
+            if os.path.isdir('/opt/q3s'): gpu_floor(545 if v else 350 if D and D['on'] else 285)   # at 317 MHz SteamVR's own picture takes 9.5 ms
             if not v:                     # back to the desktop: redraw everything
                 upload(0, 0, CW, CH)
                 if EGLMODE:
@@ -3544,6 +3545,11 @@ if [ -f $Q2GPUICD ] && { [ -e /tmp/q2vrgpu-on ] || [ "$(cat /var/lib/q2/vrgpu 2>
 # Never spawn a second reader here; it would steal the exclusive stream.
 if systemctl is-active --quiet q2-headtrack.service; then
   L "head tracking already owned by q2-headtrack.service"
+elif [ -f /opt/q3s/meta/island-inner.sh ]; then   # Quest 3S: Meta's own tracking, for as long as SteamVR runs
+  if ! systemctl is-active --quiet q3s-meta; then
+    systemctl reset-failed q3s-meta 2>/dev/null; bash /opt/q3s/meta/island-inner.sh live </dev/null >/dev/null 2>&1 && META=1
+  fi
+  L "head tracking: Meta's (q3s-meta $(systemctl is-active q3s-meta), log /var/log/q3s/metapose.txt)"
 else
   L "WARNING: q2-headtrack.service is not active; refusing to spawn a second reader"
 fi
@@ -3726,11 +3732,12 @@ for p in $(pgrep -x q2blit); do chrt -f -p 60 $p 2>/dev/null; done
 L "timing: SteamVR at $VRHZ Hz (panel $PANELHZ Hz), vsync-to-photons $PHOTON ms; q2blit: $(tail -n 3 /tmp/q2-blit.log 2>/dev/null | tr '\n' ' ' | cut -c1-120)"
 L "lens: Meta Quest 2 model, IPD slider position $IPDPOS (echo 1/2/3 > /var/lib/q2/ipdpos to set it by hand; old model: echo 1 > /var/lib/q2/oldlens)"
 L "starting vrserver for ${T}s (driver $D, ICD $ICD)"
-# Quest 2: after rotation, panel rows 0..1831 are the physical right eye.
+# Quest 2 and Quest 3S (/opt/q3s): after rotation, panel rows 0..1831 are the physical right eye.
 LEFT_LOWER=0
 rm -f /run/q2-left-lower
-if grep -Eq '(^|[[:space:]])androidboot\.hardware=hollywood([[:space:]]|$)' /proc/cmdline &&
-   tr -d '\000' < /proc/device-tree/model | grep -Eq '^Hollywood( \([^)]+\))?$'; then
+if [ -d /opt/q3s ] ||
+   { grep -Eq '(^|[[:space:]])androidboot\.hardware=hollywood([[:space:]]|$)' /proc/cmdline &&
+     tr -d '\000' < /proc/device-tree/model | grep -Eq '^Hollywood( \([^)]+\))?$'; }; then
   LEFT_LOWER=1
   touch /run/q2-left-lower
 fi
@@ -3900,8 +3907,9 @@ if [ -z "$STOPREQ" ] && [ "$T" -lt 60 ] && grep -a -q "Compositor exited unexpec
   cp $LOGD/vrcompositor.txt /var/log/q2/crash-level$LVL-vrcompositor.txt 2>/dev/null
   L "compositor crashed after $T s at speed level $LVL - restarting SteamVR at level $NL"
   rm -f $S/pid $S/stop; sleep 2
-  exec env Q2VR_LEVEL=$NL "$0" "$ORIGT"
+  exec env Q2VR_LEVEL=$NL META=${META:-} "$0" "$ORIGT"
 fi
+[ -z "${META:-}" ] || systemctl stop q3s-meta
 [ "$T" -ge 60 ] && { [ "$LVL" -ge 2 ] && rm -f /var/lib/q2/vrlevel2 || echo $LVL > /var/lib/q2/vrlevel2; }   # this level ran: remember it (level 2 is never kept)
 [ "$PANELHZ" != 90 ] && q2kms hz 90 >/dev/null 2>&1 && L "panel: back to 90 Hz"   # desk-377, desk-382
 rm -f /run/q2vrhz
@@ -4649,7 +4657,7 @@ while :; do
     n=0; while [ $n -lt 300 ] && ! { [ -f /dev/shm/q2warp ] && pgrep -a -x q2blit | grep -q -- ' -G '; }; do
       # Direct KMS never creates the legacy desktop warp buffer.
       if [ -S /run/q2kms-vr.sock ] && [ -f /run/q2kms.ready ] && [ -S /tmp/.X11-unix/X0 ] && [ -e /tmp/q2glenv.done ] &&
-         grep -Eq '(^|[[:space:]])androidboot\.hardware=hollywood([[:space:]]|$)' /proc/cmdline; then break; fi
+         { [ -d /opt/q3s ] || grep -Eq '(^|[[:space:]])androidboot\.hardware=hollywood([[:space:]]|$)' /proc/cmdline; }; then break; fi
       sleep 0.2; n=$((n+1))
     done
     L "starting SteamVR"
