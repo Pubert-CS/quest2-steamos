@@ -154,6 +154,53 @@ def test_hot():
         assert got == want, (zones, got)
 
 
+def test_storage():
+    """quest3s/storage.sh on a made-up headset: it writes to userdata and the active boot partition only, and notices when that fails."""
+    text = open(os.path.join(R, "quest3s", "storage.sh"), encoding="utf-8").read()
+    for old, new in (("/sys/class/block", "./sys"), ("/dev/$", "./dev/$"), ("/dev/nbd0", "./dev/nbd0"), ("/proc/", "./proc/"), ("/var/lib/q3s", "./var")):
+        text = text.replace(old, new)
+    fake = """uname() { echo 5.10-x; }
+blockdev() { case $1 in --setro) echo 1;; *) echo 0;; esac > ./sys/${2##*/}/ro; }
+dd() { case "$*" in *of=./dev/$BAD*) [ -z "$BAD" ] || { BAD=; echo junk | command dd conv=notrunc of=./dev/sde7; return; } ;; esac; command dd "$@"; }
+"""
+    disk, stock = os.urandom(3 << 20), b"ANDROID!stock".ljust(1 << 20, b"s")
+    image = (b"ANDROID!" + b"Linux version 5.10-x (me) q3s_storage=run").ljust(8192, b"n")
+
+    def go(*args, extra=(), bad="", size=80 << 21, file=image):
+        with tempfile.TemporaryDirectory() as d:
+            at = lambda *f: os.path.join(d, *f)
+            for f in ("dev", "var", "proc/sys/vm"): os.makedirs(at(f))
+            open(at("proc", "bootconfig"), "w", newline="\n").write('androidboot.slot_suffix = "_b"\n')
+            for name, label, sectors, data in (("nbd0", "", len(disk) // 512, disk), ("sda", "", size, b""), ("sda9", "userdata", size, b"u" * (4 << 20)), ("sde7", "boot_b", 2048, stock),
+                                               ("sde3", "boot_a", 2048, b"a"), ("sda2", "persist", 64, b"keys"), *extra):
+                os.makedirs(at("sys", name)); open(at("dev", name), "wb").write(data)
+                for f, v in (("uevent", "DEVTYPE=x\n" + f"PARTNAME={label}\n" * bool(label)), ("size", f"{sectors}\n"), ("ro", "0\n")):
+                    open(at("sys", name, f), "w", newline="\n").write(v)
+            open(at("new.img"), "wb").write(file)
+            open(at("s.sh"), "w", newline="\n").write(fake + text)
+            r = subprocess.run(["sh", "s.sh", *args], cwd=d, capture_output=True, text=True, env={**os.environ, "BAD": bad})
+            read = lambda n: open(at("dev", n), "rb").read()
+            assert (read("sda2"), read("sde3")) == (b"keys", b"a")
+            free = {n for n in os.listdir(at("sys")) if n[:2] == "sd" and open(at("sys", n, "ro")).read() == "0\n"}
+            return r.returncode, r.stdout, free, read("sda9"), read("sde7")
+
+    assert go("lock")[0:3:2] == (0, {"sda9"}) and go("lock", "all")[0:3:2] == (0, set())
+    twin = [("sdb1", "userdata", 80 << 21, b"")]
+    for command in ("lock", "copy"):
+        code, said, _, data, _ = go(command, extra=twin)
+        assert code and "more than one" in said and data == b"u" * (4 << 20), said
+    assert go("lock", size=1 << 21)[0] and go("copy", size=1 << 11)[0]
+    code, said, _, data, boot = go("copy")
+    assert code == 0 and data == disk + b"u" * (1 << 20) and boot == stock, said
+    code, said, _, data, boot = go("boot", "new.img")
+    assert code == 0 and boot == image + stock[8192:] and data == b"u" * (4 << 20), said
+    for wrong in (b"x" * 8192, image[:-1], image + bytes(1 << 20), image.replace(b"5.10-x", b"5.10-y"), image.replace(b"=run", b"=cop")):
+        code, said, _, _, boot = go("boot", "new.img", file=wrong)
+        assert code and boot == stock, said
+    code, said, _, _, boot = go("boot", "new.img", bad="sde7")
+    assert code and "the old one is back" in said and boot == stock, said
+
+
 def test_again():
     """quest3s/island-inner.sh: a controller that the tracker has not taken is announced again every 8 s, one that it has is not."""
     inner = open(os.path.join(R, "quest3s", "island-inner.sh"), encoding="utf-8").read()
