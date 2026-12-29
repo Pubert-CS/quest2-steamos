@@ -25,7 +25,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## Next steps
 
-1. **The guided check** (`/opt/q3s/check`, needs a person, SteamVR off) went through on 2026-12-29: 26 of 27. Missing: the left controller's position. Cause found and repaired (`check_late()` in `v14/host.c`); repeat with `DISPLAY=:0 xterm -fa Monospace -fs 24 -e /opt/q3s/check "left controller" "left position"`, best with the left one waking up a minute after the right one. Answers: `/var/log/q3s/check.txt` and the log on the PC.
+1. **The guided check** (`/opt/q3s/check`, needs a person, SteamVR off) went through on 2026-12-29: 26 of 27. Missing: the left controller's position. Cause found and repaired (`check_late()` in `v14/host.c`, `again()` in `island-inner.sh`): both controllers are now in the tracker. Repeat with `DISPLAY=:0 xterm -fa Monospace -fs 24 -e /opt/q3s/check "left controller" "left position"`. Answers: `/var/log/q3s/check.txt` and the log on the PC.
 2. If a position is missing there: `/var/log/q3s/metapose.txt` shows `p=(...)`, `ctlinput.txt` the raw buttons.
 3. By hand: look at the picture while the lens slider moves, sign in to Steam, start a game. Then measure the frame rate again.
 4. SteamVR by eye: `q3svr start`, wait 30 s, look and turn the head. Then a VR game.

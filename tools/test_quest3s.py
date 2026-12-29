@@ -152,6 +152,22 @@ def test_hot():
         assert got == want, (zones, got)
 
 
+def test_again():
+    """quest3s/island-inner.sh: a controller that the tracker has not taken is announced again every 8 s, one that it has is not."""
+    inner = open(os.path.join(R, "quest3s", "island-inner.sh"), encoding="utf-8").read()
+    fn = inner[inner.index("again() {"):inner.index("buzz() {")]
+    with tempfile.TemporaryDirectory() as d:
+        os.mkdir(os.path.join(d, "q2"))
+        open(os.path.join(d, "tracking.log"), "w", newline="\n").write("I x: Registering primary controller aa11 in RIGHT slot\n")
+        run = fn + """R=.; O=.; taken=; announced=0; tries=0; log() { :; }; told='0 aa11:s:f:h
+1 bb22:s:f:h'
+SECONDS=5; again; [ -e q2/ctl-again ] && echo early
+SECONDS=9; again; cat q2/ctl-again; SECONDS=18; again; cat q2/ctl-again
+echo 'Registering primary controller bb22 in LEFT slot' >> tracking.log; SECONDS=27; again; cat q2/ctl-again; [ "$taken" = "$told" ] && echo all"""
+        got = subprocess.run(["sh", "-c", run], cwd=d, capture_output=True, text=True).stdout.split("\n")
+    assert got == ["1 1", "2 1", "2 1", "all", ""], got
+
+
 def test_lens_distance():
     """The slider's sensor to mm: Meta's straight line, with this kind of numbers (made up, like a real headset's)."""
     init = open(os.path.join(R, "image", "src", "init", "init"), encoding="utf-8").read()

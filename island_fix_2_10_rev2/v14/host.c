@@ -307,7 +307,7 @@ __attribute__((used)) int q2main(int argc, char **argv)
 		}
 		for (int i = 0; i < NC; i++) { long r; if (evfd[i][0] < 0) continue; while ((r = recv(evfd[i][0], buf, sizeof buf, 0x40 /*MSG_DONTWAIT*/)) > 0) tot += r; }
 		if (!late_done && ((sent >= 2 && statusCb) || phase==2) && t % 4 == 0) check_late();
-		if (late_done && t % 4 == 2) check_again();
+		if (NC && t % 4 == 2) check_again();
 		if (t % 20 == 0) dprintf(1, "alive; power client %s; event bytes from tracker %ld\n", powerClient ? "registered" : "not yet", tot);
 		usleep(250000);
 	}
