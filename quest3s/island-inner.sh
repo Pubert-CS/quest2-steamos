@@ -192,7 +192,8 @@ hands() {   # q2metapose asks which controller is which: Meta's own report says 
 }
 if [ $MODE = live ]; then
   $M/q2metapose ${PID[tracking]} > /dev/null 2>&1 & LOGGERS="$LOGGERS $!"
-  log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt). Stop: systemctl stop q3s-meta"
+  python3 $M/q2ctlinput.py > $O/ctlinput.txt 2>&1 & LOGGERS="$LOGGERS $!"   # only listens
+  log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt), buttons to /dev/shm/q2ctl. Stop: systemctl stop q3s-meta"
 else log "== 75 s: put the headset on or turn it slowly in a lit room, press a button on both controllers and hold them in view"; fi
 T0=$SECONDS; told=""; both=""; dead=" "
 while [ $MODE = live ] || [ $((SECONDS-T0)) -lt 75 ]; do
@@ -202,7 +203,9 @@ while [ $MODE = live ] || [ $((SECONDS-T0)) -lt 75 ]; do
   if [ -z "$both" ] && [ $((SECONDS % 3)) = 0 ]; then   # each controller is announced to the tracker once it has connected
     c=$(controllers | sed -n 's/^right/0/p; s/^left/1/p' | sort)   # 0 is right on a Quest 3S
     [ -z "$c" ] || [ "$c" = "$told" ] || { echo "$c" > $R/q2/ctl-late.tmp; mv $R/q2/ctl-late.tmp $R/q2/ctl-late; told=$c
-      [ "$(echo "$c" | wc -l)" = 2 ] && both=1; log "controllers connected: $(echo "$c" | sed 's/^0.*/right/; s/^1.*/left/' | tr '\n' ' ')"; }
+      [ "$(echo "$c" | wc -l)" = 2 ] && both=1; log "controllers connected: $(echo "$c" | sed 's/^0.*/right/; s/^1.*/left/' | tr '\n' ' ')"
+      # the preload library cannot compare versions without Meta's update file, so this does
+      echo "$c" | grep -vq ':210\.21\.65535:' && log "WARNING: a controller has other firmware than this Quest OS build expects (210.21.65535): update it in Quest OS"; }
   fi
   for s in 30 60; do [ $((SECONDS-T0)) -lt $s ] || [ -d $O/${s}s ] || snapshot ${s}s; done
 done

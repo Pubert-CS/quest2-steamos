@@ -11,6 +11,8 @@
 # docs/controllers-native.md, used with the author's permission): packet 0x8f = {u64 id; u32 pulsar_type; ...;
 # u8 register @19; side channel @20..23; chunks @24}, chunk = u16 header (type bits 0-4, length bits 5-11, fragment
 # bits 12-14, bit 15 last) + data: 0 battery, 2 stick, 3 trigger/grip (2 x 12 bit), 4 buttons, 5 touch.
+# Quest 3S controllers (pulsar type 0x9a......, read from Meta's libsyncboss.so): no side channel, so the chunks start
+# @20; length bits 5-10, bit 11 is a sixth type bit. The newer driver puts a header before each packet: 02, its length, ...
 import mmap, os, select, struct, sys, time
 
 def log(m):
@@ -23,6 +25,7 @@ cm = mmap.mmap(fd, 4096)
 cm[0:4096] = bytes(4096)
 seq = [0]
 BTN = ['A/X', 'B/Y', 'stick', 'menu/Oculus']
+HEAD = b'\x02\x0c\x00\x01'   # start of the newer driver's header
 
 class Ctl:
     def __init__(s, slot, cid, ptype):
@@ -68,12 +71,14 @@ def ctl_get(cid, ptype):
 def packet(d):
     if len(d) < 24: return
     cid, ptype = struct.unpack_from('<QI', d, 0)
-    if d[19] >= 2: return
+    q3 = ptype >> 24 == 0x9a
+    if d[19] >= (1 if q3 else 2): return
     c = ctl_get(cid, ptype); c.npk += 1
-    p = d[24:]; i = 0
+    p = d[20 if q3 else 24:]; i = 0
     while i + 2 <= len(p):
         h = p[i] | p[i + 1] << 8
         t = h & 0x1f; n = h >> 5 & 0x7f; idx = h >> 12 & 7; last = h & 0x8000
+        if q3: t |= h >> 6 & 0x20; n &= 0x3f
         if i + 2 + n > len(p): break
         b = bytes(p[i + 2:i + 2 + n]); i += 2 + n
         if idx == 0 and last: c.frag = None; c.chunk(t, b)
@@ -84,6 +89,16 @@ def packet(d):
         else: c.frag = None
     c.publish()
 
+def split(buf):
+    """The stream's bytes -> [(type, data)] and the unfinished rest."""
+    out = []
+    while len(buf) >= 3:
+        o = buf[1] if buf[:4] == HEAD else 0
+        if len(buf) < o + 3 or len(buf) < o + 3 + buf[o + 2]: break
+        end = o + 3 + buf[o + 2]
+        out.append((buf[o], buf[o + 3:end])); buf = buf[end:]
+    return out, buf
+
 try:
     st = os.open('/dev/syncboss_stream0', os.O_RDONLY)
 except Exception as e:
@@ -93,11 +108,8 @@ buf = b''; tlog = time.time(); n8f = 0; seen = {}
 while True:
     r, _, _ = select.select([st], [], [], 1.0)
     if r:
-        buf += os.read(st, 65536)
-        while len(buf) >= 3:
-            ty, l = buf[0], buf[2]
-            if len(buf) < 3 + l: break
-            d = buf[3:3 + l]; buf = buf[3 + l:]
+        got, buf = split(buf + os.read(st, 65536))
+        for ty, d in got:
             seen[ty] = seen.get(ty, 0) + 1
             if ty == 0x8f:
                 n8f += 1

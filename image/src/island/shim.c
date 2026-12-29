@@ -382,4 +382,20 @@ long write(int fd, const void *b, size_t n)
 	if (r < 0) { *__errno() = (int)-r; return -1; }
 	return r;
 }
+// libsyncboss.so throws away everything a controller sends until it has compared the controller's firmware with Meta's update
+// file, and that file stays off the disk on purpose. "Skip the version checks" is one flag for controllers and headset, so the
+// headset's own check runs first and the flag is set only after it passed. Same library build only (Quest OS 4183210031400610).
+// shortcut: a controller with other firmware gets through too; this build expects 210.21.65535, island-inner.sh warns about others.
+int syncboss_init(long *handle, const void *options)
+{
+	int (*real)(long *, const void *) = (int (*)(long *, const void *))nxt("syncboss_init");
+	if (!real) return -38;   // ENOSYS
+	char *lib = (char *)real - 0xe280; volatile char *skip = lib + 0xc3a01;
+	int known = *(unsigned *)(lib + 0x57dfc) == 0x97ff0ec7u && *(unsigned *)(lib + 0x57e00) == 0x37000080u;   // the call that reads the flag
+	if (known) *skip = 0;
+	int r = real(handle, options);
+	if (!r && known) *skip = 1;
+	emit(4, "q2ctl", r ? "SyncBoss did not start" : known ? "headset firmware check passed, controller data let through" : "SyncBoss library build differs - controller data stays off");
+	return r;
+}
 #endif

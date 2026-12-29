@@ -162,6 +162,26 @@ def test_lens_distance():
         assert abs(ns["lens_distance"](raw, points) - mm) < 1e-6, raw
 
 
+def test_controller_packets():
+    """image/src/island/q2ctlinput.py: buttons from a Quest 3S packet (header, chunks from byte 20) and a Quest 2 one (from byte 24)."""
+    text = open(os.path.join(R, "image", "src", "island", "q2ctlinput.py"), encoding="utf-8").read()
+    ns = {"struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
+    exec(text[text.index("BTN = ["):text.index("try:\n    st = os.open")], ns)
+    def chunk(kind, data):
+        return struct.pack("<H", kind & 31 | (kind & 32) << 6 | len(data) << 5 | 0x8000) + data
+    chunks = chunk(0, b"\x50") + chunk(33, b"\xff") + chunk(2, struct.pack("<2h", 32767, -32768)) + chunk(4, b"\x02")
+    q3 = struct.pack("<QIII", 7, 0x9A011701, 3, 0) + chunks
+    q2 = struct.pack("<QIII4x", 8, 0x00000000, 0, 0) + chunk(4, b"\x01")
+    stream = b"".join(b"\x02\x0c\x00\x01" + bytes(8) + bytes((t, 9, len(d))) + d for t, d in ((0x50, b"x" * 36), (0x8F, q3)))
+    got, rest = ns["split"](stream + stream[:20])
+    assert [t for t, _ in got] == [0x50, 0x8F] and rest == stream[:20]
+    assert ns["split"](b"\x8f\x01" + bytes((len(q2),)) + q2) == ([(0x8F, q2)], b"")
+    ns["packet"](got[1][1]); ns["packet"](q2)
+    right, left = ns["CTLS"][7], ns["CTLS"][8]
+    assert (right.name, right.batt, right.sx, right.sy, right.btn, right.touch) == ("right", 80, 1, -1, 2, 0)
+    assert (left.name, left.btn) == ("left", 1)
+
+
 def test_mcu_block():
     """The packets that change a chip's firmware: the kernel patch and the preload library of Meta's programs refuse the same ones."""
     def refused(path, name, end):
@@ -189,7 +209,9 @@ def test_remote():
     threading.Thread(target=lambda: here.sendall(b"".join(struct.pack(">I", len(p)) + p for p in want)), daemon=True).start()
     got = q3s_remote.pictures(there)
     assert [bytes(next(got)) for _ in want] == want
-    assert here.recv(100) == b"f\n" * (q3s_remote.AHEAD + len(want) - 1), "one more is asked for with every picture that came"
+    asked = b"f\n" * (q3s_remote.AHEAD + len(want) - 1)
+    here.settimeout(5)
+    assert here.makefile("rb").read(len(asked)) == asked, "one more is asked for with every picture that came"
     last, late = 0, 0
     for n in range(620):   # the desktop is ready 3 ms late every other time: the pace holds
         last = remote.due(last, 100 + n / 62 + late); late = 0.003 - late
