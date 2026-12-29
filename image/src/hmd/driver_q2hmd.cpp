@@ -1108,7 +1108,8 @@ public:
 		int off = open("/var/lib/q2/noposert", 0); if (off >= 0) close(off);
 		q2sched sp = { 50 };
 		if (off < 0) Log("q2hmd: pose thread %s\n", sched_setscheduler(0, 1 /*SCHED_FIFO*/, &sp) == 0 ? "real-time, priority 50" : "at normal priority (real-time refused)");
-		const long period = 2000000; long next = mono_ns();      // 500 Hz on a fixed grid (2 ms + the work before)
+		const long period = 2000000, yield_ns = 50000; long next = mono_ns();      // 500 Hz on a fixed grid (2 ms + the work before)
+		bool late = false;
 		while (h->id != k_unTrackedDeviceIndexInvalid) {
 			DriverPose_t p = h->GetPose();
 			g_host->TrackedDevicePoseUpdated(h->id, p, sizeof p);
@@ -1118,8 +1119,10 @@ public:
 				for (int s = 0; s < 2; s++) if (g_ctldev[s]) g_ctldev[s]->Update(qh, hp);
 			}
 			next += period; long now = mono_ns();
-			if (next <= now) next = now;                         // late: start the grid again from now; the overdue pose goes out at once, no burst
-			else { q2ts ts = { 0, next - now }; nanosleep(&ts, 0); }
+			if (next <= now) {                                  // late: start the grid again from now; the overdue pose goes out at once, no burst
+				if (late) { q2ts ts = { 0, yield_ns }; nanosleep(&ts, 0); now = mono_ns(); }   // sustained: bounded yield, or a full-rate real-time loop starves the rest
+				next = now; late = true;
+			} else { q2ts ts = { 0, next - now }; nanosleep(&ts, 0); late = false; }
 		}
 		return 0;
 	}
