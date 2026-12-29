@@ -74,6 +74,13 @@ jobs:
         run: |
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
           BASE_CONFIG=../config/quest3s-kernel.config bash ../scripts/kernel-config.sh .. ../config/quest3s.fragment
+          # without LTO two camera and video functions (3424 bytes at most) are over the stock limit of 2048; stacks are 16 KB
+          ./scripts/config --file .config --set-val FRAME_WARN 4096
+          # Meta's drivers only find their own headers when the output is outside the source tree (and not right below it)
+          mkdir ../out && mv .config ../out/
+          make $MAKEVARS mrproper
+          make $MAKEVARS O=../out olddefconfig
+          grep -x CONFIG_FRAME_WARN=4096 ../out/.config
 
       - name: Build kernel and drivers
         shell: bash
@@ -82,26 +89,26 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
           # -k: one run lists every failing file, not just the first
           set +e
-          make $MAKEVARS -k -j"$(nproc)" Image modules > ../kernel-build.log 2>&1
+          make $MAKEVARS O=../out -k -j"$(nproc)" Image modules > ../kernel-build.log 2>&1
           rc=$?
           set -e
           if [ "$rc" != 0 ]; then
             echo "=================== UNIQUE ERRORS ==================="
-            grep -E "error:|\*\*\* \[|undefined|No such file" ../kernel-build.log | sort -u | head -80
+            grep -E "error:|\*\*\* |undefined|No such file" ../kernel-build.log | sort -u | head -80
             exit 1
           fi
-          ls -l arch/arm64/boot/Image
-          make $MAKEVARS INSTALL_MOD_PATH=../modstage INSTALL_MOD_STRIP=1 modules_install > /dev/null
+          ls -l ../out/arch/arm64/boot/Image
+          make $MAKEVARS O=../out INSTALL_MOD_PATH="$GITHUB_WORKSPACE/modstage" INSTALL_MOD_STRIP=1 modules_install > /dev/null
           rm -f ../modstage/lib/modules/*/build ../modstage/lib/modules/*/source
-          cp arch/arm64/boot/Image ..
+          cp ../out/arch/arm64/boot/Image ..
           tar -C ../modstage -czf ../q3smodules.tar.gz lib
-          echo "release $(cat include/config/kernel.release)"; ls -l ../q3smodules.tar.gz
+          echo "release $(cat ../out/include/config/kernel.release)"; ls -l ../q3smodules.tar.gz
 
       - name: Every driver the stock system loads is there
         shell: bash
         run: |
           { find modstage -name '*.ko' -printf '%f\n' | sed 's/\.ko$//'
-            sed 's#.*/##; s/\.ko$//' src/modules.builtin; } | tr - _ | sort -u > built.txt
+            sed 's#.*/##; s/\.ko$//' out/modules.builtin; } | tr - _ | sort -u > built.txt
           comm -13 built.txt <(sort -u config/quest3s-modules.txt) > missing.txt
           echo "$(wc -l < config/quest3s-modules.txt) wanted, $(wc -l < missing.txt) missing"; cat missing.txt
           for m in msm_drm msm_kgsl syncboss_spi dwc3_msm ufs_qcom cnss2 wlan; do
@@ -121,8 +128,9 @@ jobs:
         with:
           name: build-debug-quest3s
           path: |
-            src/.config
-            src/System.map
+            out/.config
+            out/System.map
             kernel-build.log
             missing.txt
+          include-hidden-files: true   # .config
           if-no-files-found: ignore

@@ -6,10 +6,10 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 - **Nothing has been flashed.** Everything so far ran from RAM with `fastboot boot`.
 - **The RAM test works (2026-12-29).** Stock kernel, all 128 recovery drivers, root shell on a USB serial port, no writes to storage. The hardware report is on the PC in `quest3s/report-2026-12-29/` (not in git: it holds the serial number).
-- **Screen:** `qscreen -t` sets 1920x3664 at 90 Hz through `/dev/dri/card0` without errors. Whether the picture is visible and which way up is not confirmed yet.
+- **Screen:** `qscreen -t` sets 1920x3664 at 90 Hz through `/dev/dri/card0`, frames run at 90 per second and brightness commands reach the panel, but the first try looked black. Suspected cause: the display driver bound 61 s after start, after Linux had switched off unused supplies, and it skips the panel setup because it expects the bootloader's picture. Turning the output off and on again (kill and restart `qscreen`) powers the panel down and sets it up fully; whether that shows a picture is not confirmed.
 - The image was rebuilt after that run (1 s instead of 60 s wait for the panel file); that version has not run yet.
 - RAM test image: `quest3s/init-ramtest` + `quest3s/pack_ramtest.py`. Built and checked offline (`tools/test_quest3s.py`).
-- Kernel build: `.github/workflows/build-quest3s-kernel.yml`. Starts when `3S` is pushed; not known to finish yet.
+- Kernel build: `.github/workflows/build-quest3s-kernel.yml`, starts when its files change on `3S`. The first run (52490836412) failed: Meta's drivers need the output outside the source tree (`O=../out`), and two camera/video functions were over the stack warning limit. Both changed; the second run decides.
 
 ## Next steps
 
