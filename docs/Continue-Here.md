@@ -20,7 +20,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## Next steps
 
-1. Two pieces of work are running apart from this branch: the desktop's frame rate (Steam's picture joined by the GPU, a faster PC window) and Meta's tracking services for the 3S. Review, merge, measure.
+1. Meta's tracking services for the 3S (head tracking, cameras): review, merge, a 75 s test. Measure the desktop's frame rate again once Steam is signed in, and with a game.
 2. Pack a new image and start it: `quest3s/hardware.sh` now switches Bluetooth's half off before Wi-Fi connects. Done by hand it worked; a start with it has not been seen.
 3. Run `quest3s/light.py` and the encoder part of `quest3s/q3video.c`.
 4. Lens distance: Meta reads the slider from `in_magn_z_raw` of the `ak09973` and draws a line through three points, `/persist/IPD_{MIN,MID,MAX}{,_ADC}`, made for each headset. Its built-in points (300, 512, 800) do not fit the 3S, which reads about 5900. Until then the picture uses a fixed 63 mm; the middle of Meta's range is 63.4 mm.
@@ -35,6 +35,24 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | 3D windows stay black | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it; see "Desktop on the GPU" in the driver table |
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | The GPU picture path falls back to the CPU | Its self-test compared the one pixel under the mouse pointer; it now looks around the middle |
+
+## Frame rate of the desktop (goal: 60 pictures a second, reached 2026-12-29)
+
+Steam's sign-in screen, measured for 65 s (before) and 35 s (after) with the same program. A run of 5 minutes with the PC window open stayed at 89.9, slowest 1 % 61 to 66, longest wait 33 ms, memory steady:
+
+| | Before | After (90 Hz) | After (60 Hz) |
+| --- | --- | --- | --- |
+| Desktop, pictures a second | 21.7 | 89.9 | 59.9 |
+| Slowest 1 % / longest wait | 14.2 / 87 ms | 66.4 / 20 ms | 39.6 / 39 ms |
+| CPU, of 6 cores | 3.9 | 2.3 | 1.9 |
+| GPU | 36 % at 285 MHz | 78 % at 421 MHz | 67 % at 285 MHz |
+| Battery | -1.42 A | -1.63 A | -1.06 A |
+| Window on the PC | 4.0 | 62.1, longest wait 29 ms | not measured |
+
+- **Steam in gamescope** (`q2steam` in `image/src/init/init`, 3S only): a window as big as the desktop, everything on the GPU, one copy to Xvfb at the end. It needs `-cef-use-vulkan`: without it Chromium stops with `EGL_BAD_CONFIG` and Steam draws on the CPU (6.6 a second). Off: `touch /var/lib/q3s/nogsdesktop`. Rate: `/var/lib/q3s/deskhz` (90). If Steam ends within 90 s it goes back to the old way until the next boot (tested).
+- **Window on the PC**: JPEG at half size, port 10812. Needs Pillow. An older window (port 10811) stays empty: close it and start `tools/q3s_remote.py` again.
+- **Measuring**: `DISPLAY=:0 /opt/q3s/remote 65` on the headset, `python tools/q3s_remote.py 60` on the PC.
+- Left: every picture is still copied by the CPU twice (gamescope to Xvfb, Xvfb to the GPU); gamescope, Xvfb and the warp use about 1.2 cores together. Handing gamescope's picture to the panel directly would save that. Not measured: signed in to Steam, a game, SteamVR.
 
 ## What differs from the Quest 2
 

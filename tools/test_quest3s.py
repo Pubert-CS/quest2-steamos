@@ -159,12 +159,20 @@ def test_log():
 
 
 def test_remote():
-    """quest3s/remote.py + tools/q3s_remote.py: only the bands that changed are sent, and the colours come out in order."""
+    """quest3s/remote.py + tools/q3s_remote.py: the PC gets every picture whole and in order, and at most 62 a second are made."""
     sys.path.insert(0, os.path.join(R, "quest3s"))
     import remote, q3s_remote
-    pitch = 8; old = bytes(pitch * remote.BAND * 3); new = bytearray(old); new[pitch * remote.BAND + 3] = 9
-    assert [i for i, _ in remote.bands(old, bytes(new), pitch)] == [1] and len(remote.bands(b"", old, pitch)) == 3
-    assert remote.BAND == q3s_remote.BAND and q3s_remote.pixels(b"BGRxbgrx") == b"RGBrgb"
+    here, there = socket.socketpair()
+    want = [b"a" * 100000, b"b", b"c" * 300]
+    threading.Thread(target=lambda: here.sendall(b"".join(struct.pack(">I", len(p)) + p for p in want)), daemon=True).start()
+    got = q3s_remote.pictures(there)
+    assert [bytes(next(got)) for _ in want] == want
+    assert here.recv(100) == b"f\n" * (q3s_remote.AHEAD + len(want) - 1), "one more is asked for with every picture that came"
+    last, late = 0, 0
+    for n in range(620):   # the desktop is ready 3 ms late every other time: the pace holds
+        last = remote.due(last, 100 + n / 62 + late); late = 0.003 - late
+    assert abs(last - 100 - 619 / 62) < 0.02 and remote.due(5, 100) == 100 - remote.SHORTEST, "no rush after a break"
+    assert q3s_remote.rate([0, 1, 3]) == (2 / 3, 2) and remote.summary([0, 1, 3]) == (2 / 3, 0.5, 2000) and remote.summary([1]) == (0, 0, 0)
 
 
 def test_disk():

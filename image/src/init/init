@@ -1669,6 +1669,17 @@ if [ -f $Q2GPUICD ] && [ "$(cat /var/lib/q2/vrgpu 2>/dev/null)" != 0 ] && comman
   GEVR="env -u LIBGL_ALWAYS_SOFTWARE -u GALLIUM_DRIVER -u Q2_ZINK_GPU -u LIBGL_KOPPER_DISABLE -u __EGL_VENDOR_LIBRARY_DIRS -u MESA_LOADER_DRIVER_OVERRIDE -u MESA_VK_WSI_DEBUG LD_LIBRARY_PATH=/opt/q2gpu/lib LIBGL_DRIVERS_PATH=/opt/q2gpu/lib/dri __EGL_VENDOR_LIBRARY_FILENAMES=/opt/q2gpu/share/glvnd/egl_vendor.d/50_mesa.json VK_ICD_FILENAMES=$Q2GPUICD TU_KGSL_PRIO=$STPRIO"
   L "steam: VR mode runs inside headless gamescope on /opt/q2gpu (UI ${SUIHZ} Hz, GPU priorities $STPRIO)"
 fi
+# Quest 3S: the flat desktop's Steam runs in gamescope too, in a borderless window as big as the desktop.  On Xvfb Steam's
+# own GL composer has no GPU (21 pictures a second, 2-3 cores); in gamescope Steam and the composing are on the GPU and only
+# the finished picture is copied to Xvfb (MESA_VK_WSI_DEBUG=sw, for gamescope itself only).  -o: the rate without focus.
+# Off: /var/lib/q2/nogsdesktop.  Rate: /var/lib/q2/deskhz.  If Steam dies young in it: the old way until the next boot (/tmp/q2nogsdesktop)
+GSDESK=""
+if [ -d /opt/q3s ] && [ -n "$GEVR" ] && [ ! -e /var/lib/q2/nogsdesktop ]; then
+  DHZ=$(cat /var/lib/q2/deskhz 2>/dev/null | tr -cd 0-9); DHZ=${DHZ:-90}
+  DSZ=$(DISPLAY=:0 xwininfo -root 2>/dev/null | awk '/Width:/{w=$2} /Height:/{h=$2} END{if(w&&h)print w" "h}'); DSZ=${DSZ:-1832 1920}
+  GSDESK="env MESA_VK_WSI_DEBUG=sw SDL_VIDEODRIVER=x11 /tmp/q2gamescope-vr --backend sdl -b --steam -W ${DSZ% *} -H ${DSZ#* } -w ${DSZ% *} -h ${DSZ#* } -r $DHZ -o $DHZ -- env -u MESA_VK_WSI_DEBUG -u SDL_VIDEODRIVER Q2GSDESK=1 nice -n 10"
+  L "steam: the flat desktop runs in gamescope at $DHZ Hz (off: /var/lib/q2/nogsdesktop)"
+fi
 L "steam GL: [$GE] cef: ${CEFGPU:-gpu}"
 cat > /usr/local/bin/q2launchwrap <<'Q2LAUNCHWRAP'
 #!/bin/sh
@@ -1844,6 +1855,7 @@ while [ \$k -lt 30 ]; do
   if [ -z "\$WRAP" ] && [ -n "\$VRA" ] && [ -n "$GSVR" ]; then WRAP="\${B_GS:-$GSVR}"; VENV="$GEVR"
     if [ -z "\$B_GS" ] && [ -n "$GSOVR" ] && [ ! -e /tmp/q2gsheadless ]; then WRAP="$GSOVR"; fi
   fi
+  if [ -z "\$WRAP" ] && [ -z "\$VRA" ] && [ -n "$GSDESK" ] && [ ! -e /tmp/q2nogsdesktop ]; then WRAP="$GSDESK"; VENV="$GEVR"; B_NICE=0; fi   # Steam itself stays at 10
   [ -n "\$WRAP" ] && echo "[\$(date '+%F %T')] q2: Steam runs inside: \$WRAP" | tee -a /tmp/q2steam-exits.log
   # desk-295: force Steam's GPU rendering in VR mode if Steam has a switch for it (q2steamgpu)
   # desk-295: in VR mode (headless gamescope = a real GPU X server) Steam keeps its own GPU composer and is told to keep GPU
@@ -1852,6 +1864,7 @@ while [ \$k -lt 30 ]; do
   # minute later "Disabling GPU acceleration due to runtime detect".  Valve's switch list: -cef-force-gpu "Force enable
   # GPU acceleration", -cef-disable-xcomposite-workaround "Disable the glcomposer workaround".  Old: /var/lib/q2/vroldcef
   CEFA="$CEFGPU"; CEFF=""
+  case "\$WRAP" in *Q2GSDESK=1*) CEFA="\$(echo "$CEFGPU" | sed 's/-cef-disable-xcomposite-workaround//') -cef-force-gpu -cef-use-vulkan";; esac   # without Vulkan: EGL_BAD_CONFIG, and Steam goes back to the CPU
   if [ -n "\$VRA" ] && [ ! -e /var/lib/q2/vroldcef ]; then CEFA="\$(echo "$CEFGPU" | sed 's/-cef-disable-xcomposite-workaround//') -cef-force-gpu"; /usr/local/bin/q2steamgpu >/dev/null 2>&1; fi
   # desk-299: Chromium draws through Skia's Vulkan backend (Valve's -cef-use-vulkan: "Use vulkan ANGLE backend", features
   # Vulkan/DefaultANGLEVulkan/VulkanFromANGLE) instead of OpenGL-on-ANGLE.  If Steam dies young twice with it, it is
@@ -1882,6 +1895,8 @@ while [ \$k -lt 30 ]; do
   case "\$WRAP\$CEFA" in *"--backend openvr"*) ;; *-cef-use-vulkan*) if [ \$((\$(date +%s) - T0)) -lt 90 ] && [ "\$(cat /tmp/q2vr/state 2>/dev/null)" = running ]; then vkf=\$((\${vkf:-0}+1)); [ \$vkf -ge 2 ] && { touch /tmp/q2novkui; echo "[\$(date '+%F %T')] q2: Steam died young twice with -cef-use-vulkan - dropped until reboot" >> /tmp/q2steam-exits.log; }; fi;; esac
   echo "[\$(date '+%F %T')] q2: Steam client exited with code \$rc" | tee -a /tmp/q2steam-exits.log
   [ -e /tmp/q2steam-stopping ] && break
+  case "\$WRAP" in *Q2GSDESK=1*) if [ \$rc -ne 42 ] && [ \$((\$(date +%s) - T0)) -lt 90 ]; then
+    touch /tmp/q2nogsdesktop; echo "[\$(date '+%F %T')] q2: Steam died young in the desktop's gamescope - the old desktop until reboot" >> /tmp/q2steam-exits.log; continue; fi;; esac
   if [ -e /tmp/q2-steam-shutdown ] || [ -e /tmp/q2-steam-reboot ]; then
     PA=poweroff; [ -e /tmp/q2-steam-reboot ] && PA=reboot
     rm -f /tmp/q2-steam-shutdown /tmp/q2-steam-reboot
@@ -1907,19 +1922,20 @@ chmod 755 /tmp/q2steam-run.sh
 # steamwebhelper wrapper: appends Chromium switches from /var/lib/q2/cefflags (used to pick a GPU path that actually shows up)
 WH="$SD/steamrtarm64/steamwebhelper"
 # desk-291: re-written whenever it is not the current version (desk-285's change never reached the installed wrapper)
-if [ -f "$WH.q2real" ] && ! grep -q 'q2wrap298' "$WH" 2>/dev/null && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" != '177ELF' ]; then rm -f "$WH"; cp -p "$WH.q2real" "$WH"; fi
+if [ -f "$WH.q2real" ] && ! grep -q 'q2wrap299' "$WH" 2>/dev/null && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" != '177ELF' ]; then rm -f "$WH"; cp -p "$WH.q2real" "$WH"; fi
 if [ -f "$WH" ] && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" = '177ELF' ]; then
   mv -f "$WH" "$WH.q2real"
   cat > "$WH" <<'WRAP'
 #!/bin/sh
-# q2wrap298 - q2 wrapper: /var/lib/q2/cefflags holds tokens: -switch (Chromium), VAR=value (export), unset:VAR
+# q2wrap299 - q2 wrapper: /var/lib/q2/cefflags holds tokens: -switch (Chromium), VAR=value (export), unset:VAR
 A=""
 for w in $(cat /var/lib/q2/cefflags 2>/dev/null); do
   case "$w" in gpu:*) ;; -*) A="$A $w";; unset:*) unset "${w#unset:}";;
     # desk-291: Q2B_CEFCLEAN=1 (benchmark) - in VR mode skip the desktop's environment tokens (CPU-copy presents, llvmpipe)
     # desk-297: in VR mode (Q2VR_LAYER) the desktop's env tokens (GALLIUM_DRIVER=llvmpipe = software OpenGL fallback,
     # MESA_VK_WSI_DEBUG=sw = CPU-copy presents) are skipped by default; /var/lib/q2/vrcefenv keeps them
-    *=*) [ -n "$Q2VR_LAYER" ] && { [ -n "$Q2B_CEFCLEAN" ] || [ ! -e /var/lib/q2/vrcefenv ]; } && continue; export "$w";; esac
+    # (Q2GSDESK: the Quest 3S desktop's gamescope, the same)
+    *=*) [ -n "$Q2VR_LAYER$Q2GSDESK" ] && { [ -n "$Q2B_CEFCLEAN" ] || [ ! -e /var/lib/q2/vrcefenv ]; } && continue; export "$w";; esac
 done
 [ "$GALLIUM_DRIVER" != llvmpipe ] || unset MESA_LOADER_DRIVER_OVERRIDE   # the 3S desktop has it, and it comes first
 A="$A $Q2B_CEFEXTRA"

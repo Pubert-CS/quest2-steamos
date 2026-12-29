@@ -48,8 +48,8 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`) and SteamOS
 | --- | --- | --- |
 | Start from RAM, disk on the PC | Works | systemd, network, sound server; the disk can be written, changes stay in a file on the PC |
 | Desktop on the GPU | Works | OpenGL 4.6 through zink on Turnip; the picture goes to the screen without a copy. `glxgears` in a window: 85 pictures a second on the panel, seen in a screenshot. Until 2026-12-29 such windows stayed black: with `GALLIUM_DRIVER=zink` this Mesa draws the frame and drops it, with `MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw` it arrives |
-| Steam | Partly | Sign-in screen on the headset. Not signed in, no game started. It draws on the GPU but joins the picture on the CPU (2 to 3 cores) |
-| gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. Not tried on the panel |
+| Steam | Partly | Sign-in screen on the headset. Not signed in, no game started. All on the GPU: 89.9 pictures a second on the desktop, before 21.7 (`docs/Continue-Here.md`) |
+| gamescope | Works | Off screen, 1920x1080: `glxgears` 90 frames a second, `vkcube` starts. As a window on the desktop, with Steam in it: 90 a second. Not tried straight on the panel |
 | Wayland on the panel, SteamVR | Not tested | |
 
 ## Names

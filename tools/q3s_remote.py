@@ -1,29 +1,40 @@
 #!/usr/bin/env python3
 """A window with the desktop of the SteamOS that runs on a Quest 3S; mouse and keyboard work in it.
 
-    q3s_remote.py
+    q3s_remote.py [seconds]     with seconds: measures for that long, prints the pictures per second and closes
 
 Goes over the headset's USB cable (tools/q3s_serve.py has to be running; quest3s/remote.py is the other end).
+Needs Pillow (python -m pip install pillow). The title shows how many new pictures a second the window draws.
 What you type, passwords too, goes to the headset only and is not saved here.
 """
-import socket
+import io
 import struct
+import sys
 import threading
 import time
 import tkinter
-import zlib
+
+from PIL import Image, ImageTk
 
 import q3s_serve
 
-BAND = 64
-SCALE = 2   # the headset's 1832 x 1920 at half size
+SCALE = 2      # the pictures are half the size of the headset's desktop, 1832 x 1920
+AHEAD = 2      # pictures asked for in advance: one is made while the other is on the cable
 
 
-def pixels(bgrx):
-    """BGRX as the headset has it -> RGB."""
-    rgb = bytearray(len(bgrx) // 4 * 3)
-    rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
-    return rgb
+def pictures(link):
+    """Asks for pictures without end and gives them as JPEG."""
+    link.sendall(b'f\n' * AHEAD)
+    while True:
+        length, = struct.unpack('>I', q3s_serve.receive(link, 4))
+        yield q3s_serve.receive(link, length)
+        link.sendall(b'f\n')
+
+
+def rate(times):
+    """Pictures per second and the longest wait, from the moments they were drawn."""
+    waits = [b - a for a, b in zip(times, times[1:])]
+    return (len(waits) / sum(waits), max(waits)) if waits else (0, 0)
 
 
 class Remote:
@@ -34,7 +45,8 @@ class Remote:
         self.window.resizable(False, False)
         self.label = tkinter.Label(self.window, borderwidth=0, background='black', width=90, height=40)
         self.label.pack()
-        self.new = None
+        self.new = self.picture = None
+        self.drawn, self.shown = [], 0
         self.window.bind('<Motion>', lambda e: self.send(f'm {e.x * SCALE} {e.y * SCALE}'))
         self.window.bind('<ButtonPress>', lambda e: self.send(f'b {e.num} 1'))
         self.window.bind('<ButtonRelease>', lambda e: self.send(f'b {e.num} 0'))
@@ -42,8 +54,9 @@ class Remote:
         self.window.bind('<KeyPress>', lambda e: self.send(f'k {e.keysym} 1') or 'break')
         self.window.bind('<KeyRelease>', lambda e: self.send(f'k {e.keysym} 0') or 'break')
         self.window.bind('<FocusOut>', lambda e: [self.send(f'k {k} 0') for k in ('Shift_L', 'Control_L', 'Alt_L')])
-        threading.Thread(target=self.receive, daemon=True).start()
-        self.show()
+        self.window.bind('<<Picture>>', self.show)
+        self.window.after(0, threading.Thread(target=self.receive, daemon=True).start)
+        self.window.after(1000, self.count)
 
     def send(self, line):
         try:
@@ -54,41 +67,42 @@ class Remote:
 
     def receive(self):
         while True:
-            link = q3s_serve.find(q3s_serve.PORT + 2)
+            link = q3s_serve.find(q3s_serve.PORT + 3)
             try:
-                size = q3s_serve.receive(link, 4)
-                if not size:
+                if not q3s_serve.receive(link, 4):   # the size of the desktop
                     raise OSError
-                width, height = struct.unpack('>HH', size)
-                rgb = bytearray(width * height * 3)
                 self.link = link
-                while True:
-                    link.sendall(b'f\n')
-                    changed = False
-                    while True:
-                        number, length = struct.unpack('>HI', q3s_serve.receive(link, 6))
-                        if number == 0xffff:
-                            break
-                        band = pixels(zlib.decompress(q3s_serve.receive(link, length)))
-                        at = number * BAND * width * 3
-                        rgb[at:at + len(band)] = band
-                        changed = True
-                    if changed:
-                        self.new = b'P6 %d %d 255\n' % (width, height) + rgb
-                    time.sleep(0.05)
+                for jpeg in pictures(link):
+                    image = Image.open(io.BytesIO(jpeg))
+                    image.load()
+                    self.new = image
+                    self.window.event_generate('<<Picture>>', when='tail')
             except (OSError, TypeError, struct.error):   # the headset restarted
                 self.link = None
                 link.close()
                 time.sleep(1)
 
-    def show(self):
-        if self.new:
-            data, self.new = self.new, None
-            self.picture = tkinter.PhotoImage(data=data).subsample(SCALE)
-            self.label.configure(image=self.picture, width=self.picture.width(), height=self.picture.height())
-            self.window.title('Quest 3S')
-        self.window.after(50, self.show)
+    def show(self, _):
+        image, self.new = self.new, None
+        if not image:   # a later one was drawn already
+            return
+        if not self.picture:
+            self.picture = ImageTk.PhotoImage('RGB', image.size)
+            self.label.configure(image=self.picture, width=image.width, height=image.height)
+        self.picture.paste(image)
+        self.drawn.append(time.perf_counter())
+
+    def count(self):
+        new, self.shown = len(self.drawn) - self.shown, len(self.drawn)
+        if self.link:
+            self.window.title(f'Quest 3S - {new} pictures/s')
+        self.window.after(1000, self.count)
 
 
 if __name__ == '__main__':
-    Remote().window.mainloop()
+    remote = Remote()
+    if len(sys.argv) > 1:
+        remote.window.after(int(float(sys.argv[1]) * 1000), remote.window.destroy)
+    remote.window.mainloop()
+    if len(sys.argv) > 1:
+        print('window on the PC: %.1f pictures/s, longest wait %.0f ms' % (rate(remote.drawn)[0], rate(remote.drawn)[1] * 1000))
