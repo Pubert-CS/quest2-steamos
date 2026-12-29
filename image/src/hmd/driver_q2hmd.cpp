@@ -1118,8 +1118,8 @@ public:
 				for (int s = 0; s < 2; s++) if (g_ctldev[s]) g_ctldev[s]->Update(qh, hp);
 			}
 			next += period; long now = mono_ns();
-			if (next <= now) next = now + period;                // late: start the grid again, no burst
-			q2ts ts = { 0, next - now }; nanosleep(&ts, 0);
+			if (next <= now) next = now;                         // late: start the grid again from now; the overdue pose goes out at once, no burst
+			else { q2ts ts = { 0, next - now }; nanosleep(&ts, 0); }
 		}
 		return 0;
 	}
