@@ -72,6 +72,7 @@ def steamos(q3nbd):
     port = os.path.join(here, "..", "image")
     text = lambda *f: open(os.path.join(*f), "rb").read().replace(b"\r\n", b"\n")
     return [("lib/modules/modules.load.late", text(here, "modules.load.late"), 0o100644), ("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
+            ("etc/q3s-sound", text(here, "sound.sh"), 0o100755),
             ("init.q2", text(port, "src", "init", "init"), 0o100755),
             ("usr/share/q2gpu.tar.gz", open(os.path.join(port, "prebuilt", "q2gpu.tar.gz"), "rb").read(), 0o100644)]
 

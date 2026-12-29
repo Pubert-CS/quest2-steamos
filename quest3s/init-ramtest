@@ -73,10 +73,10 @@ dmesg > dmesg.txt
 tar czf /tmp/report.tgz -C /tmp report; cd /
 
 steamos() {
-  # Wi-Fi, sound, cameras, video, SyncBoss and the ADSP (charger, USB-C, sound), when the image has their firmware (--add)
+  # Wi-Fi, sound, cameras, video, SyncBoss, when the image has their firmware (--add). q3s-sound.service starts the ADSP.
   if [ -e /lib/firmware/adsp.mdt ]; then
     for m in $(cat /lib/modules/modules.load.late); do insmod /lib/modules/$m || L "$m did not load"; done
-    echo 1 > /sys/kernel/boot_adsp/boot; mdev -s
+    mdev -s
   fi
   ip link set lo up; ip link set usb0 up
   L "SteamOS: waiting for tools/q3s_serve.py on the PC"

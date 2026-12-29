@@ -1,4 +1,5 @@
-/* q3stone [seconds] [level] [post-processing key]: a quiet 440 Hz tone on the Quest 3S speakers, through Qualcomm's libagm from the stock vendor
+/* q3stone [seconds|-] [level]: a quiet 440 Hz tone, or with "-" the sound from stdin (48 kHz, stereo, 16 bit), on the Quest 3S
+ * speakers, through Qualcomm's libagm from the stock vendor
  * partition (this chip plays nothing until the DSP has its audio graph, and only libagm knows how to load it).
  * Android program: clang --target=aarch64-linux-android30 q3stone.c -llog -lm -ldl
  * The structures are those of agm_api.h (github.com/AudioReach/audioreach-graphmgr). */
@@ -34,8 +35,9 @@ int main(int argc, char **argv)
 	struct bufcfg buf = { 4, sizeof(pcm), 0 };
 	size_t n = 0; uint64_t h = 0; int id = -1; struct timespec a, b;
 
-	if (argc > 3) pp[4] = strtoul(argv[3], NULL, 0);
-	if (level > 0.1) level = 0.1;   /* the DSP's speaker protection is not part of this graph */
+	bool in = argc > 1 && !strcmp(argv[1], "-");
+	/* shortcut: 10 % at most. Quest OS also runs a second stream that measures the speakers' heat; go louder when we have it */
+	if (!(level >= 0 && level <= 0.1)) level = 0.1;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	__android_log_set_logger(__android_log_stderr_logger);
 	void *agm = dlopen("libagm.so", RTLD_NOW);
@@ -59,19 +61,24 @@ int main(int argc, char **argv)
 	DO("agm_session_set_config", h, config, &stream, &buf);
 	DO("agm_session_prepare", h);
 	DO("agm_session_start", h);
-	int total = seconds * 50, bad = 0;
+	int total = in ? INT32_MAX : seconds * 50, bad = 0, sent = 0;
 	clock_gettime(CLOCK_MONOTONIC, &a);
 	for (int n = 0; n < total; n++) {
-		for (int i = 0; i < 960; i++) {
+		if (in) {
+			memset(pcm, 0, sizeof(pcm));
+			if (!fread(pcm, 4, 960, stdin)) break;
+			for (int i = 0; i < 960 * 2; i++) pcm[i] *= level;
+		} else for (int i = 0; i < 960; i++) {
 			double at = n * 960 + i, end = total * 960.0, fade = fmin(1, fmin(at, end - at) / 2400);
 			pcm[2 * i] = pcm[2 * i + 1] = 32767 * level * fade * sin(2 * M_PI * 440 * at / 48000);
 		}
 		size_t c = sizeof(pcm);
 		if (F("agm_session_write")(h, pcm, &c)) bad++;
+		sent++;
 	}
 	clock_gettime(CLOCK_MONOTONIC, &b);
 	/* the DSP takes a buffer when one has been played, so this is close to the tone's length (4 buffers of 20 ms less) */
-	printf("%d of %d buffers refused, %.2f s of sound went out in %.2f s\n", bad, total, total / 50.0,
+	printf("%d of %d buffers refused, %.2f s of sound went out in %.2f s\n", bad, sent, sent / 50.0,
 	       b.tv_sec - a.tv_sec + (b.tv_nsec - a.tv_nsec) / 1e9);
 	F("agm_session_stop")(h); F("agm_session_close")(h); F("agm_session_aif_connect")(SESSION, id, false); F("agm_deinit")();
 	return bad != 0;

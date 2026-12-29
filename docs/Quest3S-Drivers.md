@@ -27,7 +27,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`), started fr
 | USB-C, host mode | Not tested | Type-C port 0 appears | |
 | Wi-Fi | Loads only | Firmware runs, `wlan0` is there. No scan, and the address is a placeholder | `cnss2`, `wlan`, `qca6490` files |
 | Bluetooth | Not supported yet | The chip answers, but in a format the driver did not know: `q3s-bluetooth-qca6490.patch`, not tried yet | `btpower`, `qca/` files |
-| Sound card | Partly | The card and both speaker amplifiers are there. No sound was played: the DSP wants its audio graph set up first (AGM) | ADSP, Meta's `audioadsprpcd` and `pd-mapper`, see below |
+| Speakers | Partly | Meta's audio graph loads and plays: 3.00 s of a test tone went out in 2.91 s, and both amplifiers switched on for it and off again (register 0x210F). Nobody has listened yet. At most 10 % loud on purpose: the stream that measures the speakers' heat is not set up. SteamOS's own sound is not connected yet | ADSP; a small Android root with `libagm`, `audioadsprpcd`, `pd-mapper`; `quest3s/q3stone.c`, `quest3s/sound.sh` |
 | Microphones | Not supported | Their power switch belongs to the TrustZone app `sensorlock`, which does not load outside Quest OS. Left alone on purpose | |
 | Head motion sensor | Partly | 490 samples a second, 1.003 g at rest, no bad packets. Closing it: the SyncBoss does not go to sleep within 5 s (a kernel warning) | `meta_swd`, `syncboss_*`, `transaction_length` 248 |
 | Controllers, vibration | Not tested | The radio is in the SyncBoss | |
@@ -61,6 +61,7 @@ Updated 2026-12-29. Own kernel 5.10.252 (`build-quest3s-kernel.yml`), started fr
 ## Things that went wrong, and the fix
 
 - **Sound card missing, "apm is not up".** The ADSP's audio part starts only when two of Meta's programs run first: `pd-mapper` and `audioadsprpcd audiopd`. `pd-mapper` drops its rights, so `/dev/urandom` has to be readable for everybody.
+- **The DSP refuses the audio graph (error 1), then crashes on it.** Meta's plug-ins `xra_render_capi.so` and `xra_capture_capi.so` come from `/vendor/lib/rfsa/adsp`, not from `/vendor/dsp`, and need the `xra_resources` folder next to them. Without that folder the ADSP crashes; it restarts by itself in 0.15 s.
 - **Sound card waits for ever.** The kernel holds it back until `sensorlock` has a driver. Giving that device any driver (`driver_override`) lets the speakers start; the microphones stay without power.
 - **`/dev/syncboss0`: ENODEV, then EINVAL.** Load `meta_swd` first, then set `transaction_length`.
 - **Screen scrambled.** One plane cannot feed 1920 pixels of width: two planes, left and right half.

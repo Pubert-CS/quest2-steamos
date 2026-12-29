@@ -22,7 +22,7 @@ printf '[Match]\nOriginalName=usb0\n\n[Link]\nNamePolicy=keep\nMACAddressPolicy=
 if [ "$(cat $Q/modules/version 2>/dev/null)" != "$(uname -r)" ]; then
   rm -f $Q/modules/*; cp /lib/modules/* $Q/modules/ && uname -r > $Q/modules/version
 fi
-cp -u /lib/firmware/* $Q/firmware/
+cp -ru /lib/firmware/. $Q/firmware/
 echo /opt/q3s/firmware > /sys/module/firmware_class/parameters/path
 
 cat > $W/q3s-console.service <<'UNIT'
@@ -35,5 +35,21 @@ Restart=always
 RestartSec=1
 UNIT
 mkdir -p $W/sysinit.target.wants; ln -sf ../q3s-console.service $W/sysinit.target.wants/
+# Sound: the DSP plays only for Qualcomm's Android libraries, so a small Android root (--add, /android) holds them.
+if [ -d /android ]; then
+  mkdir -p $Q/android; cp -a /android/. $Q/android/; cp /etc/q3s-sound $Q/sound; chmod 755 $Q/sound
+  cat > $W/q3s-sound.service <<'UNIT'
+[Unit]
+Description=Quest 3S: audio DSP and speakers
+After=basic.target
+[Service]
+Type=simple
+ExecStart=/opt/q3s/sound
+Restart=on-failure
+RestartSec=10
+StartLimitBurst=3
+UNIT
+  ln -sf ../q3s-sound.service $W/multi-user.target.wants/
+fi
 log "Quest 3S: $(ls $W/*.wants | grep -c '^q[23]') services, drivers in /opt/q3s/modules"
 kill $CONSOLE; pkill getty; pkill bash   # the console of the boot image; q3s-console takes over
