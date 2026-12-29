@@ -26,9 +26,8 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 1. **Somebody has to pick them up.** Motion data, vibration and the button reader work with the right controller lying still (`island-inner.sh live`). Wake the left one, hold both in front of the cameras, press everything: `ctlinput.txt` shows the buttons, `metapose.txt` the positions. The parser of `hands()` fits Meta's real report, but was never needed yet.
 2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. Then start it with SteamOS, and SteamVR.
 3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again.
-4. Wayland programs in gamescope: count the pictures of `vkcube-wayland` (`WAYLAND_DEBUG=1`, commits a second).
-5. Direct pictures: start the packed image once from cold, and `q3ssteam restart` while the lens warp keeps running. The files were tested one by one in a running SteamOS, not yet as an image.
-6. Colour cameras, a stronger charger, a USB device.
+4. A program that draws something different for each eye through the port's VR layer: `vkcube --wsi display` only proves the panel, the speed and the way back to the desktop.
+5. Colour cameras, a stronger charger, a USB device.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.
 
@@ -42,6 +41,7 @@ Private files with this headset's calibration (serial number inside, never commi
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
 | Controllers connected, but 0 motion samples | Meta's library threw them away without its update file; see "Meta's tracking" in the driver table |
+| `vkcube-wayland` in gamescope stops after a few pictures | gamescope's own Vulkan layer; `DISABLE_GAMESCOPE_WSI=1` for that program. Not our kernel's sync files: without the layer the same program does 6900 pictures a second |
 | The GPU picture path falls back to the CPU | Its self-test compared the one pixel under the mouse pointer; it now looks around the middle |
 
 ## Frame rate of the desktop (goal: 60 pictures a second, reached 2026-12-29)
@@ -86,6 +86,7 @@ Getting from 82 to 89.9 took three things, each measured by itself:
 | Also the GPU at 350 MHz or more while this is on | 89.8 | 72 |
 
 - It goes back to Xvfb by itself with another window on top, with the window on the PC open (60.6 a second there), and when gamescope ends. Off: `touch /var/lib/q3s/nodirect`, then `q3sdisplay gpu`.
+- The packed image from cold: straight from the first minute, 89.2 a second (slowest 1 % 39 to 48) in the first three minutes. After `q3ssteam restart` the same warp program took the new gamescope's pictures by itself: 89.4, then 89.9 (55, then 65). gamescope crashed once while it was being stopped for that restart, on a pointer it had already cleared, in its own code; Steam started again normally.
 - `/opt/q3s/remote` sees no pictures while this is on; its "panel:" lines have the numbers.
 
 ## What differs from the Quest 2
