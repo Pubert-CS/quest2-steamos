@@ -97,6 +97,12 @@ def test_built():
         assert p.unpacked(d + "/x.tar.gz") == [("opt", b"", 0o40755), ("opt/x", b"hi", 0o100755), ("opt/y", b"x", 0o120777)]
 
 
+def test_log():
+    """tools/q3s_serve.py: a record of /dev/kmsg becomes a line of dmesg, its extra fields are left out."""
+    assert q3s_serve.log_line(b"6,1234,5678901,-;usb0: up; ready") == b"[    5.678901] usb0: up; ready\n"
+    assert q3s_serve.log_line(b" SUBSYSTEM=net") == q3s_serve.log_line(b"") == b""
+
+
 def test_disk():
     """tools/q3s_serve.py: what the headset writes is read back, also after a restart, and the image stays as it was."""
     B = q3s_serve.BLOCK
@@ -154,7 +160,7 @@ def test_loop():
     assert load(["a.ko", "msm_drm.ko", "qcom-dload-mode.ko"], {"a.ko": []})[1] == []   # only the display driver gets its option
 
 
-test_pack(); test_built(); test_disk(); test_loop()
+test_pack(); test_built(); test_disk(); test_log(); test_loop()
 if len(sys.argv) > 2:
     order = open(sys.argv[1]).read().split()
     deps = {l.split(":")[0].split("/")[-1]: [x.split("/")[-1] for x in l.split(":")[1].split()] for l in open(sys.argv[2]) if ":" in l}

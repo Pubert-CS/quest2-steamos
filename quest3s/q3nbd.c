@@ -1,5 +1,6 @@
 /* q3nbd: SteamOS's disk over the USB cable. Waits for tools/q3s_serve.py on the PC and makes /dev/nbd0 from its
  * connection. The PC connects to the headset, so nothing has to be opened in the PC's firewall.
+ * The port after it gives the PC the kernel log, from the start and as it grows (SteamOS's services log there too).
  *
  * q3nbd <network interface> <port> <minutes>
  *
@@ -7,6 +8,7 @@
  * flashed) when the connection ends, when the PC leaves a request unanswered for 40 s, or after <minutes>. It keeps working after switch_root: it is static and needs no file. */
 #include <arpa/inet.h>
 #include <endian.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/nbd.h>
 #include <net/if.h>
@@ -28,23 +30,46 @@
 static void die(const char *what) { perror(what); exit(1); }
 static void restart(int sig) { (void)sig; reboot(RB_AUTOBOOT); _exit(1); }
 
+/* on the cable only, never Wi-Fi */
+static int listen_on(const char *interface, int port)
+{
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6, .sin6_port = htons(port) };
+	int one = 1, l = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+	if (l < 0) die("socket");
+	if (setsockopt(l, SOL_SOCKET, SO_BINDTODEVICE, interface, strlen(interface) + 1)) die(interface);
+	setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	if (bind(l, (void *)&a, sizeof(a)) || listen(l, 1)) die("bind");
+	return l;
+}
+
+static void send_log(int l)
+{
+	char record[8192];	/* the kernel gives one record per read */
+	ssize_t n;
+
+	for (;;) {
+		int s = accept4(l, NULL, NULL, SOCK_CLOEXEC), k = open("/dev/kmsg", O_RDONLY | O_CLOEXEC);
+
+		if (s < 0 || k < 0) _exit(1);
+		while ((n = read(k, record, sizeof(record))) > 0 || (n < 0 && errno == EPIPE))	/* EPIPE: some were overwritten */
+			if (n > 0 && send(s, record, n, MSG_NOSIGNAL) != n) break;
+		close(s); close(k);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	struct { char magic[8]; uint64_t size; } hello;
-	struct sockaddr_in6 a = { .sin6_family = AF_INET6 };
-	int one = 1, ready[2], minutes, l, s, n;
+	int one = 1, ready[2], minutes, l, log, s, n;
 	char ok = 0;
 
 	if (argc != 4 || (minutes = atoi(argv[3])) < 1) {
 		fprintf(stderr, "usage: q3nbd <interface> <port> <minutes>\n");
 		return 2;
 	}
-	a.sin6_port = htons(atoi(argv[2]));
-	if ((l = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0) die("socket");
-	/* the cable only, never Wi-Fi */
-	if (setsockopt(l, SOL_SOCKET, SO_BINDTODEVICE, argv[1], strlen(argv[1]) + 1)) die(argv[1]);
-	setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	if (bind(l, (void *)&a, sizeof(a)) || listen(l, 1)) die("bind");
+	log = listen_on(argv[1], atoi(argv[2]) + 1);
+	l = listen_on(argv[1], atoi(argv[2]));
 	if ((s = accept4(l, NULL, NULL, SOCK_CLOEXEC)) < 0) die("accept");
 	close(l);
 	if (recv(s, &hello, sizeof(hello), MSG_WAITALL) != sizeof(hello) || memcmp(hello.magic, "Q3SDISK1", 8)) {
@@ -59,6 +84,12 @@ int main(int argc, char **argv)
 	    ioctl(n, NBD_SET_TIMEOUT, 40UL) ||	/* closes the connection, which ends NBD_DO_IT below */
 	    ioctl(n, NBD_SET_SOCK, (unsigned long)s)) die("nbd");
 
+	if (fork() == 0) {
+		setsid();
+		argv[0][0] = '@';	/* see below */
+		signal(SIGHUP, SIG_IGN);
+		send_log(log);
+	}
 	if (pipe(ready)) die("pipe");
 	if (fork() == 0) {
 		setsid();

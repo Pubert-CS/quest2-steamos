@@ -5,6 +5,7 @@
 
 The image is only read. What the headset writes goes into <rootfs.img>.changes next to it, so SteamOS keeps its settings
 and nothing is written to the headset's own storage. Delete that file to start over with a fresh SteamOS.
+The headset's whole log goes to quest3s/logs/<date>-steamos/kernel.log while it runs.
 
 Looks for the headset on every network link of this PC until it answers, then serves until the headset restarts.
 Needs no administrator rights: Windows gives every link an IPv6 address by itself, and the PC is the one that connects.
@@ -14,6 +15,7 @@ import os
 import socket
 import struct
 import sys
+import threading
 import time
 
 # from the fixed MAC address 02:51:33:53:00:01 that quest3s/init-ramtest gives the headset
@@ -113,13 +115,30 @@ def receive(link, count):
     return data
 
 
-def find():
+def log_line(record):
+    """One line of /dev/kmsg as dmesg shows it: b'6,1234,5678901,-;text' -> b'[    5.678901] text'; b'' for a record's extra fields."""
+    head, found, text = record.partition(b';')
+    if not found or record.startswith(b' '):
+        return b''
+    return b'[%12.6f] %s\n' % (int(head.split(b',')[2]) / 1e6, text)
+
+
+def save_log(link, path):
+    with open(path, 'wb', buffering=0) as f, link, link.makefile('rb') as records:
+        try:
+            for record in records:
+                f.write(log_line(record.rstrip(b'\n')))
+        except OSError:   # the headset restarted
+            pass
+
+
+def find(port=PORT):
     while True:
         for index, _ in socket.if_nameindex():
             link = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
             link.settimeout(0.3)
             try:
-                link.connect((HEADSET, PORT, 0, index))
+                link.connect((HEADSET, port, 0, index))
             except OSError:
                 link.close()
                 continue
@@ -137,6 +156,10 @@ def main():
     link = find()
     print(f'{time.strftime("%X")} connected', flush=True)
     link.sendall(b'Q3SDISK1' + struct.pack('>Q', disk.size))
+    logs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'quest3s', 'logs', time.strftime('%Y-%m-%d-%H%M-steamos'))
+    os.makedirs(logs, exist_ok=True)
+    threading.Thread(target=lambda: save_log(find(PORT + 1), os.path.join(logs, 'kernel.log')), daemon=True).start()
+    print('log:', logs, flush=True)
     try:
         while answer(disk, link):
             pass
