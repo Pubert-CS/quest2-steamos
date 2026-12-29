@@ -24,7 +24,7 @@ FILES={
    (0xc11b10,None,LDR8),(0xc11b14,0xF85E03A6,STR8),(0xc11b18,None,jump(0xc11b18,0xc11b3c))])}
 def digest(d):return hashlib.sha256(d).hexdigest()[:16]
 def patched(data,edits):
-    """The changed file, or ValueError.  Addresses are those of the loaded file."""
+    """The changed file as a bytearray, or ValueError.  Addresses are those of the loaded file."""
     out=bytearray(data);table,=struct.unpack_from('<Q',data,32);count,=struct.unpack_from('<H',data,56)
     code=[struct.unpack_from('<IIQQQQ',data,table+i*56) for i in range(count)]
     for address,old,new in edits:
@@ -34,25 +34,38 @@ def patched(data,edits):
         if old is None and have>>26!=0x25 and not have&0x9F000000==0x90000000 or old is not None and have!=old:   # a call or adrp
             raise ValueError('%#x is %#x'%(address,have))
         struct.pack_into('<I',out,at[0],new)
-    return bytes(out)
+    return out
 def swap(path,data,like):
-    new=path.with_name(path.name+'.q2new');shutil.copy2(like,new)   # mode, owner's capabilities
+    new=path.with_name(path.name+'.q2new')
     caps={a:os.getxattr(like,a) for a in os.listxattr(like)} if hasattr(os,'listxattr') else {}
-    info=os.stat(like);new.write_bytes(data)
-    if hasattr(os,'chown'):os.chown(new,info.st_uid,info.st_gid)
-    os.chmod(new,info.st_mode&0o7777)
-    for a,v in caps.items():os.setxattr(new,a,v)
-    os.replace(new,path)   # programs that run keep the old one
+    info=os.stat(like)
+    try:
+        new.write_bytes(data)   # mode, owner and capabilities come from like; its contents are not recopied
+        if hasattr(os,'chown'):os.chown(new,info.st_uid,info.st_gid)
+        os.chmod(new,info.st_mode&0o7777)
+        for a,v in caps.items():os.setxattr(new,a,v)
+        os.replace(new,path)   # programs that run keep the old one
+    except BaseException:
+        try:new.unlink()
+        except OSError:pass
+        raise
+def change(path,kept,want,edits,off):
+    data=path.read_bytes()
+    if off.exists():
+        if kept.exists():
+            original=kept.read_bytes()
+            if patched(original,edits)==data:swap(path,original,kept);return ' original'
+        return None
+    if digest(data)==want:
+        image=patched(data,edits);del data
+        shutil.copy2(path,kept);swap(path,image,kept);return ''
 def apply(root=VR,off=Path('/var/lib/q2/novrmem')):
     done=[]
     for name,(want,edits) in FILES.items():
         path=root/name;kept=path.with_name(path.name+'.q2orig')
         try:
-            data=path.read_bytes()
-            if off.exists():
-                if kept.exists() and digest(patched(kept.read_bytes(),edits))==digest(data):swap(path,kept.read_bytes(),kept);done.append(name+' original')
-            elif digest(data)==want:
-                new=patched(data,edits);shutil.copy2(path,kept);swap(path,new,kept);done.append(name)
+            how=change(path,kept,want,edits,off)
+            if how is not None:done.append(name+how)
         except (OSError,ValueError,struct.error) as e:print('SteamVR memory:',name,e,flush=True)
     if done:print('SteamVR memory: changed',', '.join(done),flush=True)
     return done
