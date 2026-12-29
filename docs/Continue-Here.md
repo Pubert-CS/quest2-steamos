@@ -43,7 +43,7 @@ Private files with this headset's calibration (serial number inside, never commi
 | Wi-Fi sees the network but never joins (runs 12:48 to 13:33 on 2026-12-29) | The driver made up a new address at every start, and Steam had tied the saved network to one of them (`client_networkmanager.txt`: "Upgrading connection"). `hardware.sh` now gives the driver one kept address in `wlan_mac.bin`. It must not start with `02`: the driver turns that into `00` |
 | The sensors service ends when the colour cameras switch on | `libqmcl.so` and `libcamxtintlessalgo.so` were missing in the archive; `pack_island.py` now packs them |
 | A program of ours stops with "Failed to clone native_handle" | `native_handle_clone()` in `shim.c` looked libcutils up, which finds nothing when the program loaded it with `dlopen()`. It now makes the copy itself; `tools/test_handle.c` fails with the old library and passes with the new one on the headset, and `q3camera` works with it |
-| 3D windows stay black | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it; see "Desktop on the GPU" in the driver table |
+| 3D windows stayed black (fixed 2026-12-29) | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it, `MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw` works; see "Desktop on the GPU" in the driver table |
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
 | Controllers connected, but 0 motion samples | Meta's library threw them away without its update file; see "Meta's tracking" in the driver table |
