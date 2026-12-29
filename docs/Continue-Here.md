@@ -29,7 +29,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 2. If a position is missing there: `/var/log/q3s/metapose.txt` shows `p=(...)`, `ctlinput.txt` the raw buttons.
 3. By hand: look at the picture while the lens slider moves, sign in to Steam, start a game. Then measure the frame rate again.
 4. SteamVR by eye: `q3svr start`, wait 30 s, look and turn the head. Then a VR game.
-5. **Colour cameras** work (60 pictures a second, 2026-12-29, "Colour cameras" in the driver table). Open: look at a picture by eye (it shows the room: ask first), and give them to Linux programs as a normal camera. The archive that has `q3camera` inside is packed but was not unpacked on a headset yet; the test used the same source, built with an extra crash report.
+5. **Colour cameras** work (60 pictures a second, 2026-12-29, "Colour cameras" in the driver table). Open: look at a picture by eye (it shows the room: ask first), and give them to Linux programs as a normal camera. The packed archive with `q3camera` inside was unpacked and tried with the command in that section.
 6. A stronger charger, a USB device.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.

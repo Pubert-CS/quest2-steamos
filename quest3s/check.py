@@ -258,7 +258,11 @@ def main():
         subprocess.run(["bash", "/opt/q3s/meta/island-inner.sh", "live"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(30)
     try:
-        good, count = run(Headset(), lambda words: print(f"\n>>> {words}", flush=True), note)
+        headset = Headset()
+        print("\n>>> Ready? Press VOLUME UP on the headset to begin", flush=True)
+        while not headset.keys():
+            time.sleep(0.05)
+        good, count = run(headset, lambda words: print(f"\n>>> {words}", flush=True), note)
         note(f"{good} of {count} worked")
     finally:
         if ours:

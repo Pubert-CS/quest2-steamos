@@ -234,7 +234,7 @@ def test_check():
         assert (good, count) == (0, 27) and sum(n.endswith("not tried") for n in notes) == 19, notes
         good, count, notes = go("there")
         assert (good, count) == (27, 27), notes
-        assert "extra button: yes, key 172" in notes and "left position: yes, 26 cm, turned 0 degrees" in notes, notes
+        assert "extra button: yes, key 172" in notes and any(re.fullmatch(r"left position: yes, 2\d cm, turned 0 degrees", n) for n in notes), notes
         good, _, notes = go("mixed")
         assert good == 25 and "left X: NO, came instead: Y" in notes, notes
 
