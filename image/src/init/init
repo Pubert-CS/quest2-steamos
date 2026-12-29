@@ -1406,6 +1406,7 @@ elif [ "$(cat /var/lib/q2/kms 2>/dev/null)" != 0 ] && ! grep -q q2_kms=0 /proc/c
   if [ -e /run/q2kms.ready ]; then KMSARG=$(cat /run/q2kms.ready); L "KMS: $(grep '^kmsd:' /var/log/q2/kmsd.txt | tr '\n' ' ' | cut -c1-400)"
   else L "KMS: not used ($(cat /run/q2kms.failed 2>/dev/null | head -c 200)) - splash framebuffer path"; fi
 fi
+[ -z "$KMSARG" ] && [ -e /etc/q3s ] && { L "Quest 3S: no picture without q2kmsd, the splash memory is somewhere else"; exit 1; }
 pkill -x qscreen 2>/dev/null; pkill -CONT -x qscreen 2>/dev/null   # (it may wait under the boot logo) stop the kernel-log console; the desktop owns the display now
 rm -f /tmp/q2glenv.done
 echo "-m $MODE $BLITARGS $KMSARG -f $SWAP" > /tmp/q2blitargs

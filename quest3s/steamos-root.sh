@@ -8,8 +8,9 @@ Q=$NR/opt/q3s; W=$NR/etc/systemd/system; mkdir -p $Q/firmware $Q/modules
 for l in $W/*.wants/q2-*; do
   case "${l##*/}" in q2-kmsd.service|q2-desktop.service|q2-klog.service|q2-shmclean.service) ;; *) rm -f "$l" ;; esac
 done
-# These two give the USB port a new function, and SteamOS's disk hangs on that cable.
-for f in q2usbpc q2pcvr; do printf '#!/bin/sh\necho "not on the Quest 3S: the disk is on the USB cable"\nexit 1\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
+# The first two give the USB port a new function, and SteamOS's disk hangs on that cable. The desktop starts the others: they
+# load Quest 2 drivers and firmware and set up its Bluetooth chip.
+for f in q2usbpc q2pcvr q2wifi q2audio q2bt q2fw; do printf '#!/bin/sh\necho "not on the Quest 3S"\nexit 1\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
 rm -f /dev/mem   # nothing may read the Quest 2's register addresses here
 
 # Nobody else may touch the link the disk is on.
