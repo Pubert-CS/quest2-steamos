@@ -138,7 +138,7 @@ A few things help a pull request get merged quickly:
 - **Don't add files that belong to Valve or Meta**, or anything with a headset's serial number or Wi-Fi details in it.
 - **Put risky features behind a setting**, so they can be switched off ([docs/SETTINGS.md](docs/SETTINGS.md)).
 
-No code? Trying a build on your headset and [reporting what happens](https://github.com/Pubert-CS/quest2-steamos/issues) helps just as much. [docs/BUILDING.md](docs/BUILDING.md) explains how to build it, and [docs/ROADMAP.md](docs/ROADMAP.md) has ideas for what to work on.
+No code? Trying a build on your headset and writing what happened in its pull request helps just as much. [docs/BUILDING.md](docs/BUILDING.md) explains how to build it, and [docs/ROADMAP.md](docs/ROADMAP.md) has ideas for what to work on.
 
 ## Credits
 
