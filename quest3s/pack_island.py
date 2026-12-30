@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs the parts of Quest OS that Meta's tracking needs on a Quest 3S. Unpack the result into /opt/q3s/meta on SteamOS's disk.
 
-  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <q3camera> <out.tar.gz>
+  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <q3camera> <q2metapose> <out.tar.gz>
 
 The firmware folder has 02_Filesystems/{Partitions,APEX} and 03_Metadata/fs_inventory in it and is only read. Needs pyelftools.
 The archive holds Meta's and Qualcomm's files: never put it in git or on a server.
@@ -86,7 +86,7 @@ def inventory(fw):
     return fs
 
 
-def main(fw, shim, host, camera, out):
+def main(fw, shim, host, camera, metapose, out):
     fs, files, elfs = inventory(fw), set(), {}
 
     def take(path):
@@ -148,7 +148,8 @@ def main(fw, shim, host, camera, out):
     for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py"), ("/q2ctlinput.py", "../image/src/island/q2ctlinput.py")):
         data[name] = open(f"{here}/{src}", "rb").read().replace(b"\r\n", b"\n")
     data["/q2/q2haptics"] = open(f"{here}/../image/prebuilt/island/q2haptics", "rb").read()
-    data["/q2metapose"] = open(f"{here}/../image/prebuilt/island/q2metapose", "rb").read()   # the one in the USB image is older and does not find the pose
+    data["/q2metapose"] = open(metapose, "rb").read()
+    assert b"/run/q2metarecenter\0" in data["/q2metapose"], f"{metapose}: not the Quest 3S build (-DQ3S)"
     data["/q2/paths"] = "".join(f"{n}={':'.join(d)}\n" for n, d in (("SYSTEM", SYSTEM), ("FIDELITY", FIDELITY), ("VENDOR", VENDOR), ("TRACKER", TRACKER))).encode()
     assert b"Q2ISLAND-BLOCKED-FW" in data["/q2/libq2island.so"] and b"syncboss packet" in data["/q2/libq2island.so"], f"{shim}: not the Quest 3S build (-DQ3S)"
     assert b"\0/system/bin/linker64\0" in data["/q2/q2islandhost"], f"{host}: wrong loader path (Git Bash changes it: set MSYS_NO_PATHCONV=1)"
@@ -184,6 +185,6 @@ def main(fw, shim, host, camera, out):
 
 if __name__ == "__main__":
     assert DENY.search("/odm/firmware/syncboss-app.bin") and DENY.search("/odm/bin/hw/hotplugd") and not DENY.search("/odm/lib64/libsyncboss.so")
-    if len(sys.argv) != 6:
+    if len(sys.argv) != 7:
         sys.exit(__doc__)
     main(*sys.argv[1:])

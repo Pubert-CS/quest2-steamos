@@ -3,7 +3,7 @@
 quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load. The port's names become 3S names.
 usage: test_quest3s.py [modules.load modules.dep [vendor_boot.img boot_q3s_ramtest.img]]
 With files of a firmware it also checks the real driver list and the ramdisk as the bootloader joins it."""
-import gzip, io, os, re, socket, struct, subprocess, sys, tarfile, tempfile, threading, zlib
+import gzip, io, math, os, re, socket, struct, subprocess, sys, tarfile, tempfile, threading, zlib
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "quest3s"))
@@ -11,6 +11,16 @@ import pack_ramtest as p
 import q3s_serve
 
 INIT = open(os.path.join(R, "quest3s", "init-ramtest"), encoding="utf-8").read()
+
+
+def unpack(d):
+    """The archive at the start of d (gzip, or zstd in the --storage images), and what follows it."""
+    if d[:4] == b"\x28\xb5\x2f\xfd":
+        import zstandard
+        z = zstandard.ZstdDecompressor().decompressobj()
+    else:
+        z = zlib.decompressobj(31)
+    return z.decompress(d), z.unused_data
 
 
 def archives(d):
@@ -31,8 +41,8 @@ def archives(d):
                     i += n
                     if i == len(d):
                         break
-        elif d[i:i + 2] == b"\x1f\x8b":
-            z = zlib.decompressobj(31); x = z.decompress(d[i:]); i = len(d) - len(z.unused_data)
+        elif d[i:i + 2] == b"\x1f\x8b" or d[i:i + 4] == b"\x28\xb5\x2f\xfd":
+            x, rest = unpack(d[i:]); i = len(d) - len(rest)
             out.append("init" if b"\0init\0" in x[100:120] or x[110:115] == b"init\0" else "gzip")
         else:
             raise AssertionError(f"no archive at {i}")
@@ -71,7 +81,8 @@ def files(img):
     ksz, rsz = struct.unpack_from("<II", img, 8)
     d = img[4096 + p.up(ksz):][:rsz].lstrip(b"\0")
     while d:
-        z = zlib.decompressobj(31); x = z.decompress(d); d = z.unused_data
+        x, d = unpack(d)
+        d = d.lstrip(b"\0")
     return {n: data for n, data, _ in p.cpio(x)}
 
 
@@ -106,6 +117,67 @@ def test_webhelper():
                 got = {n: open(os.path.join(w, n), "rb").read() for n in os.listdir(w)}
                 assert sorted(got) == ["steamwebhelper", "steamwebhelper-q3s", "steamwebhelper.sh"] and got["steamwebhelper"] == b"\x7fELF new", got.keys()
                 assert got["steamwebhelper.sh"].endswith(b'$(pwd)/steamwebhelper-q3s "$@" &> log\n') and got["steamwebhelper-q3s"].endswith(b'exec "$(dirname "$0")/steamwebhelper" "$@" $A\n')
+
+
+def test_wear():
+    """quest3s/wear.py: picking the headset up ends its sleep; a tap on the power button while it is worn, a nudge and a slow drift do not.
+    A held menu button recenters once, and putting the headset on does, once after each start of the tracking."""
+    import wear
+    q = lambda d, tilt=0: (math.cos(math.radians(d / 2)) * math.cos(math.radians(tilt / 2)), math.cos(math.radians(d / 2)) * math.sin(math.radians(tilt / 2)),
+                           math.sin(math.radians(d / 2)) * math.cos(math.radians(tilt / 2)), -math.sin(math.radians(d / 2)) * math.sin(math.radians(tilt / 2)))
+    def run(degrees, awake=()):   # one number each half second; the half seconds in which it wakes
+        w = wear.Wake()
+        return [i for i, d in enumerate(degrees) if w.step(i not in awake, q(d))]
+    desk = [0] * 30
+    assert run(desk + [4, 9, 20, 40])[:1] == [32]
+    assert run([0, 30, 60, 20] * 10) == [] and run([0, 30, 60, 20] * 10 + [0] * 30 + [40]) == [70], "worn, then put down, then picked up"
+    assert run(desk + [8] * 30) == [] and run([i / 4 for i in range(400)]) == []
+    assert run(desk + [40], awake=range(25, 28)) == [], "it was awake in between"
+
+    def center(steps):   # (seconds, menu, tracking, degrees at second t, tilt); the tenths of a second in which it recenters
+        c, n, count, out = wear.Center(), 0, 0, []
+        for seconds, menu, tracking, turned, tilt in steps:
+            for i in range(round(seconds * 10)):
+                count = count + 90 if tracking else 0
+                if c.step(menu, count, q(turned(i / 10), tilt)): out.append(n)
+                n += 1
+        return out
+    lies, worn, swung = (lambda t: .004 * math.sin(9 * t)), (lambda t: 2 * math.sin(2 * t)), (lambda t: 90 * math.sin(6 * t))
+    assert center([(60, 0, 1, lies, 0), (60, 0, 1, worn, 60), (3, 0, 1, swung, 0)]) == [], "on a desk, looking down, swung around"
+    assert center([(60, 0, 1, lies, 0), (60, 0, 1, worn, 10)]) == [625] and center([(5, 0, 1, worn, 0), (5, 0, 0, worn, 0), (60, 0, 1, worn, 0)]) == [30, 130]
+    assert center([(20, 0, 1, worn, 0), (1, 1, 1, worn, 0), (20, 0, 1, worn, 0), (5, 1, 1, worn, 0)]) == [30, 421], "held once, not at a tap"
+
+
+def test_accept():
+    """quest3s/accept.py: a right copy of the known movement passes, a swapped axis, a wrong sign and a jump do not."""
+    import accept as a, contextlib
+    base = (a.matrix((0, 1, 0), .7), [1., 1.5, -2.])
+    for t in (.2, 4.1, 13.3, 22.9):   # speed and turn rate are those of the movement
+        (r, x, v, w, local), (r2, x2, *_) = a.path(t, base), a.path(t + 1e-5, base)
+        m = a.mul(r2, a.back(r))
+        assert a.apart([(q - p) / 1e-5 for p, q in zip(x, x2)], v) < 1e-2 and a.apart([(m[2][1] - m[1][2]) / 2e-5, (m[0][2] - m[2][0]) / 2e-5, (m[1][0] - m[0][1]) / 2e-5], w) < 1e-2
+        assert a.degrees(a.rotation(a.quaternion(r)), r) < 1e-3
+    hold = (a.matrix((1, 0, 0), .6), [.01, -.03, .05])   # what the driver adds for a hand
+    def out(t, twist=lambda r, x: (r, x)):
+        r, x = twist(*a.path(t - .012, base)[:2])
+        m = a.mul(r, hold[0]); q = [i + j for i, j in zip(x, a.turned(r, hold[1]))]
+        return {"t": t + 100, "d": [{"m": [*m[0], q[0], *m[1], q[1], *m[2], q[2]], "ok": True}]}
+    times = [i / 100 for i in range(int(a.EACH * len(a.MOVES) * 100))]
+    late, worst, lost, n = a.compare([out(t) for t in times], base, 100, 0)
+    assert late == .012 and lost == 0 and all(x < .01 and y < 1e-5 for x, y in worst.values())
+    swapped = a.compare([out(t, lambda r, x: (r, [x[2] + 3, x[1], x[0] - 3])) for t in times], base, 100, 0)[1]
+    assert swapped["left and right"][1] > .2 and swapped["forward and back"][1] > .2 and swapped["up and down"][1] < .03
+    def recording(sign=1, jump=0):
+        d = b""
+        for i in range(4800):
+            t = i / 200; r, x, v, w, local = a.path(t, base); x = [x[0] + (jump if i > 3000 else 0), *x[1:]]; v = [v[0] * sign, *v[1:]]; head = bytearray(776)
+            struct.pack_into("<8d", head, 8, *a.quaternion(r), t, *local); struct.pack_into("<3d4sId3d", head, 72, *x, b"META", i, t + 5, *v)
+            d += head
+        a.bad.clear()
+        with contextlib.redirect_stdout(io.StringIO()): a.judge(d)
+        return list(a.bad)
+    assert recording() == [] and recording(sign=-1) == ["head, left/right: place follows speed"] and recording(jump=.3) == ["head: no jumps over 5 cm"]
+    a.bad.clear()
 
 
 def test_names():

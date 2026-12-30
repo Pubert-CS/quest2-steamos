@@ -35,11 +35,12 @@ for l in $W/*.wants/q3s-*; do
 done
 # The first two give the USB port a new function, and SteamOS's disk hangs on that cable. The desktop starts the others: they
 # load Quest 2 drivers and firmware and set up its Bluetooth chip.
-for f in q3susbpc q3spcvr q3swifi q3saudio q3sbt q3sfw; do printf '#!/bin/sh\necho "not on the Quest 3S"\nexit 1\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
+for f in q3susbpc q3spcvr q3swifi q3saudio q3sbt q3sfw; do printf '#!/bin/sh\necho "not on the Quest 3S"\n' > $NR/usr/bin/$f; chmod 755 $NR/usr/bin/$f; done
 mkdir -p $NR/var/lib/q3s; : > $NR/var/lib/q3s/nometabus   # the port's VR profile never lets the GPU sleep
 # SteamVR: 90 Hz, a sharper picture (the Quest 2 has 72 Hz and 65 %) and the 3S's own controllers. Who chose something else keeps it.
-# The two marks are the port's: without them its first start deletes panelscale.
-for d in vrhz=90 panelscale=80 ctlmodel=oculus_quest_plus_controller_ defaults185= defaults268=; do
+# defaults185 and defaults268 are the port's marks: without them its first start deletes panelscale. sleepnomute: a restart during
+# sleep left the sound off for good.
+for d in vrhz=90 panelscale=80 ctlmodel=oculus_quest_plus_controller_ defaults185= defaults268= sleepnomute=; do
   [ -e $NR/var/lib/q3s/${d%%=*} ] || echo ${d#*=} > $NR/var/lib/q3s/${d%%=*}
 done
 rm -f /dev/mem   # nothing may read the Quest 2's register addresses here
@@ -80,7 +81,7 @@ ExecStart=/usr/bin/agetty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color
 Restart=always
 RestartSec=1
 UNIT
-cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage
+cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage; cp /etc/q3s-wear $Q/wear
 if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb
   mkdir -p $Q/vulkan; cp /lib/libq3sdirect.so $Q/vulkan/
   cat > $Q/vulkan/q3sdirect.json <<'JSON'
@@ -113,7 +114,15 @@ ExecStart=/opt/q3s/remote
 Restart=on-failure
 RestartSec=5
 UNIT
-ln -sf ../q3s-hardware.service ../q3s-remote.service $W/multi-user.target.wants/
+cat > $W/q3s-wear.service <<'UNIT'
+[Unit]
+Description=Quest 3S: recentering, and waking when the headset is picked up
+[Service]
+ExecStart=/opt/q3s/wear
+Restart=always
+RestartSec=5
+UNIT
+ln -sf ../q3s-hardware.service ../q3s-remote.service ../q3s-wear.service $W/multi-user.target.wants/
 cp /etc/q3s-adb $Q/adb
 if grep -q q3s_storage=run /proc/cmdline; then
   cat > $W/q3s-adb.service <<'UNIT'

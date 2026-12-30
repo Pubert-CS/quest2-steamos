@@ -445,6 +445,20 @@ hands:
 	}
 }
 
+#ifdef Q3S
+// Quest 3S: recentering. Straight ahead, below the head and its height are those of the first pose, when the headset may still lie on a
+// desk. When /run/q2metarecenter appears (quest3s/wear.py) they become those of now: the head at 0, 1.6 m, 0, looking along -z.
+static double yc = 1, ys, yt[3];   // turn about up (cosine and sine of half the angle), then shift
+static void yturn(double v[3]) { double c = yc * yc - ys * ys, s = 2 * yc * ys, x = v[0]; v[0] = c * x + s * v[2]; v[2] = c * v[2] - s * x; }
+static void yturnq(double q[4]) { double w = q[0], x = q[1], y = q[2], z = q[3]; q[0] = yc * w - ys * y; q[1] = yc * x + ys * z; q[2] = yc * y + ys * w; q[3] = yc * z - ys * x; }
+static void recenter(const double q[4], const double head[3])
+{
+	double n = __builtin_sqrt(q[0] * q[0] + q[2] * q[2]), p[3] = { head[0], head[1], head[2] };
+	if (n < 0.1) return;   // upside down: there is no straight ahead
+	yc = q[0] / n; ys = -q[2] / n; yturn(p);
+	yt[0] = -p[0]; yt[1] = 1.6 - p[1]; yt[2] = -p[2];
+}
+#endif
 __attribute__((used)) int q2main(int argc, char **argv)
 {
 	if (argc < 2) return 1;
@@ -579,6 +593,16 @@ __attribute__((used)) int q2main(int argc, char **argv)
 			// standing height: the first good pose is put at 1.6 m, straight below/above the SteamVR origin
 			if (!haveoff) { off[0] = -px; off[1] = 1.6 - py; off[2] = -pz; haveoff = 1; }
 			{ double hq[4] = { nw, nx, ny, nz }, hp[3] = { px, py, pz }; ctl_update(mem, pid, tn, bts, hq, hp, off); }   // desk-251
+#ifdef Q3S
+			{
+				double q[4] = { nw, nx, ny, nz }, p[3] = { px + off[0], py + off[1], pz + off[2] }, v[3] = { vx, vy, vz }, a[3] = { aax, aay, aaz }, l[3] = { lax, lay, laz };
+				if (frames % 16 == 0 && sc(35, -100, (long)"/run/q2metarecenter", 0, 0, 0, 0) == 0) { recenter(q, p); L("recentered\n"); flushlog(1); }
+				yturnq(q); yturn(p); yturn(v); yturn(a); yturn(l);
+				nw = q[0]; nx = q[1]; ny = q[2]; nz = q[3]; vx = v[0]; vz = v[2]; aax = a[0]; aaz = a[2]; lax = l[0]; laz = l[2];
+				px = p[0] + yt[0] - off[0]; py = p[1] + yt[1] - off[1]; pz = p[2] + yt[2] - off[2];
+				for (int h = 0; h < 2; h++) if (CO[h].ok) { yturnq(CO[h].q); yturn(CO[h].p); yturn(CO[h].v); yturn(CO[h].w); for (int i = 0; i < 3; i++) CO[h].p[i] += yt[i]; }
+			}
+#endif
 			u32 s = *seq; *seq = s | 1; __atomic_thread_fence(__ATOMIC_RELEASE);
 			D[0] = nw; D[1] = nx; D[2] = ny; D[3] = nz; D[4] = tn; D[5] = lx; D[6] = ly; D[7] = lz;
 			D[8] = px + off[0]; D[9] = py + off[1]; D[10] = pz + off[2];
