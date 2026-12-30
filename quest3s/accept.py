@@ -564,7 +564,7 @@ def settings():
     model = sh(f"cat {kept}ctlmodel")
     check("plus" in model or os.path.exists(kept + "ctlstyle"), "still the 3S's controllers", model)
     if not style:
-        os.unlink(kept + "uistyle")
+        sh(f"rm -f {kept}uistyle")
     elif style != "steam":
         choose(f"uistyle {style}", int(rate))
 

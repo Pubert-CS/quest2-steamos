@@ -34,6 +34,7 @@ u=/sys/class/power_supply/usb
 bt 0; sleep 1
 # When the chip hangs, only its power off and on helps, and the driver does that only for chips it powers itself. So the first command
 # without an answer ends this program, and systemd starts it again.
-{ dmesg -W | grep -m1 -q 'Bluetooth: hci.* tx timeout'; echo "Bluetooth's chip does not answer: starting it again"; pkill -x q3sbtattach; } &
+{ dmesg -W | grep -m1 -q 'Bluetooth: hci.* tx timeout'; echo "Bluetooth's chip does not answer: starting it again"; pkill -KILL -x q3sbtattach; } &
 /usr/bin/q3sbtattach /dev/ttyHS0 8
+case $? in 0|143) exit 0;; esac   # ended on purpose (deep sleep does)
 exit 1
