@@ -2,9 +2,9 @@
 """Quest 3S: what the headset's movement says. It has no proximity sensor, but Meta's tracking always runs.
 
 Recentering, by metapose.c: straight ahead and the height were set when tracking started, maybe on a desk. So once when the headset is
-put on after that, and whenever a menu button is held for 1.2 s.
+put on after that, and whenever a menu button is held for 1.2 s or the extra button is pressed.
 Waking from the port's sleep mode (docs/SLEEP.md) when it is picked up. It has to lie still first: the power button also works while it is worn."""
-import math, os, struct, subprocess, time
+import math, os, re, struct, subprocess, time
 
 STILL, PICKED_UP = 3, 15   # degrees within 2 s
 HELD = 1.2
@@ -68,8 +68,15 @@ def read(name, size):
                 return d
 
 
+def presses(events, key=227):
+    """Whether these input events have a press of the extra button. Nothing else uses it."""
+    return any(struct.unpack_from("<HHi", events, i + 16) == (1, key, 1) for i in range(0, len(events) - 23, 24))
+
+
 def main():
     wake, center, n = Wake(), Center(), 0
+    keys_dev = [os.open("/dev/input/" + e, os.O_RDONLY | os.O_NONBLOCK) for e in
+                re.findall(r'Name="gpio-keys"[^\0]*?Handlers=[^\n]*?(event\d+)', open("/proc/bus/input/devices").read())]
     while True:
         time.sleep(.1)
         n += 1
@@ -77,8 +84,14 @@ def main():
             pose, keys = read("/dev/shm/q2pose", 104), read("/dev/shm/q2ctl", 264)
         except OSError:   # not there yet
             continue
+        extra = False
+        for d in keys_dev:
+            try:
+                extra |= presses(os.read(d, 24 * 64))
+            except BlockingIOError:
+                pass
         rotation, count = struct.unpack_from("<4d", pose, 8), struct.unpack_from("<I", pose, 100)[0] if pose[96:100] == b"META" else 0
-        if center.step(any(int(struct.unpack_from("<d", keys, 8 + 128 * h + 96)[0]) & 8 for h in (0, 1)), count, rotation):
+        if center.step(any(int(struct.unpack_from("<d", keys, 8 + 128 * h + 96)[0]) & 8 for h in (0, 1)), count, rotation) or extra:
             print("recentering", flush=True)
             open("/run/q2metarecenter", "w").close()
         if n % 5 == 0:

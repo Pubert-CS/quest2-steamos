@@ -14,6 +14,13 @@ M=/var/lib/q3s/wlan_mac.bin
 [ -s $M ] || printf 'Intf0MacAddress=00037f%s\nEND\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' ')" > $M
 cp $M /opt/q3s/firmware/wlan/qca_cld/
 
+# Bluetooth's address is in this file, and it is 00:00:00:00:5A:AD in every headset. Its own: Wi-Fi's with the last bit the other way.
+B=/opt/q3s/firmware/qca; m=$(sed -n 's/.*=00037f//p' $M)
+if [ ${#m} = 6 ] && [ "$(od -An -tx1 -j80 -N4 $B/hpnv21.bin)" = " 02 00 06 00" ]; then   # setting 2 (the address), 6 bytes, last byte first
+  cp --remove-destination $B/hpnv21.bin $B/htnv21.bin
+  printf "\\x$(printf %02x $((0x${m#????} ^ 1)))\\x$(echo $m | cut -c3-4)\\x$(echo $m | cut -c1-2)\\x7f\\x03\\x00" | dd of=$B/htnv21.bin bs=1 seek=92 conv=notrunc 2>/dev/null
+fi
+
 # Android tells the Wi-Fi driver this way that its firmware can be read now
 echo 1 > /sys/devices/platform/soc/b0000000.qcom,cnss-qca6490/fs_ready
 i=0; until [ -e /sys/class/net/wlan0 ]; do i=$((i+1)); [ $i -gt 30 ] && { echo "no wlan0"; break; }; sleep 1; done

@@ -6,6 +6,7 @@ As root on the headset, while SteamVR runs with /var/lib/q3s/stayawake:
     accept.py state     one look at everything: tracking, picture, sound, Wi-Fi, Bluetooth, services, faults
     accept.py path      known movement in all directions in, what SteamVR gives to programs out
     accept.py buttons   the same for the buttons, as a game with SteamVR's menu closed; the menu button opens and closes it
+    accept.py center    menu button held, extra button: the head is straight ahead at 1.6 m again
     accept.py sleep     power button, lying still, picked up; power button twice; then state
     accept.py wifi      Wi-Fi off and on again
     accept.py restart   SteamVR stopped and started, then state
@@ -369,7 +370,9 @@ def state():
         pass
     heads = [l["d"][0] for l in v.lines if l["d"][0]]
     check(heads and all(h["ok"] and h["result"] == 200 for h in heads), "SteamVR has the head", f"{sum(h['ok'] for h in heads)} of {len(heads)} looks valid")
-    flips = [float(x) for x in re.findall(r"\((\d+\.\d)/s\)", sh("grep flips/10s /var/log/q3s/vrlogs/vrserver-stdout.txt | tail -1"))]
+    log = "/var/log/q3s/vrlogs/vrserver-stdout.txt"
+    until(lambda: int(sh(f"grep -c flips/10s {log}") or 0) > 1, 25)   # the first 10 s have SteamVR's start in them
+    flips = [float(x) for x in re.findall(r"\((\d+\.\d)/s\)", sh(f"grep flips/10s {log} | tail -1"))]
     check(flips and min(flips) > 88, "pictures a second on the panel", str(flips))
     lit = sh("cat /sys/class/backlight/*/brightness | sort -n | tail -1")
     check(lit not in ("", "0"), "panel lit", lit)
@@ -378,7 +381,8 @@ def state():
     check(mute.endswith("no") and " 0%" not in volume, "sound on", mute + " " + "".join(volume.split("\n")[:1])[:60])
     t = time.monotonic(); steamos("timeout 8 sh -c 'head -c 384000 /dev/zero | pacat --raw --format=s16le --rate=48000 --channels=2 --latency-msec=100'"); t = time.monotonic() - t
     check(1.5 < t < 4, "sound flows (2 s of silence)", f"{t:.1f} s")
-    check("Powered: yes" in sh("timeout 5 bluetoothctl show"), "Bluetooth on")
+    bt = sh("timeout 5 bluetoothctl show")
+    check("Powered: yes" in bt and "5A:AD" not in bt and "SupportedInstances: 0x00" not in bt, "Bluetooth on, with its own address, can advertise")
     low, high, now = (float(sh(f"cat {f}") or "nan") for f in ("/var/lib/q3s/ipdcal/IPD_MIN_ADC", "/var/lib/q3s/ipdcal/IPD_MAX_ADC", "/sys/bus/i2c/drivers/ak09973/*/iio:device*/in_magn_z_raw"))
     check(min(low, high) - 200 < now < max(low, high) + 200, "lens slider", f"{now:.0f} between {low:.0f} and {high:.0f}")
     w = sh("runuser -u steamos -- env DISPLAY=:1 xwininfo -root -tree 2>/dev/null | grep 'SteamVR - Keyboard' | grep -oE '[1-9][0-9]+x[0-9]+' | head -1")
@@ -413,6 +417,31 @@ def tap(key=116, name="pmic_pwrkey"):
         for value in 1, 0:
             f.write(struct.pack("<qqHHi", 0, 0, 1, key, value) + struct.pack("<qqHHi", 0, 0, 0, 0, 0))
             time.sleep(.12)
+
+
+def center():
+    log = "/var/log/q3s/metapose.txt"
+    count = lambda: int(sh(f"grep -c recentered {log}") or 0)
+    pid = [int(p) for p in sh("pgrep -f '[q]2ctlinput.py'").split()]
+    c = mmap.mmap(os.open(CTL, os.O_RDWR), 4096)
+    for what in "menu button held", "extra button":
+        n = count()
+        if what == "extra button":
+            tap(227, "gpio-keys")
+        else:
+            for p in pid:
+                os.kill(p, signal.SIGSTOP)
+            before = c[104:112]
+            c[104:112] = struct.pack("<d", 8)
+            time.sleep(1.6)
+            c[104:112] = before
+            for p in pid:
+                os.kill(p, signal.SIGCONT)
+        time.sleep(1)
+        d = mmap.mmap(os.open(POSE, os.O_RDONLY), 4096, prot=mmap.PROT_READ)[:512]
+        q, p = struct.unpack_from("<4d", d, 8), struct.unpack_from("<3d", d, 72)
+        yaw = abs(math.degrees(2 * math.atan2(q[2], q[0])))
+        check(count() == n + 1 and min(yaw, 360 - yaw) < 1 and apart(p, (0, 1.6, 0)) < .01, f"{what}: recentered", f"{yaw:.1f} degrees, {[round(x, 3) for x in p]}, {count() - n} times")
 
 
 def sleep():
@@ -557,7 +586,7 @@ def judge(data):
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    todo = {"state": state, "path": movement, "buttons": buttons, "sleep": sleep, "wifi": wifi, "restart": restart}
+    todo = {"state": state, "path": movement, "buttons": buttons, "center": center, "sleep": sleep, "wifi": wifi, "restart": restart}
     if what == "watch":
         watch_steamvr(float(sys.argv[2]), int(sys.argv[3]))
     elif what == "record":

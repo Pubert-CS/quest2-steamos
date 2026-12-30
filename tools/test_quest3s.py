@@ -157,6 +157,8 @@ def test_wear():
     assert center([(60, 0, 1, lies, 0), (60, 0, 1, worn, 60), (3, 0, 1, swung, 0)]) == [], "on a desk, looking down, swung around"
     assert center([(60, 0, 1, lies, 0), (60, 0, 1, worn, 10)]) == [625] and center([(5, 0, 1, worn, 0), (5, 0, 0, worn, 0), (60, 0, 1, worn, 0)]) == [30, 130]
     assert center([(20, 0, 1, worn, 0), (1, 1, 1, worn, 0), (20, 0, 1, worn, 0), (5, 1, 1, worn, 0)]) == [30, 421], "held once, not at a tap"
+    event = lambda *a: struct.pack("<qqHHi", 0, 0, *a)
+    assert wear.presses(event(1, 115, 1) + event(0, 0, 0) + event(1, 227, 1)) and not wear.presses(event(1, 227, 0) + event(1, 115, 1)) and not wear.presses(b"")
 
 
 def test_accept():
