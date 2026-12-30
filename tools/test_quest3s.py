@@ -126,6 +126,7 @@ def test_apps():
     assert b"/var/lib/q3s" in a["q3sapps/settings.py"] and b"/run/user/1000/q2-set" in a["q3sapps/q3s-settings.path"]
     s = a["q3sapps/settings.py"]; root = open(R + "/quest3s/steamos-root.sh", "rb").read()
     assert b"oculus_quest2" not in s and b"MODEL={'quest':'oculus_quest_plus_q3s_'" in s and b"ctlmodel=oculus_quest_plus_q3s_ " in root and b"'ctlstyle','quest')" in s, "the 3S's own controllers, always"
+    assert b"'Quest 2'" not in a["q3sapps/questui.py"], "every name on a line"
     for n, d in a.items():
         if n.endswith(".path"): assert b"Wants=user-runtime-dir@1000.service\n[Path]" in d, n
         if n.endswith(".py"): compile(d, n, "exec")

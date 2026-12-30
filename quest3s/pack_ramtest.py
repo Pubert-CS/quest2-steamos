@@ -70,7 +70,7 @@ def rename(data):
     data = RULE.sub(lambda m: m[1] or (m[2] or b"q") + b"3s", data)
     for old, new in TEXTS:
         data = data.replace(old, new)
-    return re.sub(rb'(?m)^([^#\n]*)(?<!Meta )(?<!-q ")(Quest ?)2\b(?! CPU)', rb"\1\g<2>3S", data)
+    return re.sub(rb'(?m)^[^#\n]+', lambda m: re.sub(rb'(?<!Meta )(?<!-q ")(Quest ?)2\b(?! CPU)', rb"\g<1>3S", m[0]), data)
 
 
 def newc(name, data, mode, ino):
