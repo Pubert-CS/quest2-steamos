@@ -32,7 +32,7 @@ Updated 2026-12-30. Branch `3S`, with `main` of 2026-12-29 (`f115c61`) merged in
 
 What works and the proof for it, row by row: [Quest3S-Acceptance.md](Quest3S-Acceptance.md). `quest3s/accept.py all` repeats it without a person (from about 15 % battery).
 
-1. **Bluetooth:** advertising works. The chip hung once (2026-12-30, run `0050`); `hardware.sh` now starts it again by itself, not run on the headset yet.
+1. **Bluetooth:** advertising works. The chip hung once (2026-12-30, run `0050`); `hardware.sh` now starts it again by itself, not run on the headset yet. Likely cause, not proven: the serial port to the chip sleeps 150 ms after the last byte (`msm_geni_serial`) and loses late answers. To try: switch Bluetooth off and on 60 times with `power/control` of `994000.qcom,qup_uart` on `auto`, then on `on`; if `on` helps, set it in `hardware.sh`. The commits after `f537f21` are local until this has run.
 2. The Quest-style menu needs `python-cairo`, which SteamOS does not have (the same on the Quest 2); without it SteamVR's own menu stays. 72 and 90 Hz chosen as the settings page does it: works. Never tried on the 3S: SSH (needs a key of the owner), Discover, the "+" desktop.
 3. After the tests: `rm /var/lib/q3s/stayawake` on SteamOS's disk (it keeps the picture on with nobody wearing the headset).
 4. With a person: pick it up while it sleeps, hold the menu button to recenter, look at the picture while the lens slider moves, sign in to Steam, start a game, pair something with Bluetooth, a USB device, a stronger charger. `accept.py record 120 FILE` during it, then `accept.py judge FILE`.
