@@ -10,6 +10,7 @@ As root on the headset, while SteamVR runs with /var/lib/q3s/stayawake:
     accept.py center    menu button held, extra button: the head is straight ahead at 1.6 m again
     accept.py sleep     power button, lying still, picked up; power button twice; then state
     accept.py wifi      Wi-Fi off and on again
+    accept.py bluetooth Bluetooth off and on 60 times; its chip loses power and is started again
     accept.py restart   SteamVR stopped and started, then state
     accept.py all       all of them
     accept.py record SECONDS FILE   writes real movement down;   accept.py judge FILE   looks for jumps, gaps and wrong axes in it
@@ -516,6 +517,24 @@ def wifi():
         check(gone and t is not None, f"Wi-Fi: {off[6:]}, then on", f"answers after {time.monotonic() - begin:.0f} s")
 
 
+def bluetooth(times=60):
+    """Off and on again as often as Steam does it, and a chip that does not answer any more: its power is cut under the driver."""
+    on = lambda: "Powered: yes" in sh("timeout 5 bluetoothctl show")
+    lost = lambda: sh("dmesg").count("tx timeout")
+    before, good = lost(), 0
+    for _ in range(times):
+        sh("timeout 8 bluetoothctl power off"); sh("timeout 8 bluetoothctl power on")
+        good += until(on, 5) is not None
+    check(good == times and lost() == before, "Bluetooth off and on again", f"{good} of {times} times, {lost() - before} commands without an answer")
+    sh('for r in /sys/class/rfkill/*; do [ "$(cat $r/name)" != bt_power ] || echo 1 > $r/soft; done')
+    begin = time.monotonic()
+    sh("timeout 8 bluetoothctl power off")
+    gone = until(lambda: not on(), 30)
+    t = until(on, 120, 2)
+    check(gone is not None and t is not None, "Bluetooth's chip hangs: it is started again", f"on after {time.monotonic() - begin:.0f} s")
+    check(online(), "Wi-Fi stays (the same chip)")
+
+
 def restart():
     sh("q3svr stop", 60)
     t = until(lambda: sh("q3svr status") != "running", 40)
@@ -614,7 +633,7 @@ def judge(data):
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    todo = {"state": state, "path": movement, "buttons": buttons, "vibrate": vibrate, "center": center, "sleep": sleep, "wifi": wifi, "restart": restart}
+    todo = {"state": state, "path": movement, "buttons": buttons, "vibrate": vibrate, "center": center, "sleep": sleep, "wifi": wifi, "bluetooth": bluetooth, "restart": restart}
     if what == "watch":
         watch_steamvr(float(sys.argv[2]), int(sys.argv[3]))
     elif what == "record":

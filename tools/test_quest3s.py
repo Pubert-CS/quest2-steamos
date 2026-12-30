@@ -134,6 +134,21 @@ def test_apps():
     for u in re.search(rb"for u in (q3s-panel[^;]*);", init)[1].split(): assert b"q3sapps/" + u in [n.encode() for n in a], u
 
 
+def test_bluetooth():
+    """quest3s/hardware.sh: a command the chip does not answer ends the attach program with an error, so that systemd starts both again."""
+    s = open(R + "/quest3s/hardware.sh", encoding="utf-8").read().replace("\r\n", "\n")
+    end = s[s.index("bt 0; sleep 1\n"):].replace("/usr/bin/q3sbtattach /dev/ttyHS0 8", "sh -c 'echo $$ > pid; exec sleep 25'")
+    assert "exec sleep 25" in end and "pkill -x q3sbtattach" in end
+    for line, ends in ("Bluetooth: hci0: command 0x1003 tx timeout", True), ("Bluetooth: hci0: QCA setup on UART is completed", False):
+        fake = 'bt() { :; }; pkill() { kill $(cat pid); }; dmesg() { sleep 1; echo "[ 9.1] %s"; sleep 1; echo "[ 9.2] more"; }\n' % line
+        if not ends: fake = fake.replace("kill $(cat pid)", "echo ended >> killed").replace("sleep 1; echo \"[ 9.2]", "sleep 60; echo \"[ 9.2]")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            r = subprocess.Popen(["sh", "-c", fake + end], cwd=d, stdout=subprocess.PIPE, text=True)
+            try: out = r.communicate(timeout=12)[0]
+            except subprocess.TimeoutExpired: out = None; r.kill()
+            assert (r.returncode == 1 and "starting it again" in out) if ends else (out is None and not os.path.exists(d + "/killed")), (line, out, r.returncode)
+
+
 def test_wear():
     """quest3s/wear.py: picking the headset up ends its sleep; a tap on the power button while it is worn, a nudge and a slow drift do not.
     A held menu button recenters once, and putting the headset on does, once after each start of the tracking."""

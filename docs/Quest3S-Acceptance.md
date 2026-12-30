@@ -19,7 +19,7 @@ python tools/q3s_adb.py shell 'python3 -B /home/steamos/accept.py all'
 python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 ```
 
-`state`, `path`, `buttons`, `vibrate`, `center`, `sleep`, `wifi` and `restart` run one part. The headset lies on a table meanwhile. From about 15 % battery.
+`state`, `path`, `buttons`, `vibrate`, `center`, `sleep`, `wifi`, `bluetooth` and `restart` run one part. The headset lies on a table meanwhile. From about 15 % battery.
 
 ## Start and end
 
@@ -53,13 +53,14 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | Menu button of each controller | Works | Opens and closes SteamVR's menu |
 | Real buttons | Works | All pressed by a person in `/opt/q3s/check` |
 | Touch Plus models | Works | SteamVR uses the 3S's models; the Quest 2 keeps the ringed ones (`tools/test_quest3s.py` checks both) |
-| Vibration | Works | Felt in both by a person |
+| Vibration | Works | Felt in both by a person in `/opt/q3s/check`. From a SteamVR program: open, the controllers were asleep in every run (`accept.py vibrate`) |
 
 ## Picture
 
 | What | State | Evidence |
 | --- | --- | --- |
 | Pictures a second in SteamVR | Works | 90.0, none replaced, no buffer missing |
+| 72 Hz and back to 90, chosen as the settings page does it | Works | 72.0 and 90.0, none replaced. The choice never arrived before: its watcher started too early. The page offers only rates the screen has. 72 to 120 were measured on the desktop, without SteamVR; 120 in SteamVR is open |
 | Left and right eye | Works | Left on the lower half; `rotate 270`, text upright through both lenses |
 | Sharp and straight while the lens slider moves | By a person | The slider's sensor moves the picture; nobody has judged it since the last change |
 | Delete key of the VR keyboard | Works | Its window has the right size (1281x419); clicked with the beam |
@@ -71,7 +72,10 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | Speakers | Works | Heard. At most 10 % loud on purpose |
 | Microphones | Not there | Their power belongs to a TrustZone app that does not load outside Quest OS |
 | Wi-Fi, off and on again | Works | Answers 1 to 5 s later |
-| Bluetooth | Partly | On, own address, finds devices. Nothing paired yet |
+| Bluetooth on, finds devices | Works | Own address; finds devices with Wi-Fi on |
+| Steam's sign-in by phone can be found | Works | The advertisement is accepted. Before, it was refused and Steam switched Bluetooth off and on every 20 s |
+| Bluetooth stays on | Open | **The chip hung once on 2026-12-30 and stayed off until the restart.** `hardware.sh` now starts it again; tried with made-up messages on the PC only. `accept.py bluetooth` is the test for the headset |
+| Pairing | By a person | Nothing paired yet |
 
 ## Sleep and waking
 
@@ -95,6 +99,10 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 
 | What | State | Why |
 | --- | --- | --- |
+| Quest-style menu | Open | Switching to it and back works, but it needs `python-cairo`, which SteamOS does not have (the same on the Quest 2). Without it SteamVR's own menu stays |
+| Controllers keep the 3S's look with either menu | Open | Steam's menu style used to switch to the Steam Frame's controllers. Repaired, checked on the PC only |
+| Discover (programs), the "+" desktop, Android apps | Open | Never tried on the 3S |
+| SSH | Open | Needs a key of the owner in `/var/lib/q3s/authorized_keys` |
 | Signing in, a game of one's own | By a person | Needs the owner's password |
 | PC VR | Not there | Off by default on the Quest 2 too; not set up for the 3S |
 | Passthrough, hand tracking | Not there | Not on the Quest 2 either |
