@@ -5,7 +5,7 @@
 # everything, then stops them all.  Never writes to a stock partition; never runs Meta's init scripts or fw_init.
 set -u
 MODE=${1:-test}   # desk-247: "live" = keep Meta's tracker running and feed SteamVR (no time limit); "test" = 75 s test
-R=/run/q2island/root; O=/var/log/q2/island; Q=/usr/share/q2vr/island; RUN=/run/q2island
+R=/run/q2island/root; O=/var/log/q2/island; Q=/usr/share/q2vr/island; RUN=/run/q2island; RETRY=/run/q2island-retry; METAPOSE=/var/log/q2/metapose.txt
 log() { echo "$(date +%T.%3N) $*" | tee -a $O/run.txt; }
 PIDS=""
 stop_all() {
@@ -289,6 +289,59 @@ PYSHM
     tar -czf /var/log/q2/island_live.bin -C $O $(cd $O && ls -d snap* run.txt standins.log logcat-controllers.txt sensors.log controllercal-list.txt 2>/dev/null) 2>/dev/null   # exported by Ctrl+Alt+U while live
 }
 nows() { cut -d. -f1 /proc/uptime; }   # desk-251g: seconds since boot (the wall clock jumps when network time arrives)
+# desk-430: no live head pose at startup or a pose bridge that dies/stops reporting later (not stillness: Meta's
+# state timestamps and q2metapose's status must stay fresh) = no tracking at all (ours is paused): the wrapper
+# retries a live start once; the retry must time out too instead of running without a limit.
+check_no_pose() {
+  [ "$MODE" = live ] || return 1
+  [ -e "$RUN/stop" ] && return 1
+  local now line tag age_raw age_v age_i age_frac age_neg age states good=""
+  now=$(nows)
+  if [ -n "${MP:-}" ] && kill -0 "$MP" 2>/dev/null; then
+    # Last q2metapose head status (t+...s; controller sub-lines may follow it).
+    line=$(tail -c 16384 "$METAPOSE" 2>/dev/null | grep '^t+' | tail -n 1)
+    case "$line" in
+      "t+"*"s: newest state at"*)
+        tag=${line#t+}; tag=${tag%%s:*}; tag=${tag%%.*}
+        age_raw=${line#*age }; age_raw=${age_raw%% ms,*}
+        states=${line#*new states/5s }; states=${states%% *}
+        case "$tag" in ''|*[!0-9]*) tag="";; esac
+        case "$states" in ''|*[!0-9]*) states=0;; esac
+        # Producer logs signed ms: a slightly future state (within its 20 ms clamp) can be negative.
+        case "$age_raw" in
+          -*) age_neg=1; age_v=${age_raw#-};;
+          +*) age_neg=0; age_v=${age_raw#+};;
+          *) age_neg=0; age_v=$age_raw;;
+        esac
+        case "$age_v" in
+          ''|.|*[!0-9.]*|*.*.*) age=999999;;
+          *.*)
+            age_i=${age_v%%.*}; age_frac=${age_v#*.}; [ -n "$age_i" ] || age_i=0
+            if [ "$age_neg" = 1 ]; then
+              case "$age_frac" in *[1-9]*) age_i=$(( age_i + 1 ));; esac   # floor: -20.5 is beyond -20 ms
+              age=$(( -age_i ))
+            else age=$age_i; fi ;;
+          *) if [ "$age_neg" = 1 ]; then age=$(( -age_v )); else age=$age_v; fi ;;
+        esac
+        if [ -n "$tag" ] && [ "$states" -gt 0 ] && [ "$age" -le 3000 ] && [ "$age" -ge -20 ]; then good=$tag; fi ;;
+    esac
+    # Status progression is watched on the shell's own clock, not compared with t+: q2metapose uses CLOCK_MONOTONIC, /proc/uptime
+    # includes suspend.  One bad status (after sleep, a stall) is no loss: only 12 s without a good new one.
+    if [ -n "$good" ] && [ "${POSE_TAG:-}" != "$good" ]; then POSE_TAG=$good; POSE_SEEN=$now; POSE_RESUME_TAG=
+    elif [ -n "${POSE_LAST_NOW:-}" ] && [ -n "${POSE_TAG:-}" ] && [ $(( now - POSE_LAST_NOW )) -gt 3 ] && [ "${POSE_RESUME_TAG:-}" != "$POSE_TAG" ]; then
+      POSE_SEEN=$now; POSE_RESUME_TAG=$POSE_TAG   # the clock jumped (sleep, a long snapshot): once more 12 s
+    fi
+    POSE_LAST_NOW=$now
+    [ -n "${POSE_SEEN:-}" ] && [ $(( now - POSE_SEEN )) -le 12 ] && return 1
+  fi
+  [ $(( now - T0 )) -ge 60 ] || return 1
+  # it worked and then stopped: a restart ends tracking for half a minute, so only with /var/lib/q2/trackrecover until that is proven
+  [ -n "${POSE_SEEN:-}" ] && [ ! -e "${RECOVER:-/var/lib/q2/trackrecover}" ] && return 1
+  if [ -e "$RETRY" ]; then log "no head pose from Meta's tracker after 60 s on the retry - stopping"
+  else touch "$RETRY"; log "no head pose from Meta's tracker after 60 s - starting it once more"; fi
+  touch "$RUN/crashed"
+  return 0
+}
 T0=$(nows); snap=0; CTLT=""; csnap=0; AGAIN=0; AGAINT=0
 # desk-247: hand Meta's head pose to the SteamVR driver (/dev/shm/q2pose) - reads the tracker's memory, writes nothing to it
 $Q/q2metapose $(cat $RUN/tracking.pid) > /dev/null 2>&1 & MP=$!; PIDS="$PIDS $MP"; log "started q2metapose (pid $MP): Meta head + controller poses -> SteamVR"
@@ -347,15 +400,16 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
     CTLLOGGED=1; sleep 1; grep -a -E "controller connected|onStatus|callback" $O/standins.log | tail -n 4 | while IFS= read -r l; do log "  stand-in: $l"; done; fi
   for n in servicemanager hwservicemanager telemetryhal allocator sensors cameramux mrsystem standins tracking fidelity iad; do
     [ -f $RUN/$n.pid ] || continue
-    alive $n || { [ -f $RUN/$n.dead ] || { touch $RUN/$n.dead; log "$n EXITED: $(tail -n 6 $O/$n.log | tr '\n' ' ')"; }; }
+    alive $n || { [ -f $RUN/$n.dead ] || { touch $RUN/$n.dead
+      # The child is already gone. Preserve its exit status before cleanup.
+      rc=0
+      wait "$(cat "$RUN/$n.pid")" 2>/dev/null || rc=$?
+      log "$n EXITED: status=$rc $(tail -n 6 $O/$n.log | tr '\n' ' ')"; }; }
   done
   v=$(grep -h "must be in VINTF manifest" $O/*.log 2>/dev/null | head -2 | tr '\n' ' ')
   [ -n "$v" ] && { log "a HAL this test runs was hidden from the manifest by mistake - ending the test: $v"; sleep 2; break; }
   [ -f $RUN/sensors.dead ] && { log "sensors service stopped - ending the test early"; touch $RUN/crashed; sleep 3; break; }
-  # desk-430: no head pose from Meta's tracker 60 s after its start = no tracking at all (ours is paused): start everything
-  # once more (q2island).  desk-251d had this for a start with the controllers listed, which desk-251e ended.
-  if [ "$MODE" = live ] && [ ! -e /run/q2island-retry ] && [ $(( $(nows) - T0 )) -ge 60 ] && ! grep -q "newest state at" /var/log/q2/metapose.txt 2>/dev/null; then
-    log "no head pose from Meta's tracker after 60 s - starting it once more"; touch /run/q2island-retry $RUN/crashed; sleep 1; break; fi
+  if check_no_pose; then sleep 1; break; fi
   # desk-240: no point waiting out the full time once Meta's tracker has stopped - end the test now
   if [ -f $RUN/tracking.dead ]; then log "tracker stopped - ending the test early"; touch $RUN/crashed; sleep 3; break; fi
   el=$(( $(nows) - T0 ))

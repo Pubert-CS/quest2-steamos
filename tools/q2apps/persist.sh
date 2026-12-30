@@ -7,7 +7,7 @@ U=/var/lib/overlays/etc/upper/systemd/system; M=/run/q2lower
 mkdir -p $M; mount --bind / $M; trap 'umount $M; rmdir $M' EXIT
 L=$M/etc/systemd/system
 cd "$U"
-for f in q2-apk.path q2-apk.service q2-cable-watch.service q2-deskidle.service q2-keys.service q2-panel.service q2-scanout.service q2-settings.path \
+for f in q2-apk.path q2-apk.service q2-bootanim.service q2-cable-watch.service q2-deskidle.service q2-keys.service q2-panel.service q2-scanout.service q2-settings.path \
          q2-settings.service q2-steamguard.service q2-touch-tools.service q2-buttons.service.d q2-desktop.service.d \
          q2-island.service.d q2-vr.service.d; do
   [ -e "$f" ] || continue

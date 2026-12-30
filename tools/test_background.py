@@ -158,7 +158,8 @@ def run(sizes, used, minutes, change=None):
     def in_use(): looks.append(clock[0]); return set(used)
     import types
     P = types.SimpleNamespace(isfile=lambda f: f in files, getsize=lambda f: files[f])
-    fake = types.SimpleNamespace(path=P, stat=lambda f: types.SimpleNamespace(st_blocks=files[f] // 512), remove=lambda f: files.pop(f), devnull=os.devnull)
+    fake = types.SimpleNamespace(path=P, stat=lambda f: types.SimpleNamespace(st_blocks=files[f] // 512), remove=lambda f: files.pop(f), devnull=os.devnull,
+                                 sched_setscheduler=lambda *a: None, sched_param=lambda n: n, SCHED_IDLE=5)
     ns.update(os=fake, glob=types.SimpleNamespace(glob=lambda p: list(files)), time=types.SimpleNamespace(sleep=sleep, strftime=lambda f: ''), in_use=in_use)
     try: exec(code, ns)
     except Done: pass

@@ -88,6 +88,8 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `noworkerpin` | off | Let the kernel's helper threads (disk checksums, writing, freeing memory) run on the compositor's cores 6 and 7 too, and the GPU's "done" messages on slow cores. Restart to apply |
 | `nontsync` | off | Don't load `ntsync` (threads of Windows games wait in the kernel instead of through `wineserver`, since desk-451). Restart to apply. For one game: launch options `PROTON_NO_NTSYNC=1 %command%` |
 | `novrmem` | off | Give SteamVR's programs their 256 MB upload buffers back (over 1 GB in total). Restart SteamVR to apply |
+| `posewait` | off | SteamVR starts only once Meta's tracker gives positions, after 80 s at the latest. Every start takes that much longer. Restart to apply |
+| `trackrecover` | off | If Meta's tracker worked and then gave nothing for 12 s, start it again (once until reboot; tracking is gone for about half a minute). A tracker that gives nothing in its first 60 s is always started once more. Read live |
 | `nosemwake` | off | Look for finished pictures of other programs 4000 times a second, as before desk-452, instead of being woken up. Restart SteamVR and Steam to apply |
 | `rpmerge`       | off     | Merge the compositor's one-draw render passes (from Quest1-SteamOS). Leave it off with KGSL: it made frames much slower |
 | `deskres` (`WxH`) | `1280x720` | Resolution of the desktop view ("+" in Steam) |

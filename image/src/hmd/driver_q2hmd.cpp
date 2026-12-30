@@ -191,6 +191,11 @@ public:
 // ---- head rotation from q2headtrack: /dev/shm/q2pose = seq u32 (seqlock), then at +8: qw qx qy qz t wx wy wz (doubles)
 static volatile uint32_t *g_pose;
 static double g_meta_pos[3], g_meta_vel[3], g_meta_age; static bool g_meta_ok;   // desk-247: position from Meta's tracker (fresh this sample)
+// Tracking frame epoch for room calibration: the raw driver frame is the Meta tracker's first good pose put at
+// (0, 1.6, 0), or the 3DoF fallback's fixed (0, 1.6, 0).  A new pose source, a restarted Meta stream, or the fallback
+// replacing Meta changes the meaning of calibrated room coordinates, so the calibration session token must change too.
+static uint32_t g_track_epoch = 1;
+static int g_track_source = 0;                 // 0 no pose yet, 1 Meta 6DoF (q2metapose), 2 own 3DoF (q2headtrack)
 // desk-251: Meta's controller poses (q2metapose), copied inside the same seqlock: per hand at +256 / +384:
 // u32 'MCTL', u32 counter, f64 time, qw qx qy qz, px py pz, vx vy vz, wx wy wz (world)
 static double g_mctl[2][14]; static bool g_mctl_ok[2];
@@ -212,14 +217,16 @@ static bool read_pose(double o[8])
 	// straight ahead for that sample: a flash of a wrongly oriented frame now and then)
 	// desk-247: q2metapose (Meta's own tracker) also writes position: +72 px py pz, +96 'META', +104 update time
 	static double last[8]; static bool have;
+	static bool meta_ctr_have; static uint32_t meta_ctr_last;
 	for (int k = 0; k < 20000; k++) {
 		uint32_t s0 = __atomic_load_n(g_pose, __ATOMIC_ACQUIRE);
 		if (s0 & 1) continue;
 		volatile double *d = (volatile double *)((volatile char *)g_pose + 8);
-		double t[8], mp[3], mv[3], mt; uint32_t mg;
+		double t[8], mp[3], mv[3], mt; uint32_t mg, mc;
 		for (int i = 0; i < 8; i++) t[i] = d[i];
 		for (int i = 0; i < 3; i++) { mp[i] = d[8 + i]; mv[i] = d[13 + i]; }   // +72 position, +112 velocity
 		mg = *(volatile uint32_t *)((volatile char *)g_pose + 96); mt = *(volatile double *)((volatile char *)g_pose + 104);
+		mc = *(volatile uint32_t *)((volatile char *)g_pose + 100);
 		uint32_t cm[2]; double cv[2][14];
 		for (int h = 0; h < 2; h++) {
 			volatile char *b = (volatile char *)g_pose + 256 + 128 * h;
@@ -231,14 +238,23 @@ static bool read_pose(double o[8])
 			if (!s0) break;
 			for (int i = 0; i < 8; i++) o[i] = last[i] = t[i];
 			g_meta_ok = false; g_mctl_ok[0] = g_mctl_ok[1] = false;
+			bool meta_reset = false;
 			if (mg == 0x4154454d) {
 				q2ts n; clock_gettime(1 /*CLOCK_MONOTONIC*/, &n);
 				double age = (n.tv_sec + n.tv_nsec * 1e-9) - mt;
 				if (age > -0.1 && age < 0.3) {
+					// q2metapose's update counter (+100) restarts at 1 when the pose bridge restarts, which also puts
+					// its first good pose at the raw origin again: a new tracking frame for any calibrated room.
+					if (meta_ctr_have && mc < meta_ctr_last) meta_reset = true;
+					meta_ctr_last = mc; meta_ctr_have = true;
 					for (int i = 0; i < 3; i++) { g_meta_pos[i] = mp[i]; g_meta_vel[i] = mv[i]; } g_meta_age = age; g_meta_ok = true;
 					for (int h = 0; h < 2; h++) if (cm[h] == 0x4c54434d) { for (int i = 0; i < 14; i++) g_mctl[h][i] = cv[h][i]; g_mctl_ok[h] = true; }
 				}
 			}
+			if (!g_meta_ok) meta_ctr_have = false;
+			if (meta_reset) g_track_epoch++;
+			int src = g_meta_ok ? 1 : 2;
+			if (src != g_track_source) { g_track_source = src; g_track_epoch++; }
 			have = true; return true;
 		}
 	}
@@ -480,7 +496,7 @@ static bool read_ctl(int slot, double o[16])
 		for (int i = 0; i < 16; i++) t[i] = d[i];
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
 		if (__atomic_load_n(g_ctl, __ATOMIC_ACQUIRE) == s0) {
-			if (t[0] <= 0) break;
+			if (t[0] <= 0) { have[slot] = false; return false; }      // slot cleared: the hand is gone (not a failed read)
 			for (int i = 0; i < 16; i++) o[i] = last[slot][i] = t[i];
 			have[slot] = true; return true;
 		}
@@ -608,6 +624,7 @@ static float ctl_val(const char *c, const CtlIn &d, bool *scalar)
 	if (is("bc") || is("bv")) return (d.btn >> 1) & 1;
 	if (is("bt")) return (d.touch & 2) || (d.btn & 2);
 	if (is("sysc") || is("syst") || is("sysv")) return (d.btn >> 3) & 1;
+	if (is("mn")) return (d.btn >> 4) & 1;             // left Menu, for games
 	if (is("tv")) { *scalar = true; return (float)d.trig; }
 	if (is("tc")) return d.trig > 0.7;
 	if (is("tt")) return (d.touch & 8) || d.trig > 0.05;
@@ -632,6 +649,13 @@ static bool pcstream()
 {
 	static int n; static bool on;
 	if (n++ % 200 == 0) { int fd = open("/dev/shm/q2pcvr.on", 0); if (fd >= 0) close(fd); on = fd >= 0; }   // about 5 times a second
+	return on;
+}
+// An Android game is running: the left Menu button is the game's (as on Meta's system), the right Oculus one opens the menu
+static bool apkgame()
+{
+	static int n; static bool on;
+	if (n++ % 400 == 0) { int fd = open("/sys/fs/cgroup/system.slice/q2-apk-game.service", 0); if (fd >= 0) close(fd); on = fd >= 0; }
 	return on;
 }
 static double g_rightsys;                                 // right menu/Oculus state, mirrored to the left (oculus_touch)
@@ -693,6 +717,9 @@ public:
 			if (e == VRInputError_None) { for (int k = 0; k < 6; k++) code[nc][k] = cd[k]; last[nc] = -9; nc++; }
 		}
 		if (g_input && g_input->CreateHapticComponent(c, "/output/haptic", &hapt) != VRInputError_None) hapt = 0;
+		// the Frame's left Menu button ("view"): SteamVR maps a Touch game's left Menu to it
+		if (!slot && !g_sysmirror && nc < NC && g_input && g_input->CreateBooleanComponent(c, "/input/view/click", &ch[nc]) == VRInputError_None)
+			{ code[nc][0] = 'm'; code[nc][1] = 'n'; code[nc][2] = 0; last[nc] = -9; nc++; }
 		// driver-from-head: rotX(60) * inverse(openxr_grip) for the Quest models; openxr_grip = rotX(20.6), (+-0.007, -0.0018, 0.102)
 		bool questModel = true; { const char *a = model, *b = "oculus_quest"; while (*b) if (*a++ != *b++) { questModel = false; break; } }
 		if (questModel) {
@@ -743,9 +770,13 @@ public:
 	void Update(const double qh[4], const double hp[3])
 	{
 		if (id == k_unTrackedDeviceIndexInvalid) return;
+		// A controller that lies still sends only 2 packets a second (measured: 22 to 25 in 10 s), a held trigger included: buttons count for 2 s.
+		// A cleared slot (the hand is gone) lets go at once.
+		enum { CTL_STALE_TICKS = 1000 };
 		double o[16]; bool have = read_ctl(slot, o);
-		if (have && o[0] != lastcnt) { lastcnt = o[0]; stale = 0; } else if (stale < 100000) stale++;
-		bool btn = have && stale < 1000;                   // buttons fresh within 2 s (a failed read reuses the last data)
+		if (have && o[0] != lastcnt) { lastcnt = o[0]; stale = 0; }
+		else { if (!have) lastcnt = -1; if (stale < 100000) stale++; }   // cleared slot: next packet is fresh even if its count restarts
+		bool btn = have && stale < CTL_STALE_TICKS;         // controller data fresh within 2 s
 		double m[14]; bool meta;
 		{ Lock lk(&g_poselock); meta = g_mctl_ok[slot]; for (int i = 0; i < 14; i++) m[i] = g_mctl[slot][i]; }   // desk-251: pose from Meta's tracker (q2metapose)
 		// desk-397: a benchmark (tools/q2laserbench.py) can take the right hand over even while the real controller is
@@ -906,6 +937,7 @@ public:
 		} else {
 			pos[0] = hp[0]; pos[1] = hp[1] - 0.5; pos[2] = hp[2];
 		}
+		if (!slot) { in.btn = (in.btn & ~16u) | ((in.btn & 8u) << 1); if (apkgame()) in.btn &= ~8u; }
 		if (pcstream()) in.btn &= ~8u;                     // desk-442: q2vrdash does the menu buttons then
 		if (slot == 1) g_rightsys = (in.btn >> 3) & 1;
 		else if (g_sysmirror && g_rightsys) in.btn |= 8;    // Touch dashboard bindings only bind the left system button
@@ -955,6 +987,262 @@ static int ipd_file()
 	int v = 0; for (long i = 0; i < n && b[i] >= '0' && b[i] <= '9'; i++) v = v * 10 + (b[i] - '0');
 	return v >= 50 && v <= 80 ? v : 0;
 }
+// ---- experimental q2room calibration / SteamVR Chaperone (NOT Meta Guardian) --------------------------------
+// GATED OUT OF PRODUCTION AT COMPILE TIME. Enable only for validation builds with
+// -DQ2HMD_EXPERIMENTAL_ROOM_CALIBRATION=1; no runtime file or environment switch can enable it.
+// Not production-safe yet: review found inconsistent standing/setup transforms, an unverified floor, no trustworthy
+// calibration producer and missed relocalisation. Production builds compile out the q2room reader, writer, session
+// interface, polling and geometry publication; they publish no driver-provided Chaperone property, leave ordinary
+// SteamVR-native room setup available, and log honest uncalibrated status.
+#ifndef Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
+#define Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION 0
+#endif
+#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
+// A driver-provided Chaperone is only honest when it describes a calibrated room in the current tracking frame.
+// This driver does not invent walls or a play area: without a valid current-session calibration it sets no
+// Prop_DriverProvidedChaperoneJson_String, leaving SteamVR's own room setup available, and logs "uncalibrated".
+//
+// Interface (all in /dev/shm, so a calibration never survives a reboot):
+//   driver publishes /dev/shm/q2room.session (read-only for calibration tools):
+//     q2room_session 1
+//     session <16 lowercase hex>
+//     source <none|meta6dof|fallback3dof>
+//     epoch <u32>
+//     end
+//   The session token is derived from this driver run and rotated whenever the tracking frame changes (tracking
+//   source switch or q2metapose stream restart).  Only source meta6dof (Meta's 6DoF tracker, q2metapose's first good
+//   pose put at raw (0,1.6,0)) has positional tracking for a room-scale boundary; the 3DoF fallback has none.
+//
+//   calibration input /dev/shm/q2room (written atomically by a calibration producer in the current session):
+//     q2room 1
+//     session <token copied from /dev/shm/q2room.session>
+//     center <cx> <cz>       # room rectangle centre, raw tracking x/z, metres
+//     size <width> <depth>   # calibrated rectangular wall footprint, metres (0.5..30 each)
+//     yaw_deg <degrees>      # rotation of the rectangle in raw tracking frame, -180..180, right-handed about +Y
+//     floor <y>              # raw tracking y of the calibrated floor, -2.0..1.2 m
+//     height <h>             # wall height above the floor, 0.5..10 m
+//     end
+//   The rectangle is rotated into raw coordinates by the driver (R_y(yaw): x' = cos*x + sin*z, z' = -sin*x + cos*z),
+//   so setup_standing2 stays yaw 0 while collision_bounds are the four vertical wall quads around the calibrated room
+//   relative to its centre.  Standing keeps the floor at calibrated y; seated keeps the existing 1.6 m eye-height
+//   relation so seated mode is unchanged.  The driver never claims the boundary is Meta's Guardian.
+static const char *const k_room_calib_path = "/dev/shm/q2room";
+static const char *const k_room_session_path = "/dev/shm/q2room.session";
+struct Q2RoomCalib { char session[17]; double cx, cz, width, depth, yaw_deg, floor_y, height; };
+static uint64_t g_room_seed; static bool g_room_seeded;
+static volatile uint8_t *g_room_session_map;
+static uint64_t room_mix64(uint64_t z)
+{
+	z += 0x9e3779b97f4a7c15ull;
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+	return z ^ (z >> 31);
+}
+static void room_hex16(uint64_t v, char out[17])
+{
+	static const char h[] = "0123456789abcdef";
+	for (int i = 15; i >= 0; i--) { out[i] = h[v & 15]; v >>= 4; }
+	out[16] = 0;
+}
+static bool room_prefix(const char *s, const char *pre, const char **rest)
+{
+	while (*pre) if (*s++ != *pre++) return false;
+	*rest = s; return true;
+}
+static bool room_num(const char *&p, const char *e, double *out)
+{
+	while (p < e && (*p == ' ' || *p == '\t')) p++;
+	if (p >= e) return false;
+	double sg = 1; if (*p == '-') { sg = -1; p++; }
+	if (p >= e || *p < '0' || *p > '9') return false;
+	double v = 0; int nd = 0;
+	while (p < e && *p >= '0' && *p <= '9') { if (++nd > 12) return false; v = v * 10 + (*p - '0'); p++; }
+	if (p < e && *p == '.') {
+		p++; int nf = 0; double sc = 0.1;
+		while (p < e && *p >= '0' && *p <= '9') { if (++nf > 9) return false; v += (*p - '0') * sc; sc *= 0.1; p++; }
+		if (!nf) return false;
+	}
+	v *= sg;
+	if (!(v == v) || v > 1e9 || v < -1e9) return false;
+	*out = v; return true;
+}
+static bool room_tail(const char *p, const char *e)
+{
+	while (p < e && (*p == ' ' || *p == '\t')) p++;
+	return p >= e;
+}
+static bool room_num_line(const char *line, const char *key, double *a, double *b, int n)
+{
+	const char *p; if (!room_prefix(line, key, &p)) return false;
+	const char *e = line; while (*e) e++;
+	if (!room_num(p, e, a)) return false;
+	if (n == 2 && !room_num(p, e, b)) return false;
+	return room_tail(p, e);
+}
+static bool room_next_line(const char *&p, const char *e, char *out, int cap)
+{
+	if (p >= e) return false;
+	const char *q = p; while (q < e && *q != '\n') q++;
+	long n = (long)(q - p); if (n > 0 && p[n - 1] == '\r') n--;
+	if (n < 0 || n >= cap) return false;
+	for (long i = 0; i < n; i++) out[i] = p[i];
+	out[n] = 0;
+	p = (q < e && *q == '\n') ? q + 1 : q;
+	return true;
+}
+static bool room_parse_calib(const char *text, long len, Q2RoomCalib *c, const char **why)
+{
+	const char *p = text, *e = text + len; char line[256];
+	if (!room_next_line(p, e, line, sizeof line) || strcmp(line, "q2room 1")) { *why = "bad header"; return false; }
+	if (!room_next_line(p, e, line, sizeof line)) { *why = "truncated"; return false; }
+	const char *rest;
+	if (!room_prefix(line, "session ", &rest)) { *why = "missing session"; return false; }
+	int n = 0; while (rest[n]) n++;
+	if (n != 16) { *why = "bad session token"; return false; }
+	for (int i = 0; i < 16; i++) { char ch = rest[i]; if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) { *why = "bad session token"; return false; } c->session[i] = ch; }
+	c->session[16] = 0;
+	if (!room_next_line(p, e, line, sizeof line) || !room_num_line(line, "center ", &c->cx, &c->cz, 2)) { *why = "bad centre"; return false; }
+	if (!room_next_line(p, e, line, sizeof line) || !room_num_line(line, "size ", &c->width, &c->depth, 2)) { *why = "bad size"; return false; }
+	if (!room_next_line(p, e, line, sizeof line) || !room_num_line(line, "yaw_deg ", &c->yaw_deg, 0, 1)) { *why = "bad yaw"; return false; }
+	if (!room_next_line(p, e, line, sizeof line) || !room_num_line(line, "floor ", &c->floor_y, 0, 1)) { *why = "bad floor"; return false; }
+	if (!room_next_line(p, e, line, sizeof line) || !room_num_line(line, "height ", &c->height, 0, 1)) { *why = "bad height"; return false; }
+	if (!room_next_line(p, e, line, sizeof line) || strcmp(line, "end")) { *why = "missing end"; return false; }
+	while (room_next_line(p, e, line, sizeof line)) { if (line[0]) { *why = "data after end"; return false; } }
+	return true;
+}
+static bool room_validate_calib(const Q2RoomCalib *c, const char **why)
+{
+	if (!(c->width >= 0.5 && c->width <= 30.0)) { *why = "width out of range"; return false; }
+	if (!(c->depth >= 0.5 && c->depth <= 30.0)) { *why = "depth out of range"; return false; }
+	if (!(c->height >= 0.5 && c->height <= 10.0)) { *why = "height out of range"; return false; }
+	if (!(c->floor_y >= -2.0 && c->floor_y <= 1.2)) { *why = "floor out of range"; return false; }
+	if (!(c->yaw_deg >= -180.0 && c->yaw_deg <= 180.0)) { *why = "yaw out of range"; return false; }
+	if (!(c->cx >= -30.0 && c->cx <= 30.0 && c->cz >= -30.0 && c->cz <= 30.0)) { *why = "centre out of range"; return false; }
+	return true;
+}
+// sin/cos of an angle in degrees: reduce to [-45,45] and use the existing polynomial helpers (accurate there, no libm)
+static void room_sincos_deg(double deg, double *s, double *c)
+{
+	int q = 0;
+	while (deg > 45.0) { deg -= 90.0; q++; }
+	while (deg < -45.0) { deg += 90.0; q--; }
+	const double D2R = 3.14159265358979 / 180.0;
+	double sr = q_sin(deg * D2R), cr = q_cos(deg * D2R);
+	q %= 4; if (q < 0) q += 4;
+	if (q == 0) { *s = sr; *c = cr; }
+	else if (q == 1) { *s = cr; *c = -sr; }
+	else if (q == 2) { *s = -sr; *c = -cr; }
+	else { *s = -cr; *c = sr; }
+}
+static bool room_jstr(char *b, int cap, int *len, const char *s)
+{
+	while (*s) { if (*len >= cap - 1) return false; b[(*len)++] = *s++; }
+	b[*len] = 0; return true;
+}
+static bool room_jnum(char *b, int cap, int *len, double v)
+{
+	if (!(v == v) || v > 1e9 || v < -1e9) return false;
+	if (v > -0.0000005 && v < 0.0000005) v = 0;
+	char t[48]; int n = snprintf(t, sizeof t, "%.6f", v);
+	if (n <= 0 || n >= (int)sizeof t) return false;
+	return room_jstr(b, cap, len, t);
+}
+static bool room_jvec3(char *b, int cap, int *len, double x, double y, double z)
+{
+	return room_jstr(b, cap, len, "[") && room_jnum(b, cap, len, x) && room_jstr(b, cap, len, ",") &&
+	       room_jnum(b, cap, len, y) && room_jstr(b, cap, len, ",") && room_jnum(b, cap, len, z) && room_jstr(b, cap, len, "]");
+}
+static void room_iso_time(char *out, int cap)
+{
+	q2ts t = { 0, 0 }; clock_gettime(0 /*CLOCK_REALTIME*/, &t);
+	long sec = t.tv_sec; if (sec < 0) sec = 0;
+	long days = sec / 86400, rem = sec % 86400;
+	int hh = (int)(rem / 3600), mm = (int)((rem % 3600) / 60), ss = (int)(rem % 60);
+	long z = days + 719468;
+	long era = (z >= 0 ? z : z - 146096) / 146097;
+	long doe = z - era * 146097;
+	long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	long y = yoe + era * 400;
+	long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	long mp = (5 * doy + 2) / 153;
+	int d = (int)(doy - (153 * mp + 2) / 5 + 1);
+	int m = (int)(mp + (mp < 10 ? 3 : -9));
+	if (m <= 2) y++;
+	snprintf(out, cap, "%04d-%02d-%02dT%02d:%02d:%02dZ", (int)y, m, d, hh, mm, ss);
+}
+static bool room_build_json(const Q2RoomCalib *c, char *out, int cap, const char **why)
+{
+	int len = 0;
+	double s, co; room_sincos_deg(c->yaw_deg, &s, &co);
+	static const double lx[4] = { -1, -1, 1, 1 }, lz[4] = { -1, 1, 1, -1 };
+	double px[4], pz[4];
+	for (int i = 0; i < 4; i++) {
+		double x = lx[i] * c->width * 0.5, z = lz[i] * c->depth * 0.5;
+		px[i] = co * x + s * z; pz[i] = -s * x + co * z;       // relative to the room centre, raw axes
+	}
+	char ts[40]; room_iso_time(ts, sizeof ts);
+	out[0] = 0;
+	bool ok = room_jstr(out, cap, &len, "{\"jsonid\":\"chaperone_info\",\"version\":5,\"universes\":[{\"universeID\":\"440\",\"time\":\"") &&
+		room_jstr(out, cap, &len, ts) &&
+		room_jstr(out, cap, &len, "\",\"play_area\":[") && room_jnum(out, cap, &len, c->width) && room_jstr(out, cap, &len, ",") &&
+		room_jnum(out, cap, &len, c->depth) &&
+		room_jstr(out, cap, &len, "],\"standing\":{\"translation\":[") && room_jstr(out, cap, &len, "0.0,") &&
+		room_jnum(out, cap, &len, -c->floor_y) && room_jstr(out, cap, &len, ",0.0],\"yaw\":0.0},\"seated\":{\"translation\":[0.0,-1.6,0.0],\"yaw\":0.0},\"setup_standing2\":{\"translation\":[") &&
+		room_jnum(out, cap, &len, -c->cx) && room_jstr(out, cap, &len, ",") && room_jnum(out, cap, &len, -c->floor_y) && room_jstr(out, cap, &len, ",") &&
+		room_jnum(out, cap, &len, -c->cz) && room_jstr(out, cap, &len, "],\"yaw\":0.0},\"collision_bounds\":[");
+	for (int i = 0; ok && i < 4; i++) {
+		int j = (i + 1) & 3;
+		if (i) ok = room_jstr(out, cap, &len, ",");
+		ok = ok && room_jstr(out, cap, &len, "[") &&
+			room_jvec3(out, cap, &len, px[i], 0.0, pz[i]) && room_jstr(out, cap, &len, ",") &&
+			room_jvec3(out, cap, &len, px[i], c->height, pz[i]) && room_jstr(out, cap, &len, ",") &&
+			room_jvec3(out, cap, &len, px[j], c->height, pz[j]) && room_jstr(out, cap, &len, ",") &&
+			room_jvec3(out, cap, &len, px[j], 0.0, pz[j]) && room_jstr(out, cap, &len, "]");
+	}
+	ok = ok && room_jstr(out, cap, &len, "]}]}");
+	if (!ok) { *why = "calibration too large"; return false; }
+	return true;
+}
+static int room_read_file(const char *path, char *buf, int cap, int *len)
+{
+	int fd = open(path, 0 /*O_RDONLY*/);
+	if (fd < 0) return -1;
+	long n = 0;
+	while (n < cap - 1) {
+		long r = read(fd, buf + n, (unsigned long)(cap - 1 - n));
+		if (r <= 0) break;
+		n += r;
+	}
+	if (n == cap - 1) { char x; if (read(fd, &x, 1) > 0) { close(fd); return -2; } }
+	close(fd); buf[n] = 0; *len = (int)n; return 0;
+}
+static bool room_session_publish(uint64_t token, int src, uint32_t epoch)
+{
+	if (!g_room_session_map) {
+		int fd = open(k_room_session_path, 2 /*O_RDWR*/ | 0100 /*O_CREAT*/ | 02000000 /*O_CLOEXEC*/, 0666);
+		if (fd < 0) return false;
+		ftruncate(fd, 4096);
+		void *m = mmap(0, 4096, 3 /*PROT_READ|PROT_WRITE*/, 1 /*MAP_SHARED*/, fd, 0);
+		close(fd);
+		if (m == (void *)-1) return false;
+		g_room_session_map = (volatile uint8_t *)m;
+		Log("q2hmd: room calibration session interface ready (%s)\n", k_room_session_path);
+	}
+	char hx[17]; room_hex16(token, hx);
+	char s[160];
+	int n = snprintf(s, sizeof s, "q2room_session 1\nsession %s\nsource %s\nepoch %u\nend\n", hx,
+	                 src == 1 ? "meta6dof" : src == 2 ? "fallback3dof" : "none", (unsigned)epoch);
+	if (n <= 0 || n >= (int)sizeof s) return false;
+	for (int i = 0; i < 256; i++) g_room_session_map[i] = i < n ? (uint8_t)s[i] : 0;
+	return true;
+}
+static void eraseVal(PropertyContainerHandle_t c, ETrackedDeviceProperty p)
+{
+	PropertyWrite_t w = {}; w.prop = p; w.writeType = PropertyWrite_Erase;
+	g_props->WritePropertyBatch(c, &w, 1);
+}
+#endif // Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
+
 // PollWorn: more than 0.12 degrees, or 2 mm, within a second is a head (half angle squared; metres squared).  Measured on a
 // table with a game loading: 6.8e-8 and 1.2e-6
 #define WORN_TURN2 1.1e-6
@@ -1080,6 +1368,80 @@ public:
 		snprintf(b + n, sizeof b - n, ", running at %d Hz", envi("Q2VR_HZ", 72));
 		if (strcmp(b, said)) { snprintf(said, sizeof said, "%s", b); g_set->SetString("driver_q2hmd", "status", b, &e); }
 	}
+#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
+	bool room_have_prop = false; char room_json[4096] = { 0 }; char room_reason[200] = { 0 };
+	uint64_t room_pub_token = 0; uint32_t room_pub_epoch = 0; int room_pub_src = -1;
+	void RoomInit()
+	{
+		room_have_prop = false; room_json[0] = 0; room_reason[0] = 0;
+		room_pub_token = 0; room_pub_epoch = 0; room_pub_src = -1;
+		RoomPoll();
+	}
+	// Called at Activate and every 10 RunFrame ticks: publish the current-session calibration token (rotates with the
+	// tracking frame), then apply only a valid calibration bound to that exact token, or remove the property and
+	// leave SteamVR's own room setup available (explicitly logged as uncalibrated).
+	void RoomPoll()
+	{
+		if (!cont || !g_props) return;
+		int src; uint32_t ep;
+		{ Lock lk(&g_poselock); src = g_track_source; ep = g_track_epoch; }
+		if (!g_room_seeded) {
+			g_room_seeded = true;
+			g_room_seed = room_mix64((uint64_t)mono_ns() ^ 0x6a09e667f3bcc909ull);
+			if (!g_room_seed) g_room_seed = 0xbb67ae8584caa73bull;
+		}
+		uint64_t token = room_mix64(g_room_seed ^ ((uint64_t)ep * 0x9e3779b97f4a7c15ull));
+		char tokstr[17]; room_hex16(token, tokstr);
+		if (src != room_pub_src || ep != room_pub_epoch || token != room_pub_token) {
+			if (room_session_publish(token, src, ep)) { room_pub_src = src; room_pub_epoch = ep; room_pub_token = token; }
+		}
+		char reason[200]; bool calibrated = false; char newjson[4096]; newjson[0] = 0;
+		if (src != 1) {
+			snprintf(reason, sizeof reason, "uncalibrated: %s; SteamVR room setup left available",
+			         src == 0 ? "no tracking pose yet" : "3DoF fallback tracking has no positional room frame");
+		} else {
+			static char fbuf[2048]; int flen = 0;
+			int rr = room_read_file(k_room_calib_path, fbuf, sizeof fbuf, &flen);
+			if (rr < 0) {
+				snprintf(reason, sizeof reason, "uncalibrated: %s; SteamVR room setup left available",
+				         rr == -2 ? "invalid calibration (file too large)" : "no current-session calibration at /dev/shm/q2room");
+			} else {
+				Q2RoomCalib cb; const char *why = "";
+				if (!room_parse_calib(fbuf, flen, &cb, &why)) {
+					snprintf(reason, sizeof reason, "uncalibrated: invalid calibration (%s); SteamVR room setup left available", why);
+				} else if (!room_validate_calib(&cb, &why)) {
+					snprintf(reason, sizeof reason, "uncalibrated: invalid calibration geometry (%s); SteamVR room setup left available", why);
+				} else if (strcmp(cb.session, tokstr)) {
+					snprintf(reason, sizeof reason, "uncalibrated: stale calibration session (tracking origin changed or wrong session); SteamVR room setup left available");
+				} else if (!room_build_json(&cb, newjson, sizeof newjson, &why)) {
+					snprintf(reason, sizeof reason, "uncalibrated: invalid calibration geometry (%s); SteamVR room setup left available", why);
+				} else {
+					calibrated = true;
+					snprintf(reason, sizeof reason, "calibrated session %s: SteamVR Chaperone bounds %.2f x %.2f m, centre %.2f %.2f, yaw %.1f deg, floor %.2f m, height %.2f m (not Meta Guardian)",
+					         tokstr, cb.width, cb.depth, cb.cx, cb.cz, cb.yaw_deg, cb.floor_y, cb.height);
+				}
+			}
+		}
+		if (calibrated) {
+			bool changed = !room_have_prop || strcmp(room_json, newjson);
+			if (changed) {
+				setVal<uint64_t>(cont, Prop_CurrentUniverseId_Uint64, 440, k_unUint64PropertyTag);
+				setStr(cont, Prop_DriverProvidedChaperoneJson_String, newjson);
+				int n = 0; while (newjson[n] && n < (int)sizeof room_json - 1) { room_json[n] = newjson[n]; n++; }
+				room_json[n] = 0; room_have_prop = true;
+			}
+		} else if (room_have_prop) {
+			eraseVal(cont, Prop_DriverProvidedChaperoneJson_String);
+			eraseVal(cont, Prop_CurrentUniverseId_Uint64);
+			room_have_prop = false; room_json[0] = 0;
+		}
+		if (strcmp(room_reason, reason)) {
+			int n = 0; while (reason[n] && n < (int)sizeof room_reason - 1) { room_reason[n] = reason[n]; n++; }
+			room_reason[n] = 0;
+			Log("q2hmd: room calibration: %s\n", reason);
+		}
+	}
+#endif
 	// Is the headset worn?  Without an answer SteamVR takes a head held still for a few seconds as "nobody there": games lost
 	// their focus, and with it the controllers.  A worn head always sways a little: worn = moved in the last 60 s.
 	// Q2VR_WORN=0: not reported, as before.
@@ -1136,6 +1498,9 @@ public:
 		setVal<int32_t>(c, Prop_EdidProductID_Int32, 0xAA01, k_unInt32PropertyTag);
 		pcvr_props(c); WornInit(c);
 		if (!pcvr && (area = cfg("playArea")) > 0) PlayArea(area, 0, 0);
+#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
+		RoomInit();
+#endif
 		static q2thread th; pthread_create(&th, 0, pose_thread, this);
 		Log("q2hmd: activated id %u, display %ux%u, on desktop %d\n", id, DW, DH, (int)disp.IsDisplayOnDesktop());
 		return VRInitError_None;
@@ -1148,7 +1513,8 @@ public:
 		int off = open("/var/lib/q2/noposert", 0); if (off >= 0) close(off);
 		q2sched sp = { 50 };
 		if (off < 0) Log("q2hmd: pose thread %s\n", sched_setscheduler(0, 1 /*SCHED_FIFO*/, &sp) == 0 ? "real-time, priority 50" : "at normal priority (real-time refused)");
-		const long period = 2000000; long next = mono_ns();      // 500 Hz on a fixed grid (2 ms + the work before)
+		const long period = 2000000, yield_ns = 50000; long next = mono_ns();      // 500 Hz on a fixed grid (2 ms + the work before)
+		bool late = false;
 		while (h->id != k_unTrackedDeviceIndexInvalid) {
 			DriverPose_t p = h->GetPose();
 			g_host->TrackedDevicePoseUpdated(h->id, p, sizeof p);
@@ -1158,8 +1524,10 @@ public:
 				for (int s = 0; s < 2; s++) if (g_ctldev[s]) g_ctldev[s]->Update(qh, hp);
 			}
 			next += period; long now = mono_ns();
-			if (next <= now) next = now + period;                // late: start the grid again, no burst
-			q2ts ts = { 0, next - now }; nanosleep(&ts, 0);
+			if (next <= now) {                                  // late: start the grid again from now; the overdue pose goes out at once, no burst
+				if (late) { q2ts ts = { 0, yield_ns }; nanosleep(&ts, 0); now = mono_ns(); }   // sustained: bounded yield, or a full-rate real-time loop starves the rest
+				next = now; late = true;
+			} else { q2ts ts = { 0, next - now }; nanosleep(&ts, 0); late = false; }
 		}
 		return 0;
 	}
@@ -1277,6 +1645,9 @@ public:
 		VREvent_t ev;
 		while (g_host->PollNextEvent(&ev, sizeof ev)) if (ev.eventType == VREvent_Input_HapticVibration) haptic(ev.data.hapticVibration);
 		if (++frames % 900 == 1) Log("q2hmd: RunFrame %d\n", frames);
+#if Q2HMD_EXPERIMENTAL_ROOM_CALIBRATION
+		if (frames % 10 == 0 && hmd) hmd->RoomPoll();
+#endif
 		if (frames % 30 == 0 && hmd) { hmd->PollIpd(); hmd->PollHz(); hmd->PollPage(); pred_poll(); vel_poll(); }
 		if (frames % 90 == 0 && hmd) hmd->PollWorn();
 		// q2vrtest touches /dev/shm/q2ctl-go once vrserver has answered Steam's SetActionManifestPath (fallback: ~90 s)

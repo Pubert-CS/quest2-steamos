@@ -57,3 +57,12 @@ assert "k != 'blocked_by_safe_mode'" in _f.read_text() and "k != 'blocked_by_saf
 _g = {}; exec('def f(old, new):\n    kept = 0\n    for sec, vals in old.items():\n        tgt = new.setdefault(sec, {})\n        for k, v in vals.items():\n    ' + _f.read_text().split('\n')[1] + '\n    return new', _g)
 assert _g['f']({'d': {'blocked_by_safe_mode': True, 'x': 1, 'y': 2}}, {'d': {'y': 3}}) == {'d': {'x': 1, 'y': 3}}
 print('safe mode: ok')
+# the real speaker instead of the silent output: in the older image's script; the current init has the same lines
+_f.write_text('a\n' + rt.SINK + '\nb\n'); assert rt.speaker(_f) and _f.read_text() == 'a\n' + rt.SPEAKER + rt.SINK + '\nb\n' and not rt.speaker(_f)
+_init = (root / 'image/src/init/init').read_text(encoding='utf-8', errors='replace'); assert rt.SPEAKER + rt.SINK in _init and rt.EARLY in _init and rt.WAIT not in _init
+_f.write_text('a\n' + rt.OLDSPEAKER + rt.SINK + '\nb\n'); assert rt.speaker(_f) and _f.read_text() == 'a\n' + rt.SPEAKER + rt.SINK + '\nb\n'
+_f.write_text('x ' + rt.WAIT + ' y'); assert rt.late(_f) and _f.read_text() == 'x ' + rt.EARLY + ' y' and not rt.late(_f)
+print('speaker: ok')
+# Android's sound service: its rule is written once
+_c = _f.with_name('pulse') / 'a.conf'; assert rt.android_sound(_c) and 'Waydroid' in _c.read_text() and not rt.android_sound(_c)
+print('android sound: ok')
