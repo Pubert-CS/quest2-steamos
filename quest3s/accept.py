@@ -389,6 +389,10 @@ def state():
     check(1.5 < t < 4, "sound flows (2 s of silence)", f"{t:.1f} s")
     bt = sh("timeout 5 bluetoothctl show")
     check("Powered: yes" in bt and "5A:AD" not in bt and "SupportedInstances: 0x00" not in bt, "Bluetooth on, with its own address, can advertise")
+    seen = sh("upower -e | grep -o 'battery_.*' | tr '\\n' ' '").split()   # what Steam and the desktop show; the charger's driver and the gauge are the same cell
+    shown = re.search(r"percentage:\s+(\d+)", sh("upower -i /org/freedesktop/UPower/devices/DisplayDevice"))
+    real = int(sh("cat /sys/class/power_supply/battery/capacity") or -99)
+    check(len(seen) == 1 and shown and abs(int(shown[1]) - real) <= 3, "one battery, with the right level", f"{' '.join(seen)}: {shown and shown[1]} %, really {real} %")
     low, high, now = (float(sh(f"cat {f}") or "nan") for f in ("/var/lib/q3s/ipdcal/IPD_MIN_ADC", "/var/lib/q3s/ipdcal/IPD_MAX_ADC", "/sys/bus/i2c/drivers/ak09973/*/iio:device*/in_magn_z_raw"))
     check(min(low, high) - 200 < now < max(low, high) + 200, "lens slider", f"{now:.0f} between {low:.0f} and {high:.0f}")
     model = sh("cat /var/lib/q3s/ctlmodel")

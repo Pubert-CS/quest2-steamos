@@ -77,6 +77,14 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | Bluetooth stays on | Open | **The chip hung once on 2026-12-30 and stayed off until the restart.** `hardware.sh` now starts it again; tried with made-up messages on the PC only. `accept.py bluetooth` is the test for the headset |
 | Pairing | By a person | Nothing paired yet |
 
+## Battery
+
+| What | State | Evidence |
+| --- | --- | --- |
+| Level, temperature, current | Works | Read from the gauge |
+| One battery in Steam, with the right level | Open | UPower's history has a second one without a name at 0 %. `accept.py state` looks at it from the next run on |
+| Charging while in use | Partly | A PC's USB port does not hold the level with the picture on. A stronger charger: by a person |
+
 ## Sleep and waking
 
 | What | State | Evidence |
