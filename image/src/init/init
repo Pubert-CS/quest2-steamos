@@ -1184,9 +1184,18 @@ MODE=1;   case "$CMD" in *q2_dmode=0*) MODE=0;; esac
 # Canvas size: the lenses only show the middle of each 1832x1920 eye image, so use a smaller desktop centred in each eye
 # with black margins.  Tune from the kernel cmdline: q2_vw=1200 q2_vh=900 (size), q2_ox=/q2_oy= (offset inside the eye).
 arg() { for w in $CMD; do case "$w" in $1=*) echo "${w#*=}";; esac; done | tail -n 1; }
+# IPD slider position and the calibrated horizontal lens offset, same sensor/calibration/formula as q2vrd and driver_q2hmd:
+# LENS_IN = (0.06340085 - IAD[pos]) / 2, divided by PITCH (0.06018085 m / 1832 px) -> +82 / +6 / -70 px toward the nose.
+IPDRAW=$(cat /sys/bus/i2c/devices/2-0056/adc_raw_value /sys/bus/iio/devices/iio:device*/in_voltage_ipd_sensor_input 2>/dev/null | head -n 1)
+IPDAUTO=$(cd /var/lib/q2/ipdcal 2>/dev/null && awk -v r="$IPDRAW" 'FNR == 1 { a[++n] = $1 + 0 }
+  END { if (n < 3 || r !~ /^[0-9]+$/ || (a[2] - a[1]) * (a[3] - a[2]) <= 0) exit
+        t = (r - a[1]) / (a[3] - a[1]); if (t < -0.25 || t > 1.25) exit
+        print (r - (a[1] + a[2]) / 2) * (a[3] - a[1]) < 0 ? 1 : (r - (a[2] + a[3]) / 2) * (a[3] - a[1]) < 0 ? 2 : 3 }' IPD_MIN_ADC IPD_MID_ADC IPD_MAX_ADC 2>/dev/null)
+IPDPOS=$(cat /var/lib/q2/ipdpos 2>/dev/null | tr -cd 123 | head -c 1); IPDPOS=${IPDPOS:-${IPDAUTO:-2}}; echo "$IPDPOS" > /run/q2ipdpos
+case "$IPDPOS" in 1) LENSD=82;; 3) LENSD=-70;; *) LENSD=6;; esac
 VW=$(arg q2_vw); VH=$(arg q2_vh); OXA=$(arg q2_ox); OYA=$(arg q2_oy)
 [ -n "$VW" ] || VW=1832; [ -n "$VH" ] || VH=1920
-W=$VW; H=$VH; BLITARGS="-w $VW -h $VH -b 1060d0"
+W=$VW; H=$VH; BLITARGS="-w $VW -h $VH -b 000000"
 [ -n "$OXA" ] && BLITARGS="$BLITARGS -x $OXA"; [ -n "$OYA" ] && BLITARGS="$BLITARGS -y $OYA"
 if [ "$MODE" = 0 ]; then W=3664; H=1920; BLITARGS=""; fi
 case "$CMD" in *q2_full=1*) W=1832; H=1920; BLITARGS="";; esac
@@ -1196,7 +1205,9 @@ if [ "$MODE" != 0 ] && [ -n "$BLITARGS" ] && [ "$(arg q2_warp)" != 0 ]; then
   MONA=$(arg q2_mon); [ -z "$MONA" ] && MONA=95
   BLITARGS="$BLITARGS -s $MONA"
   [ -n "$(arg q2_tmax)" ] && BLITARGS="$BLITARGS -t $(arg q2_tmax)"
-  [ -n "$(arg q2_d)" ] && BLITARGS="$BLITARGS -d $(arg q2_d)"
+  LENSDARG=$(arg q2_d); [ -n "$LENSDARG" ] || LENSDARG=$LENSD
+  BLITARGS="$BLITARGS -d $LENSDARG"
+  L "lens: IPD slider position $IPDPOS -> display lens offset ${LENSDARG}px (lens model: 0.06340085 - IAD, 82/6/-70 px)"
 fi
 L "starting desktop: Xvfb ${W}x${H}, blit mode $MODE ($BLITARGS), colors $SWAP"
 
@@ -1505,6 +1516,21 @@ touch /tmp/q2glenv.done
 [ -e /var/lib/q2/kmstest ] && CMD="$CMD q2_steam=0"   # KMS test image: no Steam
 case "$CMD" in *q2_steam=0*) ;; *) if [ -e /etc/q2-nosteam ]; then echo "q2-steam: suppressed by /etc/q2-nosteam (2D tracking test)" > /dev/kmsg; else ( /usr/bin/q2steam & ); fi ;; esac
 
+# Boot animation covers the panel in pure black while SteamVR starts/stops: keep the recovery terminal off-screen until it
+# lets go ("desktop"), the animator exits, or a short grace passes when the service is absent (Ctrl+Alt+T and USB PC mode
+# stay available for emergencies).  Steam was started above and q2glenv.done is already written (q2vrd's readiness gate),
+# so this hold only delays xterm, never VR startup.
+if [ -e /opt/q2apps/bootanim.py ] && systemctl is-active -q q2-bootanim.service 2>/dev/null; then
+  n=0; while [ $n -lt 25 ] && [ ! -s /run/q2bootanim.state ]; do sleep 0.2; n=$((n+1)); done
+  [ -s /run/q2bootanim.state ] && L "boot animation owns the panel; xterm waits for the desktop"
+  while [ -s /run/q2bootanim.state ]; do
+    p=$(cat /run/q2bootanim.state 2>/dev/null)
+    case "$p" in ''|*[!0-9]*) break;; esac
+    kill -0 "$p" 2>/dev/null || break
+    sleep 0.2
+  done
+  [ -s /run/q2bootanim.state ] && case "$(cat /run/q2bootanim.state 2>/dev/null)" in *[!0-9]*) L "boot animation released the panel; starting xterm";; esac
+fi
 fails=0
 while [ $fails -lt 4 ]; do
   t0=$(cut -d. -f1 /proc/uptime)
@@ -1798,6 +1824,13 @@ rm -f /tmp/q2steam-stopping
 # OpenAL context".  A silent output (PipeWire null sink) lets them start.  Log: /tmp/q2audio.txt.  Off: /var/lib/q2/nonullsink
 ( [ -e /var/lib/q2/nonullsink ] && exit 0
   i=0; while [ \$i -lt 60 ] && ! pactl info >/dev/null 2>&1; do sleep 1; i=\$((i+1)); done
+  # the speaker can come up after Steam (after the desktop restarts): the silent output then became the saved default for good
+  i=0; while [ \$i -lt 30 ] && grep -q '\[' /proc/asound/cards && ! pactl list short sinks 2>/dev/null | grep -v -e q2_silent -e auto_null -q; do sleep 1; i=\$((i+1)); done
+  S=\$(pactl list short sinks 2>/dev/null | awk '\$2!="q2_silent" && \$2!="auto_null"{print \$2; exit}')
+  if [ -n "\$S" ] && [ "\$(pactl get-default-sink 2>/dev/null)" = q2_silent ]; then
+    pactl set-default-sink "\$S"; M=\$(pactl list short modules 2>/dev/null | awk '/module-null-sink/ && /q2_silent/{print \$1}'); [ -n "\$M" ] && pactl unload-module "\$M"
+    echo "\$(date +%T) audio: \$S instead of the silent output"
+  fi
   if pactl list short sinks 2>/dev/null | grep -v -e q2_silent -e auto_null -q; then echo "\$(date +%T) audio: a real output exists - nothing to do"
   elif pactl list short sinks 2>/dev/null | grep -q q2_silent; then echo "\$(date +%T) audio: silent output already there"
   else pactl load-module module-null-sink sink_name=q2_silent sink_properties=device.description=Quest2-silent >/dev/null 2>&1 &&
@@ -1805,10 +1838,11 @@ rm -f /tmp/q2steam-stopping
        echo "\$(date +%T) audio: could not add the silent output"; fi ) >> /tmp/q2audio.txt 2>&1 &
 # desk-267: like the Steam Frame - SteamVR starts first and Steam launches straight into VR mode (before: Steam started
 # flat, SteamVR waited for it, then Steam restarted in VR mode and attached ~40 s later).  With autostart on, the first
-# launch waits up to 60 s for SteamVR to be running.
+# launch waits up to 60 s for SteamVR to be running (90 s with /var/lib/q2/posewait, which holds SteamVR back for up to 80 s).
 if [ ! -e /var/lib/q2/noautostart ] && ! grep -q q2_vrauto=0 /proc/cmdline; then
   # desk-438: longer (4 min) while SteamVR is starting: a Steam launched flat then quits as soon as SteamVR is there
-  w=0; while S="\$(cat /tmp/q2vr/state 2>/dev/null)"; [ "\$S" != running ] && { [ \$w -lt 60 ] || { [ "\$S" = starting ] && [ \$w -lt 240 ]; }; }; do sleep 1; w=\$((w+1)); done
+  W=60; [ ! -e /var/lib/q2/posewait ] || W=90
+  w=0; while S="\$(cat /tmp/q2vr/state 2>/dev/null)"; [ "\$S" != running ] && { [ \$w -lt \$W ] || { [ "\$S" = starting ] && [ \$w -lt 240 ]; }; }; do sleep 1; w=\$((w+1)); done
   echo "[\$(date '+%F %T')] q2: waited \${w}s for SteamVR before the first Steam launch (state: \$(cat /tmp/q2vr/state 2>/dev/null))" >> /tmp/q2steam-exits.log
 fi
 k=0; q=0
@@ -3378,6 +3412,11 @@ if [ -f $S/pid ] && kill -0 "$(cat $S/pid)" 2>/dev/null; then L "already running
 echo $$ > $S/pid; echo starting > $S/state; rm -f $S/stop $S/start
 U=steamos; id $U >/dev/null 2>&1 || U=deck
 HOMED=$(getent passwd $U | cut -d: -f6); UIDN=$(id -u $U); SD="$HOMED/.local/share/Steam"
+# q2vrtest runs as root, but missing Steam/SteamVR user directories and managed files belong to $U:
+# creating ~/.local/share/Steam as root made q2steam's unpack fail (Permission denied), and recursive
+# chown touched existing user files.  Existing directories are left as they are (no recursive chown).
+as_user() { runuser -u "$U" -- "$@"; }
+user_write() { as_user sh -c 'cat > "$1"' _ "$1"; }
 VR=/opt/steamvr; B=$VR/bin/linuxarm64
 [ -x $B/vrserver ] || { L "no $B/vrserver - nothing to test"; exit 1; }
 python3 /usr/bin/q2vrmem 2>&1 | while read -r l; do L "$l"; done   # desk-451: over 1 GB more free memory (says something only when it changed a file)
@@ -3394,8 +3433,8 @@ EOF
 # Vulkan layer: the Quest 2 panel as a direct-mode display for vrcompositor (Turnip/KGSL refuses VK_KHR_display itself)
 cp /usr/share/q2vr/libq2vrdisplay.so /var/lib/q2/vr/libq2vrdisplay.so 2>/dev/null || L "libq2vrdisplay.so missing"
 chmod -R a+rX /var/lib/q2/vr
-LYD="$HOMED/.local/share/vulkan/implicit_layer.d"; mkdir -p "$LYD"
-cat > "$LYD/q2vrdisplay.json" <<'LJSON'
+LYD="$HOMED/.local/share/vulkan/implicit_layer.d"; as_user mkdir -p "$LYD"
+user_write "$LYD/q2vrdisplay.json" <<'LJSON'
 { "file_format_version": "1.2.0", "layer": { "name": "VK_LAYER_Q2_vrdisplay", "type": "GLOBAL", "library_path": "/var/lib/q2/vr/libq2vrdisplay.so",
   "api_version": "1.3.0", "implementation_version": "1", "description": "Quest 2 panel as a direct-mode display for SteamVR",
   "functions": { "vkGetInstanceProcAddr": "q2vr_GetInstanceProcAddr", "vkGetDeviceProcAddr": "q2vr_GetDeviceProcAddr" },
@@ -3405,23 +3444,22 @@ cat > "$LYD/q2vrdisplay.json" <<'LJSON'
   "device_extensions": [ { "name": "VK_EXT_display_control", "spec_version": "1", "entrypoints": [ "vkDisplayPowerControlEXT", "vkRegisterDeviceEventEXT", "vkRegisterDisplayEventEXT", "vkGetSwapchainCounterEXT" ] } ],
   "enable_environment": { "Q2VR_LAYER": "1" }, "disable_environment": { "Q2VR_LAYER_DISABLE": "1" } } }
 LJSON
-chown -R $U "$HOMED/.local/share/vulkan"
 # the panel frame the layer writes into (made by the GPU desktop warp; q2blit -G scans it out)
 if [ -f /dev/shm/q2warp ] && pgrep -a -x q2blit | grep -q -- ' -G '; then chmod 666 /dev/shm/q2warp; L "panel frame /dev/shm/q2warp ready (GPU warp mode)"
 else L "the desktop is on the CPU warp: SteamVR frames will not reach the panel (Ctrl+Alt+W / q2display gpu)"; fi
 # SteamVR paths + settings for the steamos user (backups kept once)
 LOGD=/var/log/q2/vrlogs; [ -d $LOGD ] && { rm -rf $LOGD.prev; mv $LOGD $LOGD.prev; }; mkdir -p $LOGD; chown $U $LOGD   # desk-191: keep the previous run
-CFG="$SD/config"; mkdir -p "$HOMED/.config/openvr" "$CFG"
-[ -f "$HOMED/.config/openvr/openvrpaths.vrpath" ] && [ ! -f "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak" ] && cp "$HOMED/.config/openvr/openvrpaths.vrpath" "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak"
-cat > "$HOMED/.config/openvr/openvrpaths.vrpath" <<EOF
+CFG="$SD/config"; as_user mkdir -p "$HOMED/.config/openvr" "$CFG"
+[ -f "$HOMED/.config/openvr/openvrpaths.vrpath" ] && [ ! -f "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak" ] && as_user cp "$HOMED/.config/openvr/openvrpaths.vrpath" "$HOMED/.config/openvr/openvrpaths.vrpath.q2bak"
+user_write "$HOMED/.config/openvr/openvrpaths.vrpath" <<EOF
 { "config": [ "$CFG" ], "external_drivers": [ "$D" ], "jsonid": "vrpathreg", "log": [ "$LOGD" ], "runtime": [ "$VR" ], "version": 1 }
 EOF
-[ -f "$CFG/steamvr.vrsettings" ] && [ ! -f "$CFG/steamvr.vrsettings.q2bak" ] && cp "$CFG/steamvr.vrsettings" "$CFG/steamvr.vrsettings.q2bak"
+[ -f "$CFG/steamvr.vrsettings" ] && [ ! -f "$CFG/steamvr.vrsettings.q2bak" ] && as_user cp "$CFG/steamvr.vrsettings" "$CFG/steamvr.vrsettings.q2bak"
 SSCALE=$(cat /var/lib/q2/vrscale 2>/dev/null | tr -cd 0-9.); SSCALE=${SSCALE:-1.0}   # render resolution scale (1.0 = 1440x1542 per eye; desk-140 default 0.7 so frames keep up; Ctrl+Alt+O cycles)
 # desk-396: keep what the user chose in SteamVR (environment such as Aurora, other settings): the file is rewritten from
 # the template below at every start, so the previous one is merged back afterwards for every key the template does not set
 cp -f "$CFG/steamvr.vrsettings" /tmp/q2vrsettings.prev 2>/dev/null || rm -f /tmp/q2vrsettings.prev
-cat > "$CFG/steamvr.vrsettings" <<'EOF'
+user_write "$CFG/steamvr.vrsettings" <<'EOF'
 {
   "steamvr": { "forcedDriver": "q2hmd", "activateMultipleDrivers": false, "requireHmd": true, "useFacetRenderer": @FACET@,
                "motionSmoothing": false, "enableLinuxVulkanAsync": VASYNC, "preferredRefreshRate": PREFHZ, "enableHomeApp": false, "mirrorView": 0,
@@ -3489,17 +3527,20 @@ OVLQ=$(cat /var/lib/q2/overlayq 2>/dev/null | tr -cd 0-3 | head -c 1); OVLQ=${OV
 FACETV=false; [ "$(cat /var/lib/q2/vrfacet 2>/dev/null)" = 1 ] && FACETV=true
 SYSDV=false; [ "$(cat /var/lib/q2/vrsysdistort 2>/dev/null)" = 1 ] && SYSDV=true
 SCANV=""; [ "$(cat /var/lib/q2/vrscanout 2>/dev/null)" = 1 ] && SCANV='"enableScanoutScaling": true,'
-sed -i -e "s/@FACET@/$FACETV/" -e "s/@SYSD@/$SYSDV/" -e "s/@SCANLINE@/$SCANV/" "$CFG/steamvr.vrsettings"
-sed -i -e "s/DASHMATCH/$DASHMATCH/" -e "s/OVLQ/$OVLQ/" "$CFG/steamvr.vrsettings"
+as_user sed -i -e "s/@FACET@/$FACETV/" -e "s/@SYSD@/$SYSDV/" -e "s/@SCANLINE@/$SCANV/" "$CFG/steamvr.vrsettings"
+as_user sed -i -e "s/DASHMATCH/$DASHMATCH/" -e "s/OVLQ/$OVLQ/" "$CFG/steamvr.vrsettings"
 # SteamVR looks for config/legacy_actions.json from its program folder and does not find it: every game on the older input
 # system then gets no buttons, triggers or sticks at all.
 [ -e $B/config ] || [ ! -f $VR/resources/config/legacy_actions.json ] || ln -sfn ../../resources/config $B/config
 # desk-305: like the Frame's steamvr_first_init.sh: SteamVR is the OpenXR runtime (~/.config/openxr/1/active_runtime.json
 # -> /opt/steamvr/steamxr_linuxarm64.json).  Proton's VR helper found none ("xrCreateInstance failed").
 XRJ=$(ls /opt/steamvr/steamxr_linuxarm64.json 2>/dev/null || ls /opt/steamvr/steamxr_linux*.json 2>/dev/null | head -n 1)
-if [ -n "$XRJ" ]; then mkdir -p /home/steamos/.config/openxr/1 && ln -sfn "$XRJ" /home/steamos/.config/openxr/1/active_runtime.json && chown -R 1000:1000 /home/steamos/.config/openxr 2>/dev/null; L "OpenXR runtime: $XRJ"; else L "OpenXR runtime: no steamxr json in /opt/steamvr"; fi
+if [ -n "$XRJ" ]; then as_user mkdir -p "$HOMED/.config/openxr/1" && as_user ln -sfn "$XRJ" "$HOMED/.config/openxr/1/active_runtime.json" && L "OpenXR runtime: $XRJ"; else L "OpenXR runtime: no steamxr json in /opt/steamvr"; fi
 # desk-334: touch /var/lib/q2/stayawake = SteamVR keeps rendering with nobody wearing the headset, for unattended testing
 # (frame timing measured with the headset on a desk)
+# sed -i replaces the file, so run it as $U to keep the user's settings user-owned (definition kept local here;
+# tools/q2apps/runtime.py still patches the older image's matching line).
+sed() { as_user sh -c 'sed "$@"' _ "$@"; }
 if [ -e /var/lib/q2/stayawake ] || grep -q q2_test=1 /proc/cmdline; then
   sed -i 's/^  POWERJSON$/  "power": { "pauseCompositorOnStandby": false, "turnOffScreensTimeout": 1800 },/' "$CFG/steamvr.vrsettings"
 else sed -i 's/^  POWERJSON$/  "power": { "turnOffScreensTimeout": 60 },/' "$CFG/steamvr.vrsettings"; fi   # SteamVR's 5 s stopped the picture for a head held still (until desk-449 it was not told that the headset is worn)
@@ -3508,11 +3549,12 @@ UISTYLE=$(cat /var/lib/q2/uistyle 2>/dev/null)
 if [ -e /opt/q2apps/panel.py ]; then UISTYLE=${UISTYLE:-quest}
 elif [ -f /usr/lib/q2apps/panel.py ]; then
   [ "$UISTYLE" != quest ] || python3 -c 'import cairo' 2>/dev/null || { L "Quest-style menu: python-cairo is missing - SteamVR's own menu"; UISTYLE=steam; }
-  python3 -B -c 'import sys; sys.path.insert(0, "/usr/lib/q2apps"); import settings; settings.menu_css(sys.argv[1]); settings.frame_models()' "$UISTYLE" 2>&1 | while read -r l; do L "menu: $l"; done
+  python3 -B -c 'import sys; sys.path.insert(0, "/usr/lib/q2apps"); import settings; settings.menu_css(sys.argv[1]); settings.frame_models(); settings.touch_models()' "$UISTYLE" 2>&1 | while read -r l; do L "menu: $l"; done
   [ "$UISTYLE" = quest ] && V=start || V=stop; systemctl $V --no-block q2-panel q2-touch-tools q2-scanout 2>/dev/null
 fi
 [ "$UISTYLE" = quest ] || UISTYLE=steam
-sed -i -e "s/UISTYLE/$UISTYLE/" -e "s/PREFHZ/$PREFHZ/" -e "s/SSCALE/$SSCALE/" -e "s/ACHRO/$ACHRO/" -e "s/SIMPL/$SIMPL/" -e "s/VASYNC/$VASYNC/" "$CFG/steamvr.vrsettings"
+unset -f sed
+as_user sed -i -e "s/UISTYLE/$UISTYLE/" -e "s/PREFHZ/$PREFHZ/" -e "s/SSCALE/$SSCALE/" -e "s/ACHRO/$ACHRO/" -e "s/SIMPL/$SIMPL/" -e "s/VASYNC/$VASYNC/" "$CFG/steamvr.vrsettings"
 if [ -f /tmp/q2vrsettings.prev ]; then
   python3 - "$CFG/steamvr.vrsettings" /tmp/q2vrsettings.prev <<'Q2MERGE_EOF' && L "steamvr settings: kept the user's own choices from the previous file" || L "steamvr settings: merge skipped"
 import json, sys
@@ -3531,20 +3573,19 @@ Q2MERGE_EOF
 fi
 # desk-446/447: VR games render fewer pixels, each as measured (/var/lib/q2/gamescale: a fixed %, 100 = off).  Someone who set vrscale already chose
 GSC=$(cat /var/lib/q2/gamescale 2>/dev/null | tr -cd 0-9 | head -c 3); [ -n "$GSC" ] || { GSC=auto; [ "$SSCALE" = 1.0 ] || GSC=100; }
-GT=/var/lib/q2/gametune; mkdir -p $GT; chown $U "$CFG" $GT   # as the user: q2vrdash, which measures, runs as one too
+GT=/var/lib/q2/gametune; mkdir -p $GT; chown $U $GT   # as the user: q2vrdash, which measures, runs as one too
 L "VR games' resolution: $(runuser -u $U -- python3 /usr/bin/q2gamescale "$CFG/steamvr.vrsettings" "$SD" "$GSC" $GT 2>&1 | tail -n 1)"
 L "compositor async (compute-queue late warp): $VASYNC"
 # a copy of the compositor for offline analysis (goes to the PC log drive once; ~6 MB)
 L "speed level $LVL (0 = all speed-ups; $(cat /var/lib/q2/vrlevel2 2>/dev/null | head -c 3 | sed 's/^/remembered /')): achromatic lens correction $ACHRO, simplified shaders $SIMPL"
-chown -h $U "$HOMED/.config"; chown -R $U "$HOMED/.config/openvr" "$CFG"
 # vrserver talks to the Steam client through steamclient.so in ~/.steam/sdkarm64 (missing -> "SteamAPI_Init() failed")
 SC=$(ls "$SD"/linuxarm64/steamclient.so "$SD"/steamrtarm64/steamclient.so 2>/dev/null | head -n 1)
 [ -n "$SC" ] || SC=$(find "$SD" -maxdepth 3 -name steamclient.so 2>/dev/null | xargs -r file 2>/dev/null | grep -i aarch64 | head -n 1 | cut -d: -f1)
-if [ -n "$SC" ]; then mkdir -p "$HOMED/.steam/sdkarm64"; ln -sf "$SC" "$HOMED/.steam/sdkarm64/steamclient.so"
+if [ -n "$SC" ]; then as_user mkdir -p "$HOMED/.steam/sdkarm64"; as_user ln -sf "$SC" "$HOMED/.steam/sdkarm64/steamclient.so"
   # desk-251g: this folder is also where Steam starts every GAME from (steam-launch-wrapper) - it was missing here
   SLW=$(dirname "$SC")/steam-launch-wrapper; [ -e "$SLW" ] || SLW=$(ls "$HOMED"/.local/share/Steam/linuxarm64/steam-launch-wrapper 2>/dev/null | head -n 1)
-  [ -n "$SLW" ] && [ -e "$SLW" ] && ln -sf "$SLW" "$HOMED/.steam/sdkarm64/steam-launch-wrapper" && L "Steam link: $SLW (game launcher)"
-  chown -h -R $U "$HOMED/.steam"; L "Steam link: $SC"
+  [ -n "$SLW" ] && [ -e "$SLW" ] && as_user ln -sf "$SLW" "$HOMED/.steam/sdkarm64/steam-launch-wrapper" && L "Steam link: $SLW (game launcher)"
+  L "Steam link: $SC"
 else L "no arm64 steamclient.so found under $SD - SteamVR runs without talking to Steam"; fi
 ICD=$(ls /opt/q2gl/share/vulkan/icd.d/freedreno_icd*.json 2>/dev/null | head -n 1)
 if [ -n "$Q2TU" ]; then ICD="$Q2TU"; L "gpu driver: patched Turnip $Q2TU ($(cut -c1-12 /opt/q2tu/mesa-commit.txt 2>/dev/null)), KGSL priorities ${TUPRIO:-1,1,1,8 (default)}"
@@ -5081,7 +5122,9 @@ def toggle(who):
         if on: opening.due = None
         else: opening.start(time.time(), [k for k in STEAM_KEYS if exists(k)])
     except Exception as e: log('dashboard call failed: %s' % e)
+GAME = '/sys/fs/cgroup/system.slice/q2-apk-game.service'
 def menu_button(hand, stream):
+    if hand == 'left' and not stream and os.path.exists(GAME): return   # an Android game's own button
     if not stream: toggle('%s button, no answer from SteamVR' % hand)
     elif hand == 'right': toggle('right Oculus button')
     elif visible(): opening.due = None; hide(); pc_menu('open')
@@ -6630,6 +6673,9 @@ def in_use():
                     if k >= 0: used.add(line[k:].strip().split(' (deleted)')[0])
         except OSError: pass
     return used
+# only in time nobody else wants: with an Android game this reads 2000 threads' tables, a hitch every minute
+try: os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+except OSError: os.nice(19)
 # desk-448: programs that do nothing (hidden web pages, crash handlers, Proton's helpers) give up their memory before a game needs it:
 # the kernel compresses it (zram, a third to a quarter of the size).  Left to the kernel, that happens while the game waits for memory.
 # Not for locked memory (tracking), stopped programs (sleep) and SteamVR itself.  Off: /var/lib/q2/noidlereclaim
@@ -7961,7 +8007,9 @@ if grep -q '\[' /proc/asound/cards 2>/dev/null; then
     # when it appears; our tuned q2_speaker sink is the fallback.  /var/lib/q2/q2speaker forces ours.
     BI=""
     if [ ! -e /var/lib/q2/q2speaker ]; then
-      n=0; while [ $n -lt 20 ]; do BI=$(P list short sinks 2>/dev/null | awk '$2 ~ /cm710x|q6core|msm-audio/ {print $2; exit}'); [ -n "$BI" ] && break; sleep 1; n=$((n+1)); done
+      n=0; while [ $n -lt 20 ]; do BI=$(P list short sinks 2>/dev/null | awk '$2 ~ /cm710x|q6core|msm-audio/ {print $2; exit}'); [ -n "$BI" ] && break;
+        # no output profile on the card: it will not come (20 s of silence after every start)
+        [ $n -ge 2 ] && [ -n "$CARD" ] && ! P list cards 2>/dev/null | grep -qE '^[[:space:]]+(output|pro-audio)' && break; sleep 1; n=$((n+1)); done
       L "PipeWire card ${CARD:-none}: profiles $(P list cards 2>/dev/null | grep -iE 'active profile|^[[:space:]]+(output|pro-audio|off)' | tr -s ' \t' ' ' | tr '\n' ';' | cut -c1-300)"
     fi
     if [ -n "$BI" ]; then
@@ -9942,7 +9990,7 @@ FILES={
    (0xc11b10,None,LDR8),(0xc11b14,0xF85E03A6,STR8),(0xc11b18,None,jump(0xc11b18,0xc11b3c))])}
 def digest(d):return hashlib.sha256(d).hexdigest()[:16]
 def patched(data,edits):
-    """The changed file, or ValueError.  Addresses are those of the loaded file."""
+    """The changed file as a bytearray, or ValueError.  Addresses are those of the loaded file."""
     out=bytearray(data);table,=struct.unpack_from('<Q',data,32);count,=struct.unpack_from('<H',data,56)
     code=[struct.unpack_from('<IIQQQQ',data,table+i*56) for i in range(count)]
     for address,old,new in edits:
@@ -9952,25 +10000,38 @@ def patched(data,edits):
         if old is None and have>>26!=0x25 and not have&0x9F000000==0x90000000 or old is not None and have!=old:   # a call or adrp
             raise ValueError('%#x is %#x'%(address,have))
         struct.pack_into('<I',out,at[0],new)
-    return bytes(out)
+    return out
 def swap(path,data,like):
-    new=path.with_name(path.name+'.q2new');shutil.copy2(like,new)   # mode, owner's capabilities
+    new=path.with_name(path.name+'.q2new')
     caps={a:os.getxattr(like,a) for a in os.listxattr(like)} if hasattr(os,'listxattr') else {}
-    info=os.stat(like);new.write_bytes(data)
-    if hasattr(os,'chown'):os.chown(new,info.st_uid,info.st_gid)
-    os.chmod(new,info.st_mode&0o7777)
-    for a,v in caps.items():os.setxattr(new,a,v)
-    os.replace(new,path)   # programs that run keep the old one
+    info=os.stat(like)
+    try:
+        new.write_bytes(data)   # mode, owner and capabilities come from like; its contents are not recopied
+        if hasattr(os,'chown'):os.chown(new,info.st_uid,info.st_gid)
+        os.chmod(new,info.st_mode&0o7777)
+        for a,v in caps.items():os.setxattr(new,a,v)
+        os.replace(new,path)   # programs that run keep the old one
+    except BaseException:
+        try:new.unlink()
+        except OSError:pass
+        raise
+def change(path,kept,want,edits,off):
+    data=path.read_bytes()
+    if off.exists():
+        if kept.exists():
+            original=kept.read_bytes()
+            if patched(original,edits)==data:swap(path,original,kept);return ' original'
+        return None
+    if digest(data)==want:
+        image=patched(data,edits);del data
+        shutil.copy2(path,kept);swap(path,image,kept);return ''
 def apply(root=VR,off=Path('/var/lib/q2/novrmem')):
     done=[]
     for name,(want,edits) in FILES.items():
         path=root/name;kept=path.with_name(path.name+'.q2orig')
         try:
-            data=path.read_bytes()
-            if off.exists():
-                if kept.exists() and digest(patched(kept.read_bytes(),edits))==digest(data):swap(path,kept.read_bytes(),kept);done.append(name+' original')
-            elif digest(data)==want:
-                new=patched(data,edits);shutil.copy2(path,kept);swap(path,new,kept);done.append(name)
+            how=change(path,kept,want,edits,off)
+            if how is not None:done.append(name+how)
         except (OSError,ValueError,struct.error) as e:print('SteamVR memory:',name,e,flush=True)
     if done:print('SteamVR memory: changed',', '.join(done),flush=True)
     return done
@@ -12589,8 +12650,9 @@ ln -sf ../q2-vrprof.service "$NR/etc/systemd/system/multi-user.target.wants/q2-v
 if [ -f /usr/share/q2vr/q2apps.tar.gz ]; then
   A=$NR/usr/lib/q2apps; W=$NR/etc/systemd/system; [ -e $NR/var/lib/q2/bootlog ] && boot_text
   if ! cmp -s /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz 2>/dev/null; then
-    rm -rf $A
-    if tar -xzf /usr/share/q2vr/q2apps.tar.gz -C $NR/usr/lib && cp /usr/share/q2vr/q2apps.tar.gz $A/.src.tar.gz; then log "installed /usr/lib/q2apps"; else log "unpacking q2apps.tar.gz FAILED"; fi
+    T=$NR/usr/lib/.q2apps.stage; rm -rf $T; mkdir -p $T   # the old one stays until the new one is whole
+    if tar -xzf /usr/share/q2vr/q2apps.tar.gz -C $T && cp /usr/share/q2vr/q2apps.tar.gz $T/q2apps/.src.tar.gz && rm -rf $A && mv $T/q2apps $A; then log "installed /usr/lib/q2apps"; else log "unpacking q2apps.tar.gz FAILED"; fi
+    rm -rf $T
   fi
   ln -sf ../lib/q2apps/q2update.py $NR/usr/bin/q2update
   if [ ! -e $NR/opt/q2apps/panel.py ]; then   # one installed by hand keeps its own services
@@ -12599,6 +12661,10 @@ if [ -f /usr/share/q2vr/q2apps.tar.gz ]; then
     done
     for u in q2-settings.path q2-apk.path; do ln -sf ../$u $W/multi-user.target.wants/$u; done   # q2vrtest starts the menu itself when it is chosen
   fi
+  # with /var/lib/q2/posewait SteamVR starts only once Meta's tracker gives positions (pose_wait.py: at most 80 s; every start is that much longer)
+  D=$W/q2-vr.service.d
+  if [ -e $NR/var/lib/q2/posewait ]; then mkdir -p $D; cp $A/q2-vr-pose-wait.conf $D/q2-vr-pose-wait.conf
+  elif cmp -s $A/q2-vr-pose-wait.conf $D/q2-vr-pose-wait.conf; then rm -f $D/q2-vr-pose-wait.conf; fi
   # desk-456: a Q1-style image flashed earlier leaves its reader on the disk; q2vrtest then took this image for one and left out the settings page
   [ -e /usr/share/q2vr/island/q2track_ossdk ] || rm -f $NR/usr/share/q2vr/island/q2track_ossdk
   # the controllers vibrate (the Q1-style build has its own way)

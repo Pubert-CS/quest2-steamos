@@ -1,14 +1,14 @@
 #!/usr/bin/python3
 """Applies what the Settings page of panel.py asks for (/run/user/1000/q2-set).  Root, started by q2-settings.path; only
 these files with only these values can be written."""
-import os,subprocess as sp,sys,time
+import json,os,subprocess as sp,sys,time
 from pathlib import Path
-ALLOWED={'uistyle':('quest','steam'),'vrhz':('60','72','90','120'),'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
+ALLOWED={'uistyle':('quest','steam'),'ctlstyle':('match','quest','steam'),'xrmode':('match','oculus','steamvr'),'apkscale':('1.0','0.85','0.7'),'vrhz':('60','72','90','120'),'vrscale':('1.0','0.85','0.7'),'panelscale':('100','80','65'),'ledlevel':('5','25','100','0')}
 CSS=Path('/opt/steamvr/resources/webinterface/dashboard/css/systemui.css')
 MARK=b'\n/* q2: Quest menu style */'
 # SteamVR's buttons and corner under each window; the Quest window has a strip of its own
 RULE=MARK+b'[class*="FrameControlsContainer"],[class*="frameresizehandle_"]{display:none!important}'
-MODEL={'quest':'oculus_quest2_controller_','steam':'frame_controller_'}   # q2vrtest adds left / right
+MODEL={'quest':'oculus_quest2_q2_','steam':'frame_controller_'}   # q2vrtest adds left / right
 def menu_css(style,css=CSS):
     """Also at every start (runtime.py): a SteamVR update brings its own file back."""
     try:
@@ -26,9 +26,42 @@ def frame_models(vr=Path('/opt/steamvr')):
                 if link.is_symlink():link.unlink()
                 link.symlink_to('../../drivers/frame_controller/resources/rendermodels/'+name)
         except OSError as e:print('Controller model:',e,flush=True)
-def menu_style(style,folder):
-    menu_css(style);frame_models()
-    tmp=Path(folder,'ctlmodel.new');tmp.write_text(MODEL[style]+'\n');tmp.replace(Path(folder,'ctlmodel'))
+PATHS={'/input/joystick':'/input/thumbstick','/input/x/click':'/input/dpad_down/click','/input/y/click':'/input/dpad_left/click'}
+def touch_models(vr=Path('/opt/steamvr')):
+    """Valve's Quest 2 model listens to a Touch controller's inputs; ours come in as the Steam Frame's.  The stick, X and
+    Y then never moved.  A model of our own: the same files, its description with the Frame's names."""
+    base=vr/'resources/rendermodels'
+    for side in ('left','right'):
+        old='oculus_quest2_controller_'+side;new='oculus_quest2_q2_'+side
+        try:
+            j=json.loads((base/old/(old+'.json')).read_text(encoding='utf-8-sig'))
+            for part in j['components'].values():
+                m=part.get('motion') or {}
+                for k,v in m.items():
+                    if isinstance(v,str):m[k]=PATHS.get(v,v)
+                if m.get('type')=='joystick':m['joystick_path']=m['component_path']
+            text=json.dumps(j,indent=1);d=base/new
+            if (d/(new+'.json')).exists() and (d/(new+'.json')).read_text()==text:continue
+            d.mkdir(exist_ok=True)
+            for f in (base/old).iterdir():
+                if f.name==old+'.json':continue
+                for name in {f.name,f.name.replace(old+'.',new+'.') if f.name.startswith(old+'.') else f.name}:
+                    if not (d/name).exists():(d/name).symlink_to('../%s/%s'%(old,f.name))
+            (d/(new+'.json')).write_text(text)
+        except (OSError,ValueError,KeyError) as e:print('Controller model:',e,flush=True)
+def read(folder,key,default):
+    try:v=Path(folder,key).read_text().strip()
+    except OSError:v=''
+    return v if v in ALLOWED[key] else default
+def controllers(folder):
+    """The look of the controllers: chosen by itself, or like the menus."""
+    style=read(folder,'ctlstyle','match')
+    if style=='match':style=read(folder,'uistyle','quest')
+    frame_models();touch_models()
+    model=MODEL[style]
+    if style=='quest' and Path('/opt/steamvr/resources/rendermodels').is_dir() and not Path('/opt/steamvr/resources/rendermodels',model+'right').is_dir():model='oculus_quest2_controller_'
+    tmp=Path(folder,'ctlmodel.new');tmp.write_text(model+'\n');tmp.replace(Path(folder,'ctlmodel'))
+LIVE=Path('/home/steamos/.config/q2/uistyle')   # the panel's own note of a style it switched to while running
 def apply(text,folder):
     restart=False
     for line in text.splitlines():
@@ -36,7 +69,11 @@ def apply(text,folder):
         if value in ALLOWED.get(key,()):
             tmp=Path(folder,key+'.new');tmp.write_text(value+'\n');tmp.replace(Path(folder,key))
             print(key,'=',value,flush=True)
-            if key=='uistyle':menu_style(value,folder)
+            if key=='uistyle':
+                menu_css(value)
+                try:LIVE.unlink(missing_ok=True)   # one truth: this folder
+                except OSError as e:print('Menu style:',e,flush=True)
+            if key in ('uistyle','ctlstyle'):controllers(folder)
         elif line=='restart now':restart=True
     return restart
 def steam_back(wait=time.sleep):

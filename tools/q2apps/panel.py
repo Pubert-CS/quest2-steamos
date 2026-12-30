@@ -70,26 +70,50 @@ class Overlay:
         if rc:raise RuntimeError(('overlay error',rc))
     def submit(self,handle,surf):
         surf.flush()
-        if self.vk and (handle is self.main or handle is self.bar):
-            rc=0
-            if handle.value not in self.slots:
-                data=(c.c_uint64*8)();i=len(self.slots)   # VRVulkanTextureData_t
-                rc=self.vk.q2tex_init(i,surf.get_width(),surf.get_height(),data)
-                self.slots[handle.value]=(i,data,(c.c_uint64*2)(c.addressof(data),2))   # Texture_t: handle, TextureType_Vulkan, auto colours
-            i,_,tex=self.slots[handle.value]
-            rc=rc or self.vk.q2tex_update(i,c.addressof(c.c_ubyte.from_buffer(surf.get_data())),surf.get_stride()) or self.settex(handle,tex)
-            if not rc:return
+        role=0 if handle is self.main else 1 if handle is self.bar else None
+        if self.vk and role is not None:
+            rc=0;entry=self.slots.get(role)
+            if entry is None:
+                data=(c.c_uint64*8)()   # VRVulkanTextureData_t
+                rc=self.vk.q2tex_init(role,surf.get_width(),surf.get_height(),data)
+                if not rc:
+                    entry=(data,(c.c_uint64*2)(c.addressof(data),2))   # Texture_t: handle, TextureType_Vulkan, auto colours
+                    self.slots[role]=entry
+            if not rc:
+                data,tex=entry
+                rc=self.vk.q2tex_update(role,c.addressof(c.c_ubyte.from_buffer(surf.get_data())),surf.get_stride()) or self.settex(handle,tex)
+                if not rc:return
             print('Panel picture: back to SetOverlayRaw,',rc,flush=True);self.vk=None
         data=bytearray(surf.get_data())
         data[0::4],data[2::4]=data[2::4],data[0::4]
         self.check(self.raw(handle,(c.c_ubyte*len(data)).from_buffer(data),surf.get_width(),surf.get_height(),4))
     # ---- the Quest bar: an overlay of our own, low in front of the window and tilted to the eyes
     def make_bar(self):
-        self.bar=u();fn=self.fn
-        self.check(fn(1,integer,c.c_char_p,c.c_char_p,ptr)(BARKEY,b'Quest bar',c.byref(self.bar)))
+        if self.bar is not None:self.destroy_bar()
+        fn=self.fn;bar=u()
+        rc=fn(1,integer,c.c_char_p,c.c_char_p,ptr)(BARKEY,b'Quest bar',c.byref(bar))
+        if rc:   # a leftover overlay with our key must be replaced, never duplicated
+            old=u()
+            if fn(0,integer,c.c_char_p,ptr)(BARKEY,c.byref(old))==0 and old.value:
+                fn(44,integer,u)(old);fn(3,integer,u)(old)
+            rc=fn(1,integer,c.c_char_p,c.c_char_p,ptr)(BARKEY,b'Quest bar',c.byref(bar))
+        self.check(rc);self.bar=bar;self.placed=0;self.wide=.67
         self.check(fn(22,integer,u,c.c_float)(self.bar,.45))
         self.check(fn(50,integer,u,integer)(self.bar,1));self.check(fn(52,integer,u,ptr)(self.bar,(c.c_float*2)(DW,DH)))
         for flag in (1<<16,1<<21):self.check(fn(11,integer,u,integer,c.c_bool)(self.bar,flag,True))   # takes the laser; premultiplied
+    def destroy_bar(self):
+        """Remove the Quest bar (leaving Quest style): no hidden duplicate stays in SteamVR."""
+        if self.bar is None:return
+        h=self.bar;self.bar=None
+        self.fn(44,integer,u)(h);self.fn(3,integer,u)(h)
+        self.placed=0;self.wide=.67
+    def restore_steam(self,opened=False):
+        """Put Steam's own bar back after Quest style hid it, without restarting SteamVR."""
+        self.looked=time.monotonic();self.others={k:self.handle(k) for k in STEAMBAR}
+        for h in self.others.values():
+            if h:
+                self.fn(16,integer,u,c.c_float)(h,1.0)
+                if opened and not self.fn(45,c.c_bool,u)(h):self.fn(43,integer,u)(h)
     def handle(self,name):
         h=u();return h.value if self.fn(0,integer,c.c_char_p,ptr)(name,c.byref(h))==0 else 0
     def place_bar(self):
@@ -113,9 +137,9 @@ class Overlay:
         for i in range(3):
             x,y,z,p=a[i];out+=[x,y*co-z*si,y*si+z*co,p+k*(BARNEAR*z-BARDOWN*y)]
         return not fn(33,integer,u,integer,ptr)(self.bar,1,(c.c_float*12)(*out))
-    def tidy(self):
-        """Steam's own bar goes while the Quest one is there: it comes back by itself with the next SteamVR start."""
-        if time.monotonic()-self.looked>2:self.looked=time.monotonic();self.others={k:self.handle(k) for k in STEAMBAR}
+    def tidy(self,force=False):
+        """Steam's own bar goes while the Quest one is there; restore_steam puts it back on a live switch."""
+        if force or time.monotonic()-self.looked>2:self.looked=time.monotonic();self.others={k:self.handle(k) for k in STEAMBAR}
         for h in self.others.values():
             if h:
                 self.fn(16,integer,u,c.c_float)(h,0.0)
@@ -168,15 +192,85 @@ class Overlay:
                 x,y=struct.unpack_from('<ff',buf,12)
                 yield x,height-y,typ==301
 
+class PanelView:
+    """The live style state of the panel overlays.  Switching tears down one style's overlay and builds the other
+    inside the running SteamVR session: no restart, game or capture process is touched."""
+    def __init__(self,api,ui):
+        self.api=api;self.ui=ui
+        self.style=ui.style;self.quest=self.style=='quest'
+        self.shown=False;self.hidden=False
+    def alpha(self,value):
+        self.api.fn(16,integer,u,c.c_float)(self.api.main,value)
+    def start(self):
+        if self.quest:
+            self.api.make_bar();self.api.submit(self.api.bar,self.ui.draw_bar())
+        print('Menu style:',self.style,flush=True)
+        self.api.submit(self.api.main,self.ui.draw());self.api.confirm()
+    def switch(self,opened,now):
+        """Apply a changed ui.style to the running overlays; True when it changed."""
+        style=self.ui.style
+        if style==self.style:return False
+        api,ui=self.api,self.ui
+        self.style=style;self.quest=style=='quest'
+        ui.shut=False;ui.away=False;ui.want=False;ui.focus=-1;ui.reset_bar()
+        self.shown=False;self.hidden=False;self.alpha(1.0)
+        if self.quest:
+            api.make_bar();api.submit(api.bar,ui.draw_bar())
+            api.tidy(force=True)
+            if opened:api.show(key)
+        else:
+            api.destroy_bar();api.restore_steam(opened)
+            if opened and api.handle(api.steam):api.show(api.steam)
+        ui.changed.set()
+        api.submit(api.main,ui.draw())
+        print('Menu style:',self.style,flush=True)
+        return True
+    def update(self,opened,now):
+        """Per-frame Quest bar placement and window alpha; Steam mode uses Steam's own dashboard."""
+        if not self.quest:return
+        api,ui=self.api,self.ui
+        if opened and api.bar is not None:
+            api.tidy()
+            if not self.shown or now-api.placed>.25:
+                api.placed=now
+                if api.place_bar() and not self.shown:
+                    api.fn(43,integer,u)(api.bar);self.shown=True
+        elif self.shown:
+            api.fn(44,integer,u)(api.bar);self.shown=False
+            ui.shut=False;ui.bar[1]=-1
+        if ui.shut!=self.hidden:
+            self.hidden=ui.shut
+            self.alpha(0.0 if self.hidden else 1.0)
+    def close(self):
+        if self.api.bar is not None:self.api.destroy_bar()
+
 class Launch:
     """An APK on its way: says how far it is, and puts the menu away: when the game reaches SteamVR (with the
     menu open it loads 10 s longer) and once more when its picture is there."""
     def __init__(self,unit=Path('/sys/fs/cgroup/system.slice/q2-apk-game.service'),error=Path('/run/q2-apk-error')):
-        self.unit,self.error=unit,error;self.began=self.told=0;self.name='';self.up=self.met=False;self.ident=self.inode();self.old=0;self.since=0
-    def start(self,name,now,scene):
+        self.unit,self.error=unit,error;self.began=self.told=0;self.name='';self.up=self.met=False
+        self.ident=self.inode();self.old=0;self.since=0;self.source=None;self.ready_scene=0
+    @staticmethod
+    def identity(path):
+        if not path:return None
+        try:
+            path=Path(path);st=path.stat()
+            return (path,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+        except (OSError,TypeError):return None
+    def failure(self):
+        try:return self.error.read_text().strip()[-80:] if self.error.stat().st_mtime>=self.since else ''
+        except OSError:return ''
+    def same_game(self,path,scene):
+        if not self.source or self.identity(path)!=self.source:return False
+        if self.began:return not self.failure()
+        return bool(scene and scene==self.ready_scene and self.ident is not None and self.inode()==self.ident)
+    def start(self,name,now,scene,path=None):
+        self.source=self.identity(path);self.ready_scene=0
         self.began=self.told=now;self.name=name[:28];self.up=self.met=False;self.old=scene;self.ident=self.inode();self.since=time.time()-.1
     def inode(self):
-        try:return self.unit.stat().st_ino
+        try:
+            st=self.unit.stat()
+            return (st.st_dev,st.st_ino,st.st_ctime_ns)
         except OSError:return None
     def step(self,now,scene,running):
         """(close the menu, text or None).  scene: process of the game SteamVR shows, running: it has drawn something"""
@@ -187,16 +281,15 @@ class Launch:
             if new:self.start('the app',now,scene);self.up=True
             return False,None
         took=int(now-self.began)
-        try:text=self.error.read_text().strip()[-80:] if self.error.stat().st_mtime>=self.since else ''
-        except OSError:text=''
-        if text:self.began=0;return False,text
+        text=self.failure()
+        if text:self.began=0;self.ready_scene=0;self.source=None;return False,text
         ident=self.inode()
         if ident is not None and ident!=self.ident:self.up=True;self.ident=ident   # not the game that was open before
-        if self.up and ident is None:self.began=0;return False,self.name+' closed before it was ready'
+        if self.up and ident is None:self.began=0;self.ready_scene=0;self.source=None;return False,self.name+' closed before it was ready'
         if self.up and scene and scene!=self.old:
-            if running:self.began=0;return True,''
+            if running:self.began=0;self.ready_scene=scene;return True,''
             if not self.met:self.met=True;return True,None
-        if took>240 or not self.up and took>45:self.began=0;return False,self.name+' did not start'
+        if took>240 or not self.up and took>45:self.began=0;self.ready_scene=0;self.source=None;return False,self.name+' did not start'
         return False,'Starting %s, %d s'%(self.name,took//5*5)
 
 def hide():
@@ -218,18 +311,44 @@ def show_steam(api,ui):
 def main():
     api=Overlay();ui=Panel();ui.hide=lambda:api.hide(api.main)
     ui.eye_test=api.eye_test;ui.show_steam=lambda:show_steam(api,ui)
-    game=Launch();ui.launched=lambda name:game.start(name,time.monotonic(),api.scene())
-    ui.focus=0;quest=ui.style=='quest';shown=False;hidden=False
-    if quest:api.make_bar();api.submit(api.bar,ui.draw_bar())
-    print('Menu style:',ui.style,flush=True)
-    api.submit(api.main,ui.draw());api.confirm()   # a real page from the start: an empty one showed as a gap at the first opening
+    game=Launch();world=None
+    def resume(path):
+        nonlocal again,first,closing
+        if not game.same_game(path,api.scene()):return False
+        again=0;first=False;closing=time.monotonic()+2
+        hide()
+        return True
+    ui.resume=resume
+    def launched(name,path=None):
+        game.start(name,time.monotonic(),api.scene(),path)
+    ui.launched=launched
+    ui.focus=0;world_tried=False
+    def load_world():
+        nonlocal world,world_tried
+        world_tried=True
+        try:
+            from loading import Loading
+            world=Loading(api)
+        except (ImportError,RuntimeError) as e:print('Loading world:',e,flush=True)
+    if ui.style=='quest':load_world()
+    view=PanelView(api,ui)
+    view.start()   # a real page from the start: an empty one showed as a gap at the first opening
     oldvis=None;oldrec=None;minute=barminute=None;was_open=False;manual_until=0
     again=0;retry=0   # SteamVR ignores a request to open that comes while the menu is still closing
-    first=quest;settled=0;began=time.monotonic()   # Steam puts its own page up when it joins, seconds after SteamVR started
+    first=view.quest;settled=0;began=time.monotonic()   # Steam puts its own page up when it joins, seconds after SteamVR started
     closing=closed=0
     clicked=selected=0   # one press of A can arrive both as a laser click and as the shortcut
     while Path('/tmp/q2vr/pid').exists():
         opened=api.dashboard()
+        switched=view.switch(opened,time.monotonic())
+        if switched:
+            opened=api.dashboard()
+            first=False;again=0
+            if view.quest:
+                if not world_tried:load_world()
+                if opened:manual_until=time.monotonic()+3;again=3;retry=time.monotonic()+.7
+            elif world and world.on:world.end()
+        quest=view.quest
         visible=opened and api.selected(api.main)
         if api.test_handle is not None and (not visible or time.monotonic()>=api.test_until):
             api.end_eye_test();ui.message=''
@@ -239,17 +358,18 @@ def main():
             elif not quest and visible and api.handle(api.steam):
                 api.show(api.steam)
                 visible=False
-        if quest:
-            if opened:
-                api.tidy()
-                if not shown or time.monotonic()-api.placed>.25:
-                    api.placed=time.monotonic()
-                    if api.place_bar() and not shown:api.fn(43,integer,u)(api.bar);shown=True
-            elif shown:
-                api.fn(44,integer,u)(api.bar);shown=False;ui.shut=False;ui.bar[1]=-1
-            if ui.shut!=hidden:hidden=ui.shut;api.fn(16,integer,u,c.c_float)(api.main,0.0 if hidden else 1.0)
+            if not quest:api.restore_steam(True)   # Steam's own bar back after any Quest session
+        view.update(opened,time.monotonic())
         was_open=opened
         close,text=game.step(time.monotonic(),api.scene(),api.scene_state()==3)
+        if world and quest and bool(game.began)!=world.on:
+            if world.on:
+                world.end()
+                if text and not opened:manual_until=time.monotonic()+3;api.show(key);again=3;retry=time.monotonic()+.7   # it did not start: say why
+            else:
+                world.begin()
+                again=0;first=False;closing=time.monotonic()+5   # the menu makes room
+        elif world and not quest and world.on:world.end()
         if text is not None and text!=ui.message:ui.message=text;ui.changed.set()
         if close:print('Game loads, menu closes' if game.began else 'Game ready',flush=True);again=0;first=False;closing=time.monotonic()+5
         if opened and closed<time.monotonic()<closing:closed=time.monotonic()+1.5;hide()   # Steam's page may be the open one
@@ -278,7 +398,7 @@ def main():
             if visible and api.test_handle is None:
                 dirty|=ui.point(x,y,click)
                 if click:clicked=time.monotonic()
-        for x,y,click in (api.events(api.bar,DH) if quest else ()):
+        for x,y,click in (api.events(api.bar,DH) if quest and api.bar is not None and ui.style==view.style else ()):
             if click and time.monotonic()-selected<.35:continue
             if opened and api.test_handle is None:
                 had=ui.focus;bardirty|=ui.point_bar(x,y,click);dirty|=click or had!=ui.focus
@@ -313,7 +433,7 @@ def main():
         if ui.want:   # a page was chosen in the bar while Steam's was open
             ui.want=False
             if opened and not visible:manual_until=time.monotonic()+3;api.show(key)
-        if quest and opened:
+        if quest and opened and api.bar is not None and ui.style==view.style:
             ui.awake.set()
             if dirty or bardirty or ui.bar[3] or ui.changed.is_set() or int(time.time()//60)!=barminute:barminute=int(time.time()//60);api.submit(api.bar,ui.draw_bar())
         if visible:
@@ -327,8 +447,10 @@ def main():
             oldrec=rec
         elif quest and opened:ui.changed.clear()
         else:ui.awake.clear()
-        time.sleep(.004 if (visible and ui.moving) or (opened and ui.bar[3]) else .03 if visible or (quest and opened) else .12)   # quick while something fades or grows
+        time.sleep(.004 if (visible and ui.moving) or (quest and opened and ui.bar[3]) else .03 if visible or (quest and opened) else .12)   # quick while something fades or grows
+    view.close()
     api.end_eye_test()
+    if world:world.end()
 if __name__=='__main__':
     try:main()
     finally:(runtime/'quest-visible').unlink(missing_ok=True)

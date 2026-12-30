@@ -32,26 +32,37 @@ def copy_frame(buf,w,h,p,video):
         return h//2,b''.join(view[i:i+p] for i in range(0,h*p,2*p))
     return h,buf[:]
 
+CACHE_LIMIT=4
+
 def serve(conn):
     cache={}
-    with open('/dev/dri/card0','rb+',buffering=0) as dev:
-        fd=dev.fileno()
-        fcntl.ioctl(fd,0x4010640d,struct.pack('<QQ',2,1))
-        conn.settimeout(4)
-        while (request:=conn.recv(1)) in (b'F',b'V'):
-            # SteamVR draws into this buffer again soon after it left the screen, and the display's memory is slow to read
-            # (20 to 50 ms): read too late, the picture had black lines.  So start right after a new picture came up, and
-            # send only when it is copied.  One more try if that copy was a slow one.
-            for attempt in range(2):
-                fb=old=active(fd);end=time.monotonic()+.03   # nothing new: standby, no hurry then
-                while fb==old and time.monotonic()<end:time.sleep(.001);fb=active(fd)
-                if fb not in cache:cache[fb]=mapping(fd,fb)
-                w,h,p,buf=cache[fb]
-                start=time.monotonic();rows,data=copy_frame(buf,w,h,p,request==b'V')
-                if fb==old or time.monotonic()-start<.034:break
-            conn.sendall(struct.pack('<III',w,rows,p))
-            conn.sendall(data)
-            if len(cache)>12:return
+    try:
+        with open('/dev/dri/card0','rb+',buffering=0) as dev:
+            fd=dev.fileno()
+            fcntl.ioctl(fd,0x4010640d,struct.pack('<QQ',2,1))
+            conn.settimeout(4)
+            while (request:=conn.recv(1)) in (b'F',b'V'):
+                # SteamVR draws into this buffer again soon after it left the screen, and the display's memory is slow to read
+                # (20 to 50 ms): read too late, the picture had black lines.  So start right after a new picture came up, and
+                # send only when it is copied.  One more try if that copy was a slow one.
+                for attempt in range(2):
+                    fb=old=active(fd);end=time.monotonic()+.03   # nothing new: standby, no hurry then
+                    while fb==old and time.monotonic()<end:time.sleep(.001);fb=active(fd)
+                    if fb in cache:cache[fb]=cache.pop(fb)
+                    else:
+                        if len(cache)>=CACHE_LIMIT:
+                            _,_,_,stale=cache.pop(next(iter(cache)))
+                            stale.close()
+                        cache[fb]=mapping(fd,fb)
+                    w,h,p,buf=cache[fb]
+                    start=time.monotonic();rows,data=copy_frame(buf,w,h,p,request==b'V')
+                    if fb==old or time.monotonic()-start<.034:break
+                conn.sendall(struct.pack('<III',w,rows,p))
+                conn.sendall(data)
+    finally:
+        for _,_,_,buf in cache.values():
+            try:buf.close()
+            except (BufferError,OSError,ValueError):pass
 
 if __name__=='__main__':
     path='/run/q2-capture.sock'
