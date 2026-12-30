@@ -375,6 +375,7 @@ n=$((n + 1))
 echo "$n" > "$T/attempt"
 T0=0
 CLOCK=65
+RECOVER=$T/var/lib/q2/trackrecover
 MP=$$
 LS=""
 RS=""
@@ -406,9 +407,10 @@ case "$SCENARIO" in
       CLOCK=60
       pose_status 60 0.2 500
       if check_no_pose; then exit 3; fi
-      CLOCK=75
-      pose_status 75 4500.0 0
-      if check_no_pose; then exit 3; fi
+      for CLOCK in 62 64 66 68 70 72 74; do
+        pose_status "$CLOCK" 4500.0 0
+        if check_no_pose; then exit 3; fi
+      done
       exit 0
     fi
     CLOCK=65
@@ -418,9 +420,10 @@ case "$SCENARIO" in
       CLOCK=60
       pose_status 60 0.2 500
       if check_no_pose; then exit 3; fi
-      CLOCK=75
-      pose_status 75 4500.0 0
-      if check_no_pose; then exit 3; fi
+      for CLOCK in 62 64 66 68 70 72 74; do
+        pose_status "$CLOCK" 4500.0 0
+        if check_no_pose; then exit 3; fi
+      done
       exit 0
     fi
     CLOCK=75 ;;
@@ -442,7 +445,7 @@ with tempfile.TemporaryDirectory(prefix='q2retry_v14_mock_') as md:
     inner_mock_text = read(mock_file)
 
 
-def run_wrapper(scenario, mode='live', controllers=False, ctl_listed=False, sleep_marker=None):
+def run_wrapper(scenario, mode='live', controllers=False, ctl_listed=False, sleep_marker=None, recover=False):
     with tempfile.TemporaryDirectory(prefix='q2retry_v14_wrap_') as td:
         t = Path(td)
         (t / 'usr/bin').mkdir(parents=True)
@@ -463,6 +466,8 @@ def run_wrapper(scenario, mode='live', controllers=False, ctl_listed=False, slee
             write(t / 'var/lib/q2/meta_controllers', 'left aaa:serial:1.0\nright bbb:serial:1.0\n')
         if ctl_listed:
             (t / 'run/q2island-ctl-listed').touch()
+        if recover:
+            (t / 'var/lib/q2/trackrecover').touch()
         if sleep_marker:
             (t / 'var/lib/q2' / sleep_marker).touch()
         write(t / 'usr/bin/q2island', wrapper_mock + wrapper_src)
@@ -530,7 +535,7 @@ for controllers, label in ((False, 'without controllers'), (True, 'with controll
     print(f'wrapper second success {label}: ok')
 
 # Tracking worked, then went stale: timeout triggers the one retry, second attempt succeeds.
-s = run_wrapper('stale-second-success')
+s = run_wrapper('stale-second-success', recover=True)
 calls, log = s['calls'], s['log']
 assert calls.splitlines().count('inner live') == 2, calls
 assert log.count("no head pose from Meta's tracker after 60 s - starting it once more") == 1, log
@@ -540,8 +545,14 @@ assert s['crashed'][0] is False and s['retried'][0], s
 assert not calls_of(s, 'systemd-run '), calls
 print('wrapper stale after success then second success: ok')
 
+# The same without /var/lib/q2/trackrecover: a tracker that worked is left running.
+s = run_wrapper('stale-second-success')
+assert s['calls'].splitlines().count('inner live') == 1, s['calls']
+assert not s['crashed'][0] and not s['retry'][0] and not calls_of(s, 'systemd-run '), s
+print('wrapper stale without trackrecover: ok')
+
 # Stale after success on the retry: stop after one retry and use the existing fallback.
-s = run_wrapper('stale-second-fails')
+s = run_wrapper('stale-second-fails', recover=True)
 calls, log = s['calls'], s['log']
 assert calls.splitlines().count('inner live') == 2, calls
 assert log.count("no head pose from Meta's tracker after 60 s - starting it once more") == 1, log
