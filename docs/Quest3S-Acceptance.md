@@ -94,7 +94,7 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | Picture on | Works | 40 minutes, 90 a second, 54 to 58 °C, no restart |
 | Asleep | Works | 47 minutes, no restart |
 | SteamVR stopped and started | Works | Head back after 13 to 14 s |
-| SteamVR restarted from the settings page | Works | 4 times on 2026-12-30, SteamVR back every time; Steam was running after the last one. In 3 of them the old Steam crashed while it closed (`signal 11` in the log, always at the same place). `accept.py settings` repeats it |
+| SteamVR restarted from the settings page | Works | 4 times on 2026-12-30, SteamVR back every time; Steam was running after the last one. In 3 of them the old Steam crashed while it closed (`signal 11` in the log): on its way out, after its work was done. `accept.py settings` repeats it |
 
 ## Steam
 
@@ -102,7 +102,9 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | --- | --- | --- |
 | Quest-style menu | Open | Switching to it and back works, but it needs `python-cairo`, which SteamOS does not have (the same on the Quest 2). Without it SteamVR's own menu stays |
 | Controllers keep the 3S's look with either menu | Open | Steam's menu style used to switch to the Steam Frame's controllers. Repaired, checked on the PC only |
-| Discover (programs), the "+" desktop, Android apps | Open | Never tried on the 3S |
+| Discover (programs) | Open | Its set-up was switched off on the 3S by mistake (2026-12-30: no Flathub on the disk). Switched on, not run on the headset yet |
+| Android apps | By a person | What connects them to SteamVR was switched off by the same mistake; switched on, not run yet. They need Lepton, which Steam installs after signing in |
+| The "+" desktop | Open | Never tried on the 3S |
 | SSH | Open | Needs a key of the owner in `/var/lib/q3s/authorized_keys` |
 | Signing in, a game of one's own | By a person | Needs the owner's password |
 | PC VR | Not there | Off by default on the Quest 2 too; not set up for the 3S |

@@ -131,6 +131,9 @@ def test_apps():
         if n.endswith(".path"): assert b"Wants=user-runtime-dir@1000.service\n[Path]" in d, n
         if n.endswith(".py"): compile(d, n, "exec")
     init = p.rename(open(R + "/image/src/init/init", "rb").read())
+    keep = re.search(rb'case "\$\{l##\*/\}" in (\S+)\)', root)[1].split(b"|")   # what steamos-root.sh lets start; a wrong name would only be missing
+    for u in keep: assert b"/etc/systemd/system/" + u in init or b"q3sapps/" + u in [n.encode() for n in a], u
+    assert {b"q3s-vr.service", b"q3s-flatpak.service", b"q3s-leptonlog.service", b"q3s-settings.path", b"q3s-apk.path"} <= set(keep), keep
     for u in re.search(rb"for u in (q3s-panel[^;]*);", init)[1].split(): assert b"q3sapps/" + u in [n.encode() for n in a], u
 
 
