@@ -19,7 +19,7 @@ python tools/q3s_adb.py shell 'python3 -B /home/steamos/accept.py all'
 python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 ```
 
-`state`, `path`, `buttons`, `vibrate`, `center`, `sleep`, `wifi`, `bluetooth` and `restart` run one part. The headset lies on a table meanwhile. From about 15 % battery.
+`state`, `path`, `buttons`, `vibrate`, `center`, `sleep`, `wifi`, `bluetooth`, `settings` and `restart` run one part. The headset lies on a table meanwhile. From about 15 % battery.
 
 ## Start and end
 
@@ -94,6 +94,7 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | Picture on | Works | 40 minutes, 90 a second, 54 to 58 °C, no restart |
 | Asleep | Works | 47 minutes, no restart |
 | SteamVR stopped and started | Works | Head back after 13 to 14 s |
+| SteamVR restarted from the settings page | Works | 4 times on 2026-12-30, SteamVR back every time; Steam was running after the last one. In 3 of them the old Steam crashed while it closed (`signal 11` in the log, always at the same place). `accept.py settings` repeats it |
 
 ## Steam
 

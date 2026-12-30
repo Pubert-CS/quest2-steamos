@@ -11,6 +11,7 @@ As root on the headset, while SteamVR runs with /var/lib/q3s/stayawake:
     accept.py sleep     power button, lying still, picked up; power button twice; then state
     accept.py wifi      Wi-Fi off and on again
     accept.py bluetooth Bluetooth off and on 60 times; its chip loses power and is started again
+    accept.py settings  72 and 120 Hz and SteamVR's own menu, chosen as the settings page does it; then as before
     accept.py restart   SteamVR stopped and started, then state
     accept.py all       all of them
     accept.py record SECONDS FILE   writes real movement down;   accept.py judge FILE   looks for jumps, gaps and wrong axes in it
@@ -535,6 +536,35 @@ def bluetooth(times=60):
     check(online(), "Wi-Fi stays (the same chip)")
 
 
+def settings():
+    """The file the settings page writes: the choice arrives, SteamVR and Steam come back with it, the controllers stay the 3S's."""
+    page, kept = "/run/user/1000/q2-set", "/var/lib/q3s/"
+    rate, style = sh(f"cat {kept}vrhz") or "90", sh(f"cat {kept}uistyle 2>/dev/null")
+
+    def choose(line, hz):
+        with open(page + ".new", "w") as f:
+            f.write(line + "\nrestart now\n")
+        os.chown(page + ".new", 1000, 1000); os.rename(page + ".new", page)
+        t = until(lambda: not os.path.exists(page) and sh("systemctl is-active q3s-settings.service") != "activating", 180, 2)
+        if t is None and os.path.exists(page):
+            os.unlink(page)
+        log = "/var/log/q3s/vrlogs/vrserver-stdout.txt"
+        until(lambda: int(sh(f"grep -c flips/10s {log}") or 0) > 1, 40)
+        flips = [float(x) for x in re.findall(r"\((\d+\.\d)/s\)", sh(f"grep flips/10s {log} | tail -1"))]
+        check(t is not None and flips and all(abs(x - hz) < .02 * hz for x in flips), f"settings page: {line}", f"{flips} pictures a second")
+        check(sh("q3svr status") == "running" and sh("pgrep -x steam"), "SteamVR and Steam are back")
+
+    for hz in (72, 120):
+        choose(f"vrhz {hz}", hz)
+    choose(f"vrhz {rate}\nuistyle steam", int(rate))
+    model = sh(f"cat {kept}ctlmodel")
+    check("plus" in model or os.path.exists(kept + "ctlstyle"), "still the 3S's controllers", model)
+    if not style:
+        os.unlink(kept + "uistyle")
+    elif style != "steam":
+        choose(f"uistyle {style}", int(rate))
+
+
 def restart():
     sh("q3svr stop", 60)
     t = until(lambda: sh("q3svr status") != "running", 40)
@@ -633,7 +663,7 @@ def judge(data):
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    todo = {"state": state, "path": movement, "buttons": buttons, "vibrate": vibrate, "center": center, "sleep": sleep, "wifi": wifi, "bluetooth": bluetooth, "restart": restart}
+    todo = {"state": state, "path": movement, "buttons": buttons, "vibrate": vibrate, "center": center, "sleep": sleep, "wifi": wifi, "bluetooth": bluetooth, "settings": settings, "restart": restart}
     if what == "watch":
         watch_steamvr(float(sys.argv[2]), int(sys.argv[3]))
     elif what == "record":
