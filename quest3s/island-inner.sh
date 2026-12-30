@@ -190,6 +190,15 @@ hands() {   # q2metapose asks which controller is which: Meta's own report says 
     /ControllerTrackerHost|ControllerTracker/{c=1} /(^|[^A-Za-z])Right --/{h="Right"} /(^|[^A-Za-z])Left --/{h="Left"}
     h!="" && match($0,/trans=\([^)]*\)/){t=substr($0,RSTART+7,RLENGTH-8); gsub(/,/," ",t); print h, t; h=""}' > /run/q2metactl.tmp && mv /run/q2metactl.tmp /run/q2metactl.hands
 }
+again() {   # the tracker asks a new controller for its calibration once; one that just woke up has no answer yet and is left out
+  [ -n "$told" ] && [ "$told" != "$taken" ] && [ $tries -lt 20 ] && [ $((SECONDS-announced)) -ge 8 ] || return
+  local type id rest; announced=$SECONDS; : > $R/q2/ctl-again.tmp
+  while IFS=' :' read -r type id rest; do
+    grep -aq "Registering primary controller $id" $O/tracking.log || { tries=$((tries+1)); echo "$tries $type" >> $R/q2/ctl-again.tmp; }
+  done <<< "$told"
+  if [ -s $R/q2/ctl-again.tmp ]; then mv $R/q2/ctl-again.tmp $R/q2/ctl-again; log "a controller is not in the tracker yet, announced again (try $tries)"
+  else taken=$told; log "the tracker has all connected controllers"; fi
+}
 buzz() {   # SteamVR's driver writes into this pipe when a controller should vibrate; q2haptics gives it to Meta's tracker
   [ $MODE = live ] && [ -n "$told" ] && [ $((SECONDS-tried)) -ge 10 ] || return
   [ "$told" = "$buzzing" ] && kill -0 $BUZZ 2>/dev/null && return
@@ -204,14 +213,14 @@ if [ $MODE = live ]; then
   python3 $M/q2ctlinput.py > $O/ctlinput.txt 2>&1 & LOGGERS="$LOGGERS $!"   # only listens
   log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt), buttons to /dev/shm/q2ctl, vibration from /dev/shm/q2haptic. Stop: systemctl stop q3s-meta"
 else log "== 75 s: put the headset on or turn it slowly in a lit room, press a button on both controllers and hold them in view"; fi
-T0=$SECONDS; told=""; both=""; dead=" "; buzzing=""; BUZZ=""; tried=-10
+T0=$SECONDS; told=""; taken=""; announced=0; tries=0; both=""; dead=" "; buzzing=""; BUZZ=""; tried=-10
 while [ $MODE = live ] || [ $((SECONDS-T0)) -lt 75 ]; do
-  sleep 1; watchdog; hands; buzz
+  sleep 1; watchdog; hands; again; buzz
   for n in "${!PID[@]}"; do alive $n || [[ $dead == *" $n "* ]] || { dead="$dead$n "; log "$n ENDED: $(tail -n 6 $O/$n.log)"; }; done
   [[ $dead == *" sensors "* || $dead == *" tracking "* ]] && break
   if [ -z "$both" ] && [ $((SECONDS % 3)) = 0 ]; then   # each controller is announced to the tracker once it has connected
     c=$(controllers | sed -n 's/^right/0/p; s/^left/1/p' | sort)   # 0 is right on a Quest 3S
-    [ -z "$c" ] || [ "$c" = "$told" ] || { echo "$c" > $R/q2/ctl-late.tmp; mv $R/q2/ctl-late.tmp $R/q2/ctl-late; told=$c
+    [ -z "$c" ] || [ "$c" = "$told" ] || { echo "$c" > $R/q2/ctl-late.tmp; mv $R/q2/ctl-late.tmp $R/q2/ctl-late; told=$c; announced=$SECONDS
       [ "$(echo "$c" | wc -l)" = 2 ] && both=1; log "controllers connected: $(echo "$c" | sed 's/^0.*/right/; s/^1.*/left/' | tr '\n' ' ')"
       # the preload library cannot compare versions without Meta's update file, so this does
       echo "$c" | grep -vq ':210\.21\.65535:' && log "WARNING: a controller has other firmware than this Quest OS build expects (210.21.65535): update it in Quest OS"; }

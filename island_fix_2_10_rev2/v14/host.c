@@ -213,10 +213,9 @@ static int notify(struct ctl *c)
 static int late_done;
 static void check_late(void)
 {
-	// /q2/ctl-late (written by q2island-inner once both controllers have connected): lines "<type> <id:serial:fw>"
+	// /q2/ctl-late (written each time a controller connects): lines "<type> <id:serial:fw>"
 	int fd = open("/q2/ctl-late", 0); if (fd < 0) return;
 	static char b[512]; long n = read(fd, b, sizeof b - 1); close(fd); if (n <= 0) return; b[n] = 0;
-	late_done = 1;
 	for (char *p = b; *p; ) {
 		char *e = p; while (*e && *e != '\n') e++; char sv = *e; *e = 0;
 		if ((p[0] == '0' || p[0] == '1') && p[1] == ' ' && NC < 2) {
@@ -230,6 +229,7 @@ static void check_late(void)
 		}
 		*e = sv; p = *e ? e + 1 : e;
 	}
+	late_done = NC >= 2;   // desk-430: the second controller may wake up much later
 }
 // desk-251h: /q2/ctl-again (q2island-inner, when Meta's memory still lacks a hand ~8 s after the announcement):
 // lines "<n> <type>" - every line with a new n announces that controller again
@@ -307,7 +307,7 @@ __attribute__((used)) int q2main(int argc, char **argv)
 		}
 		for (int i = 0; i < NC; i++) { long r; if (evfd[i][0] < 0) continue; while ((r = recv(evfd[i][0], buf, sizeof buf, 0x40 /*MSG_DONTWAIT*/)) > 0) tot += r; }
 		if (!late_done && ((sent >= 2 && statusCb) || phase==2) && t % 4 == 0) check_late();
-		if (late_done && t % 4 == 2) check_again();
+		if (NC && t % 4 == 2) check_again();
 		if (t % 20 == 0) dprintf(1, "alive; power client %s; event bytes from tracker %ld\n", powerClient ? "registered" : "not yet", tot);
 		usleep(250000);
 	}

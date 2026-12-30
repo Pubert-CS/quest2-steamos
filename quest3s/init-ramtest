@@ -5,6 +5,8 @@
 # sees it, else after 15 minutes unless /tmp/stay exists.
 # With --steamos in the image (/etc/q3s = quest3s/steamos-root.sh) it then gets SteamOS's disk from the PC over the same
 # cable (q3nbd) and goes on with the port's own start script. The storage driver is left out: nothing can write to the headset.
+# q3s_storage= on the command line (pack_ramtest.py --storage) loads it, and quest3s/storage.sh guards it. run: SteamOS is on the
+# headset, no PC and no time limit. copy: puts it there. look: as without, only that the partitions can be read.
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 mount -t proc proc /proc; mount -t sysfs sys /sys
 mount -t tmpfs -o mode=755 dev /dev; mount -t tmpfs tmp /tmp; mount -t tmpfs run /run
@@ -13,6 +15,8 @@ mknod -m 666 /dev/null c 1 3; mknod /dev/kmsg c 1 11   # the stock kernel has no
 mdev -s
 exec </dev/null >/dev/kmsg 2>&1
 L() { echo "q3s: $*"; }
+arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^$1=//p"; }
+own=$(arg q3s_storage)
 led() { for c in red green blue; do echo $([ $c = "$1" ] && echo 60 || echo 0) > /sys/class/leds/$c/brightness; done 2>/dev/null; }
 ( sleep 120; grep -q configured /sys/class/udc/*/state || { L "no PC after 2 minutes, restarting"; reboot -f; }
   sleep 780; [ -e /tmp/stay ] || { L "15 minutes over, restarting"; reboot -f; } ) & TIMER=$!
@@ -20,7 +24,7 @@ led() { for c in red green blue; do echo $([ $c = "$1" ] && echo 60 || echo 0) >
 echo 1 > /sys/class/firmware/timeout   # msm_drm asks for a panel file we do not have and would wait 60 s for it
 # The list stock recovery uses. It is not in dependency order, so go round until a pass loads nothing new.
 cd /lib/modules; left=$(cat modules.load.recovery); n=-1
-[ -e /etc/q3s ] && left=$(grep -v ufs modules.load.recovery)
+[ -e /etc/q3s ] && [ -z "$own" ] && left=$(grep -v ufs modules.load.recovery)
 # insmod ignores driver options on the kernel command line, and the bootloader names the panel there: without it msm_drm
 # sets up its default panel, not the one in this headset. The only other ones, qcom_dload_mode's, turn on crash dumps.
 panel=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^msm_drm\.//p')
@@ -108,13 +112,22 @@ steamos() {
   fi
   [ -x /bin/qscreen ] && /bin/qscreen -r 270 -k > /tmp/qscreen.log 2>&1 &   # the log as text, until the desktop is ready (q3skms)
   ip link set lo up; ip link set usb0 up
-  L "SteamOS: waiting for tools/q3s_serve.py on the PC"
-  min=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^q3s_minutes=//p')
-  q3nbd usb0 10809 ${min:-60} || { L "no disk"; return; }
-  kill $TIMER   # q3nbd restarts the headset from here on: when the PC or the cable is gone, or after q3s_minutes
   echo 1 > /proc/sys/kernel/panic_on_oops
-  writable_disk
-  old_names
+  if [ "$own" = run ]; then
+    kill $TIMER
+    sh /etc/q3s-storage lock || { L "SteamOS cannot start, to the boot menu in a minute"; sleep 60; q3nbd bootloader; }
+  else
+    L "SteamOS: waiting for tools/q3s_serve.py on the PC"
+    min=$(arg q3s_minutes)
+    q3nbd usb0 10809 ${min:-60} || { L "no disk"; return; }
+    kill $TIMER   # q3nbd restarts the headset from here on: when the PC or the cable is gone, or after q3s_minutes
+    writable_disk
+    old_names
+    case "$own" in
+      look) sh /etc/q3s-storage lock all || return ;;
+      copy) sh /etc/q3s-storage lock && sh /etc/q3s-storage copy && q3nbd bootloader; return ;;   # Quest OS must not start now
+    esac
+  fi
   rm -f /usr/bin/qscreen /usr/bin/q3slogo /usr/bin/q3scharge /usr/share/q3smodules.tar.gz /usr/share/q3saudio.tar.gz   # for the Quest 2
   export _Q2P_DONE=1   # it does not ask whether the power button or a charger started the headset
   exec sh /init.q3s

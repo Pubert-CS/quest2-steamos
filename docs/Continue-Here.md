@@ -6,6 +6,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 - **SteamOS runs on the Quest 3S (2026-12-29)**, with the desktop and Steam's sign-in screen drawn by the GPU, sound, Bluetooth and Wi-Fi (connected, 5 to 10 MB/s). Battery, Wi-Fi, Bluetooth, sound, the PC window and the saved log start by themselves. What works and what does not: `docs/Quest3S-Drivers.md`.
 - **Nothing has been flashed.** The kernel and the start-up image come from RAM (`fastboot boot`), the disk comes from the PC over the USB cable. A restart brings Quest OS back; SteamOS does that by itself after 60 minutes, or when the PC stops answering for 40 s.
+- **Asked for on 2026-12-29: SteamOS without a PC.** Everything is prepared and nothing is erased or flashed yet; steps and state in "SteamOS without a PC" in `docs/Quest3S-Drivers.md`. The user said "later" to erasing Quest OS's apps and data (2026-12-29): do not start `--storage copy` and do not ask again until they bring it up. Saves of two games are in `Downloads/SteamOS-Frame/quest-backup-2026-12-29`.
 - Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52532151147, with the packet block and `q3s-ncm-lost-timer.patch`; no USB hang seen with it so far, which does not prove the repair.
 - **Names on the headset are `q3s...`, not `q2...`** ("Names" in `docs/Quest3S-Drivers.md`). Do not start an image from before the rename on this disk: the old and the new services would both run.
 
@@ -18,16 +19,22 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | `quest3s/remote.py`, `tools/q3s_remote.py` | The headset's desktop in a window on the PC, with mouse and keyboard |
 | `quest3s/pack_island.py`, `quest3s/island-inner.sh` | Meta's tracking services: the archive with their files, and the script that runs them, as a 75 s test or `live` |
 | `quest3s/q3sdirect.c` | Vulkan layer for gamescope: its pictures go to the lens warp (`q2gpuwarp` in `image/src/init/init`) without the CPU |
+| `quest3s/q3camera.c` | Asks Meta's sensors service for the colour cameras' pictures and counts them |
+| `quest3s/check.py` | The guided check of everything that needs hands |
+| `quest3s/storage.sh` | SteamOS on the headset's own storage |
+| `quest3s/adb.sh`, `tools/q3s_adb.py` | adb over the cable: shell, files, a picture of the desktop ("adb" in the driver table) |
 | `tools/q3s_rates.py`, `tools/q3s_gpucompare.py` | Measure all refresh rates; compare what the GPU draws with a PC graphics card |
 | `tools/test_quest3s.py` | Checks all of it without a headset |
 
 ## Next steps
 
-1. **Somebody has to pick them up.** Motion data, vibration and the button reader work with the right controller lying still (`island-inner.sh live`). Wake the left one, hold both in front of the cameras, press everything: `ctlinput.txt` shows the buttons, `metapose.txt` the positions. The parser of `hands()` fits Meta's real report, but was never needed yet.
-2. **Position (6DoF)**: start `island-inner.sh live` and move the headset in a lit room; `/var/log/q3s/metapose.txt` shows `p=(...)`. SteamVR starts the same tracking by itself.
-3. By hand: press the buttons, move the lens slider and look at the picture, sign in to Steam, start a game. Then measure the frame rate again.
+0. **SteamOS restarts by itself while Meta's tracking runs** (three runs of three): "Sudden restarts" in the driver table. The user stopped the search on 2026-12-29 at the point where the logs are searched for the program that asks for the colour cameras.
+1. **The guided check** (`/opt/q3s/check`, needs a person, SteamVR off) went through on 2026-12-29, all 27 (the left controller's position after two repairs: `check_late()` in `v14/host.c`, `again()` in `island-inner.sh`). New and not answered yet: three questions about the lenses. The first version could not be read, the text is now big and in the middle: `DISPLAY=:0 xterm -fa Monospace -fs 48 -geometry 41x20+0+0 -e /opt/q3s/check sharp single straight`, or only a grid with one word: `check grid`. Answers: `/var/log/q3s/check.txt` and the log on the PC.
+2. If a position is missing there: `/var/log/q3s/metapose.txt` shows `p=(...)`, `ctlinput.txt` the raw buttons.
+3. By hand: look at the picture while the lens slider moves, sign in to Steam, start a game. Then measure the frame rate again.
 4. SteamVR by eye: `q3svr start`, wait 30 s, look and turn the head. Then a VR game.
-5. Colour cameras, a stronger charger, a USB device.
+5. **Colour cameras** work (60 pictures a second, 2026-12-29, "Colour cameras" in the driver table). Open: look at a picture by eye (it shows the room: ask first), and give them to Linux programs as a normal camera. The packed archive with `q3camera` inside was unpacked and tried with the command in that section.
+6. A stronger charger, a USB device.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.
 
@@ -38,7 +45,10 @@ Private files with this headset's calibration (serial number inside, never commi
 | Wi-Fi "wrong key" | The password did not get through the headset's own window correctly; sent from the PC it worked at once |
 | Wi-Fi joins but no answer from the router | Bluetooth's half of the chip was on during the first connection |
 | Wi-Fi sees the network but never joins (runs 12:48 to 13:33 on 2026-12-29) | The driver made up a new address at every start, and Steam had tied the saved network to one of them (`client_networkmanager.txt`: "Upgrading connection"). `hardware.sh` now gives the driver one kept address in `wlan_mac.bin`. It must not start with `02`: the driver turns that into `00` |
-| 3D windows stay black | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it; see "Desktop on the GPU" in the driver table |
+| The sensors service ends when the colour cameras switch on | `libqmcl.so` and `libcamxtintlessalgo.so` were missing in the archive; `pack_island.py` now packs them |
+| A program of ours stops with "Failed to clone native_handle" | `native_handle_clone()` in `shim.c` looked libcutils up, which finds nothing when the program loaded it with `dlopen()`. It now makes the copy itself; `tools/test_handle.c` fails with the old library and passes with the new one on the headset, and `q3camera` works with it |
+| Making a new disk with SteamOS's `mkfs.btrfs` | Linux 5.10 mounts it read-only at best (`block-group-tree`); copy the working disk |
+| 3D windows stayed black (fixed 2026-12-29) | `GALLIUM_DRIVER=zink` in this Mesa draws a frame and drops it, `MESA_LOADER_DRIVER_OVERRIDE=zink MESA_VK_WSI_DEBUG=sw` works; see "Desktop on the GPU" in the driver table |
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
 | Controllers connected, but 0 motion samples | Meta's library threw them away without its update file; see "Meta's tracking" in the driver table |
