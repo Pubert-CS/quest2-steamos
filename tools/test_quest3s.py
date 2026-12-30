@@ -119,6 +119,17 @@ def test_webhelper():
                 assert got["steamwebhelper.sh"].endswith(b'$(pwd)/steamwebhelper-q3s "$@" &> log\n') and got["steamwebhelper-q3s"].endswith(b'exec "$(dirname "$0")/steamwebhelper" "$@" $A\n')
 
 
+def test_apps():
+    """The settings page and the menus come with the 3S's names, and the program that writes the Quest 2's boot_a does not."""
+    with tarfile.open(fileobj=io.BytesIO(p.apps())) as t: a = {i.name: t.extractfile(i).read() for i in t if i.isfile()}
+    assert {"q3sapps/panel.py", "q3sapps/settings.py", "q3sapps/q3s-settings.path"} <= set(a) and not any(b"boot_a" in d for d in a.values())
+    assert b"/var/lib/q3s" in a["q3sapps/settings.py"] and b"/run/user/1000/q2-set" in a["q3sapps/q3s-settings.path"]
+    for n, d in a.items():
+        if n.endswith(".py"): compile(d, n, "exec")
+    init = p.rename(open(R + "/image/src/init/init", "rb").read())
+    for u in re.search(rb"for u in (q3s-panel[^;]*);", init)[1].split(): assert b"q3sapps/" + u in [n.encode() for n in a], u
+
+
 def test_wear():
     """quest3s/wear.py: picking the headset up ends its sleep; a tap on the power button while it is worn, a nudge and a slow drift do not.
     A held menu button recenters once, and putting the headset on does, once after each start of the tracking."""
@@ -558,4 +569,7 @@ if len(sys.argv) > 4:
     ko = {n.split("/")[-1] for n in files(b) if n.endswith(".ko")}
     print("kernel", re.search(rb"Linux version (\d\S+)", b[4096:4096 + ksz]).group(1).decode(), "with", f"{len(ko)} own drivers" if ko else "the stock drivers")
     assert not ko or not set(order) - ko, set(order) - ko
+    if "init.q3s" in (f := files(b)):   # nothing of the port from the old base image where the repository has a newer one
+        old = [n for n, r in p.CURRENT.items() if f[n] != (p.driver if "driver" in n else bytes)(open(f"{R}/image/prebuilt/{r}", "rb").read())]
+        assert not old, f"not the repository's: {old}"
 print("quest3s: ok")

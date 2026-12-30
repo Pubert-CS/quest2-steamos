@@ -31,7 +31,7 @@ CONF
 # Only the services that work here. The rest drives Quest 2 hardware: cameras, SyncBoss, Meta's tracker, CPU
 # numbers of an 8-core chip.
 for l in $W/*.wants/q3s-*; do
-  case "${l##*/}" in q3s-kmsd.service|q3s-desktop.service|q3s-klog.service|q3s-shmclean.service|q3s-buttons.service|q3s-vr.service) ;; *) rm -f "$l" ;; esac
+  case "${l##*/}" in q3s-kmsd.service|q3s-desktop.service|q3s-klog.service|q3s-shmclean.service|q3s-buttons.service|q3s-vr.service|q3s-settings.path|q3s-apk.path) ;; *) rm -f "$l" ;; esac
 done
 # The first two give the USB port a new function, and SteamOS's disk hangs on that cable. The desktop starts the others: they
 # load Quest 2 drivers and firmware and set up its Bluetooth chip.

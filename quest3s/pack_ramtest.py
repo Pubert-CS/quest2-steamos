@@ -14,7 +14,7 @@ build-quest3s-kernel.yml) our own kernel and drivers take the place of the stock
 data and puts SteamOS's disk there. run: starts that one, without a PC; storage.sh can write this image to the boot partition.
 --firmware adds the GPU's files from the stock vendor partition, --add unpacks an archive (q3sgputest.tar.gz) over the root.
 """
-import argparse, glob, gzip, os, re, struct, tarfile, zlib
+import argparse, glob, gzip, io, os, re, struct, sys, tarfile, zlib
 
 PAGE = 4096
 up = lambda n: (n + PAGE - 1) // PAGE * PAGE
@@ -100,8 +100,7 @@ def alpine(base):
 
 
 def tools(archives):
-    """The port's tools with their 3S names. A later archive replaces files of the ones before it.
-    shortcut: names inside its .tar.gz files stay; q2apps.tar.gz, once our base image has it, needs them renamed too."""
+    """The port's tools with their 3S names. A later archive replaces files of the ones before it. Names inside its .tar.gz files stay."""
     out = {}
     while archives := archives.lstrip(b"\0"):
         z = zlib.decompressobj(31)
@@ -144,6 +143,28 @@ def unpacked(path):
     return out
 
 
+# --base is an old release of the port. These are the repository's, as in the Quest 2's images (repack-init.yml).
+CURRENT = {"usr/share/q3svr/driver_q2hmd.so": "driver_q2hmd.so", "usr/share/q3svr/libq2vrdisplay.so": "libq2vrdisplay.so",
+           "usr/share/q3sgpu.tar.gz": "q2gpu.tar.gz", "usr/share/q3sgpu-android.tar.gz": "q2gpu-android.tar.gz"}
+
+
+def apps():
+    """tools/q2apps (settings page, Quest-style menu, Android apps) with the 3S's names."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+    import q2apps_bundle
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(q2apps_bundle.bundle())) as old, tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as new:
+        for i in old:
+            data = old.extractfile(i).read() if i.isfile() else b""
+            if i.name.endswith("/q2update.py"):   # it writes boot_a
+                data = b"#!/usr/bin/python3\nraise SystemExit('q3supdate is not for the Quest 3S: start a new image from the PC')\n"
+            i.name = rename(b"/" + i.name.encode())[1:].decode()
+            data = data if b"\0" in data else rename(data)
+            i.size = len(data)
+            new.addfile(i, io.BytesIO(data))
+    return gzip.compress(raw.getvalue(), 9, mtime=0)
+
+
 def steamos(q3nbd):
     here = os.path.dirname(os.path.abspath(__file__))
     port = os.path.join(here, "..", "image")
@@ -152,8 +173,8 @@ def steamos(q3nbd):
             ("etc/q3s-watch", text(here, "disk-watch.sh"), 0o100755), ("etc/q3s-sound", text(here, "sound.sh"), 0o100755),
             ("etc/q3s-hardware", text(here, "hardware.sh"), 0o100755), ("etc/q3s-remote", text(here, "remote.py"), 0o100755),
             ("etc/q3s-check", text(here, "check.py"), 0o100755), ("etc/q3s-storage", text(here, "storage.sh"), 0o100755), ("etc/q3s-adb", text(here, "adb.sh"), 0o100755), ("etc/q3s-wear", text(here, "wear.py"), 0o100755),
-            ("init.q3s", rename(text(port, "src", "init", "init")), 0o100755),
-            ("usr/share/q3sgpu.tar.gz", open(os.path.join(port, "prebuilt", "q2gpu.tar.gz"), "rb").read(), 0o100644)]
+            ("usr/share/q3svr/q3sapps.tar.gz", apps(), 0o100644), ("init.q3s", rename(text(port, "src", "init", "init")), 0o100755),
+            *((n, driver(d) if n.endswith("/driver_q2hmd.so") else d, 0o100644) for n, d in ((n, open(os.path.join(port, "prebuilt", f), "rb").read()) for n, f in CURRENT.items()))]
 
 
 def pack(stock, base, init, kernel=None, extra=(), os_=False, storage=None):
