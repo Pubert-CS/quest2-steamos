@@ -91,6 +91,23 @@ def test_built():
         assert p.unpacked(d + "/x.tar.gz") == [("opt", b"", 0o40755), ("opt/x", b"hi", 0o100755), ("opt/y", b"x", 0o120777)]
 
 
+def test_webhelper():
+    """Steam's web helper keeps its name (gamescope looks for it) and starts through the port's script, also after an earlier image or an update."""
+    init = p.rename(open(os.path.join(R, "image", "src", "init", "init"), "rb").read().replace(b"\r\n", b"\n"))
+    part = init[init.index(b'WH="$SD/steamrtarm64/steamwebhelper"\n'):]; part = part[:part.index(b'  L "steamwebhelper wrapped"\nfi\n') + 32]
+    for have in {"steamwebhelper": b"\x7fELF new"}, {"steamwebhelper": b"#!/bin/sh\nq2wrap299", "steamwebhelper.q2real": b"\x7fELF new"}, {"steamwebhelper": b"\x7fELF new", "steamwebhelper.q2real": b"\x7fELF old"}:
+        with tempfile.TemporaryDirectory() as d:
+            w = os.path.join(d, "steamrtarm64"); os.mkdir(w)
+            for name, data in (*have.items(), ("steamwebhelper.sh", b'#!/bin/bash\necho "steamwebhelper: x"\nexec taskset 0x7c $(pwd)/steamwebhelper "$@" &> log\n')):
+                open(os.path.join(w, name), "wb").write(data)
+            for again in range(2):
+                r = subprocess.run(["sh", "-c", 'SD=.; UIDN=$(id -u); GIDN=$(id -g); L() { echo "$@"; }\n' + part.decode()], cwd=d, capture_output=True, text=True)
+                assert r.stdout == "steamwebhelper wrapped\n" and not r.stderr, r
+                got = {n: open(os.path.join(w, n), "rb").read() for n in os.listdir(w)}
+                assert sorted(got) == ["steamwebhelper", "steamwebhelper-q3s", "steamwebhelper.sh"] and got["steamwebhelper"] == b"\x7fELF new", got.keys()
+                assert got["steamwebhelper.sh"].endswith(b'$(pwd)/steamwebhelper-q3s "$@" &> log\n') and got["steamwebhelper-q3s"].endswith(b'exec "$(dirname "$0")/steamwebhelper" "$@" $A\n')
+
+
 def test_names():
     """pack_ramtest.rename(): the port's init and tools get 3S names, and what compiled programs look for keeps its name."""
     for old, new in ((b"systemctl start q2-kmsd; q2steam & pgrep -f '[q]2vrd' /proc/cmdline q2_vrauto=0", b"systemctl start q3s-kmsd; q3ssteam & pgrep -f '[q]3svrd' /proc/cmdline q3s_vrauto=0"),

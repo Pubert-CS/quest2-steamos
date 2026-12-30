@@ -1,5 +1,5 @@
 # /run/q3s/q3s-watch (q3s-watch.service): when requests to SteamOS's disk stay unanswered for 10 s, writes to the serial port
-# what the headset is doing. Everything it uses is in /run, which is RAM. q3nbd restarts the headset after 40 s.
+# what the headset is doing. Everything it uses is in /run, which is RAM. q3nbd restarts the headset after 90 s.
 # It also restarts the headset when it gets too hot: Quest OS has a program for that, the kernel alone stops at 145 degrees.
 bb() { /run/q3s/ld-musl-aarch64.so.1 /run/q3s/busybox "$@"; }
 # only the ones that move while it hangs are interesting: twice, 4 s apart

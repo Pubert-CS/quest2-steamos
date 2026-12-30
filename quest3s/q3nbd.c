@@ -6,7 +6,7 @@
  * q3nbd bootloader     restarts the headset into its boot menu; busybox can't
  *
  * Exits with 0 once the disk is there; a process stays behind that restarts the headset (into Quest OS, nothing is
- * flashed) when the connection ends, when the PC leaves a request unanswered for 40 s, or after <minutes>. It keeps working after switch_root: it is static and needs no file. */
+ * flashed) when the connection ends, when the PC leaves a request unanswered for 90 s, or after <minutes>. It keeps working after switch_root: it is static and needs no file. */
 #include <arpa/inet.h>
 #include <endian.h>
 #include <errno.h>
@@ -88,7 +88,7 @@ int main(int argc, char **argv)
 	if (ioctl(n, NBD_SET_BLKSIZE, (unsigned long)BLOCK) ||
 	    ioctl(n, NBD_SET_SIZE_BLOCKS, (unsigned long)(be64toh(hello.size) / BLOCK)) ||
 	    ioctl(n, NBD_SET_FLAGS, (unsigned long)(NBD_FLAG_HAS_FLAGS | NBD_FLAG_SEND_FLUSH)) ||
-	    ioctl(n, NBD_SET_TIMEOUT, 40UL) ||	/* closes the connection, which ends NBD_DO_IT below */
+	    ioctl(n, NBD_SET_TIMEOUT, 90UL) ||	/* closes the connection, which ends NBD_DO_IT below; a full SSD in the PC was seen to freeze for 56 s */
 	    ioctl(n, NBD_SET_SOCK, (unsigned long)s)) die("nbd");
 
 	if (fork() == 0) {

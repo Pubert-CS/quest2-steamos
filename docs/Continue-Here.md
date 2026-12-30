@@ -5,7 +5,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 ## State
 
 - **SteamOS runs on the Quest 3S (2026-12-29)**, with the desktop and Steam's sign-in screen drawn by the GPU, sound, Bluetooth and Wi-Fi (connected, 5 to 10 MB/s). Battery, Wi-Fi, Bluetooth, sound, the PC window and the saved log start by themselves. What works and what does not: `docs/Quest3S-Drivers.md`.
-- **Nothing has been flashed.** The kernel and the start-up image come from RAM (`fastboot boot`), the disk comes from the PC over the USB cable. A restart brings Quest OS back; SteamOS does that by itself after 60 minutes, or when the PC stops answering for 40 s.
+- **Nothing has been flashed.** The kernel and the start-up image come from RAM (`fastboot boot`), the disk comes from the PC over the USB cable. A restart brings Quest OS back; SteamOS does that by itself after 60 minutes, or when the PC stops answering for 90 s. It starts straight in SteamVR (about 50 s until Steam is in it); off: `touch /var/lib/q3s/noautostart`.
 - **Asked for on 2026-12-29: SteamOS without a PC.** Everything is prepared and nothing is erased or flashed yet; steps and state in "SteamOS without a PC" in `docs/Quest3S-Drivers.md`. The user said "later" to erasing Quest OS's apps and data (2026-12-29): do not start `--storage copy` and do not ask again until they bring it up. Saves of two games are in `Downloads/SteamOS-Frame/quest-backup-2026-12-29`.
 - Kernel: `build-quest3s-kernel.yml` (all 268 drivers), patches `patches/q3s-*`. In use: run 52532151147, with the packet block and `q3s-ncm-lost-timer.patch`; no USB hang seen with it so far, which does not prove the repair.
 - **Names on the headset are `q3s...`, not `q2...`** ("Names" in `docs/Quest3S-Drivers.md`). Do not start an image from before the rename on this disk: the old and the new services would both run.
@@ -28,7 +28,7 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## Next steps
 
-0. **SteamOS restarts by itself while Meta's tracking runs** (three runs of three): "Sudden restarts" in the driver table. The user stopped the search on 2026-12-29 at the point where the logs are searched for the program that asks for the colour cameras.
+0. **Sudden restarts:** one was the PC's drive standing still (limit now 90 s; the PC's drives are 98 % full). Three older ones are not explained; the colour cameras are the suspects and stay off now. See "Sudden restarts" in the driver table. Needed: a run of 40 minutes or more, from about 25 % battery (SteamVR takes about 8 % in 20 minutes, even on the cable).
 1. **The guided check** (`/opt/q3s/check`, needs a person, SteamVR off) went through on 2026-12-29, all 27 (the left controller's position after two repairs: `check_late()` in `v14/host.c`, `again()` in `island-inner.sh`). New and not answered yet: three questions about the lenses. The first version could not be read, the text is now big and in the middle: `DISPLAY=:0 xterm -fa Monospace -fs 48 -geometry 41x20+0+0 -e /opt/q3s/check sharp single straight`, or only a grid with one word: `check grid`. Answers: `/var/log/q3s/check.txt` and the log on the PC.
 2. If a position is missing there: `/var/log/q3s/metapose.txt` shows `p=(...)`, `ctlinput.txt` the raw buttons.
 3. By hand: look at the picture while the lens slider moves, sign in to Steam, start a game. Then measure the frame rate again.
@@ -52,7 +52,8 @@ Private files with this headset's calibration (serial number inside, never commi
 | Steam dies at the start with the repaired OpenGL settings | Its browser must not get `MESA_LOADER_DRIVER_OVERRIDE`; the wrapper removes it |
 | Cameras stay off, tracker in "Standby" | `trackingfidelityservice` was missing; see "Meta's tracking" in the driver table |
 | Controllers connected, but 0 motion samples | Meta's library threw them away without its update file; see "Meta's tracking" in the driver table |
-| `vkcube-wayland` in gamescope stopped after a few pictures | A bug in the Vulkan layer of gamescope 3.16.30, repaired in 3.17.4. The image brings the newer layer |
+| `vkcube-wayland` in gamescope stopped after a few pictures | A bug in the Vulkan layer of gamescope 3.16.30, repaired in 3.17.4. The image brings the newer layer, only for Wayland programs (`VK_IMPLICIT_LAYER_PATH=/opt/q3s/vulkan/wayland`): with it as the normal one, Steam's desktop screen was black |
+| Steam's web helper started through a link with the name gamescope looks for | Chromium takes its name from the real file, so it was `steamwebhelper.q2real` again |
 | The GPU picture path falls back to the CPU | Its self-test compared the one pixel under the mouse pointer; it now looks around the middle |
 
 ## Frame rate of the desktop (goal: 60 pictures a second, reached 2026-12-29)

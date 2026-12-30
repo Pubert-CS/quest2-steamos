@@ -89,9 +89,12 @@ if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the le
 JSON
 fi
 L=libVkLayer_FROG_gamescope_wsi_aarch64.so
-if [ -f /lib/$L ]; then   # gamescope's own layer from a newer release (docs/BUILDING.md): SteamOS's lets Wayland programs crash
-  mkdir -p $Q/vulkan; [ -e $Q/vulkan/$L.steamos ] || cp -p $NR/usr/lib/$L $Q/vulkan/$L.steamos
-  cp /lib/$L $NR/usr/lib/$L.new && mv $NR/usr/lib/$L.new $NR/usr/lib/$L
+if [ -f /lib/$L ]; then   # gamescope's own layer from a newer release, only for Wayland programs: they crash with SteamOS's, and Steam's desktop
+  # screen stays black with the newer one. Use: VK_IMPLICIT_LAYER_PATH=/opt/q3s/vulkan/wayland <program>
+  mkdir -p $Q/vulkan/wayland; cp /lib/$L $Q/vulkan/wayland/
+  sed "s|\"library_path\".*|\"library_path\": \"/opt/q3s/vulkan/wayland/$L\",|" $NR/usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json > $Q/vulkan/wayland/gamescope.json
+  # an earlier image had put the newer one in SteamOS's place
+  [ ! -e $Q/vulkan/$L.steamos ] || { cp -p $Q/vulkan/$L.steamos $NR/usr/lib/$L.new && mv $NR/usr/lib/$L.new $NR/usr/lib/$L && rm $Q/vulkan/$L.steamos; }
 fi
 cat > $W/q3s-hardware.service <<'UNIT'
 [Unit]

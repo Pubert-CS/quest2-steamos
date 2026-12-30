@@ -60,6 +60,10 @@ KEEP = ("android.hidl.", "android.system.suspend", "android.hardware.sensors", "
         "vendor.qti.hardware.display.allocator", "vendor.qti.hardware.display.mapper")
 KEEP_ODM = ("oculus.internal", "horizonos.perception.", "vendor.meta.parfait")   # served by the tracker and the sensors service
 
+# While it starts, the tracker asks three times for a Meta program that does not run here and waits 10 s each time; the head stays
+# frozen that long. 128 ms do: "x28 = x20 (10000) * 1000000 ns" becomes "x28 = 1000000 ns << 7".
+RIPC, WAIT, SHORT = "/lib64/libripcclient.oculus.so", bytes.fromhex("9c7e089b"), bytes.fromhex("1ce179d3")
+
 APEXES = [("system__system_apex_com.android.runtime.apex", "system_system_apex_com.android.runtime.apex", "com.android.runtime"),
           ("vendor__apex_com.android.vndk.current.on_vendor.apex", "vendor_apex_com.android.vndk.current.on_vendor.apex", "com.android.vndk.v34"),
           *((f"system__system_apex_com.android.{a}.apex", f"system_system_apex_com.android.{a}.apex", f"com.android.{a}") for a in ("art", "i18n", "os.statsd"))]
@@ -170,6 +174,9 @@ def main(fw, shim, host, camera, out):
                 continue
             body = data[p] if p in data else open(fs[p][2], "rb").read()
             ti.size, ti.mode = len(body), fs[p][1] if p in fs else 0o755
+            if p.endswith(RIPC):
+                assert body.count(WAIT) == 1, f"{p}: another build, the 10 s wait is not where it was"
+                body = body.replace(WAIT, SHORT)
             total += len(body)
             tar.addfile(ti, io.BytesIO(body))
     print(f"{out}: {len(files | set(data))} files, {total >> 20} MB, {os.path.getsize(out) >> 20} MB packed")

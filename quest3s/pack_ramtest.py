@@ -34,6 +34,16 @@ TEXTS = (   # right on a Quest 2, wrong here
     (b"type on the USB keyboard", b"type in the window on the PC (tools/q3s_remote.py)"),
     (b"oculus_quest2_controller_", b"oculus_quest_plus_controller_"),   # SteamVR's own model of the 3S's controllers
     (b"Display (splash fb): 1920x3664 (qscreen)", b"Panel: 1920x3664"),
+    # gamescope knows Steam's own windows by the program's name, "steamwebhelper". The port calls the program "steamwebhelper.q2real" and
+    # puts a script in its place, so gamescope made the VR keyboard's window as big as the screen, and no beam reached the delete key.
+    # Here the program keeps its name, and Valve's steamwebhelper.sh, which starts it, starts the port's script.
+    (b"""if [ -f "$WH.q2real" ] && ! grep -q 'q3swrap299' "$WH" 2>/dev/null && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" != '177ELF' ]; then rm -f "$WH"; cp -p "$WH.q2real" "$WH"; fi""",
+     b"""if [ -f "$WH.q2real" ]; then if [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" = '177ELF' ]; then rm -f "$WH.q2real"; else mv -f "$WH.q2real" "$WH"; fi; fi"""),
+    (b"""  mv -f "$WH" "$WH.q2real"\n  cat > "$WH" <<'WRAP'\n""",
+     b"""  sed -i 's|/steamwebhelper "|/steamwebhelper-q3s "|' "$WH.sh"; grep -q -- '-q3s "' "$WH.sh" || L "steamwebhelper.sh is another one: Steam runs without our settings"\n  cat > "$WH-q3s" <<'WRAP'\n"""),
+    (b"""  chmod 755 "$WH"; chown "$UIDN:$GIDN" "$WH"\n""", b"""  chmod 755 "$WH-q3s"; chown "$UIDN:$GIDN" "$WH-q3s"\n"""),
+    (b"steamwebhelper.q2rea[l]", b"arm64/steamwebhelpe[r]"),
+    (b"steamwebhelper.q2real", b"steamwebhelper"),
 )
 
 DRIVER = (   # the names SteamVR shows; compiled, so a new one can not be longer
@@ -165,9 +175,9 @@ def pack(stock, base, init, kernel=None, extra=(), os_=False, storage=None):
     rd = b"\0" * 4 + linux + files
     hdr = bytearray(stock[:PAGE])
     struct.pack_into("<II", hdr, 8, len(kernel), len(rd))
-    # q3s_vrauto=0: Steam does not wait 60 s for SteamVR first. q3s_gpudcvs=1: the GPU picks its speed (that crashed a Quest 2)
+    # q3s_gpudcvs=1: the GPU picks its speed (that crashed a Quest 2)
     # q3s_mon=75: the desktop is 2 x 37 degrees wide
-    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q3s_rootdev=nbd0 q3s_vrauto=0 q3s_gpudcvs=1 q3s_mon=75" if os_ else b"")
+    cmd = b"panic=10 loglevel=7" + (b" printk.devkmsg=on systemd.log_target=kmsg q3s_rootdev=nbd0 q3s_gpudcvs=1 q3s_mon=75" if os_ else b"")
     if storage:
         cmd = (cmd.replace(b"nbd0", b"userdata") if storage == "run" else cmd) + b" q3s_storage=" + storage.encode()
     hdr[44:44 + 1536] = cmd.ljust(1536, b"\0")

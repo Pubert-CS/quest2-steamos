@@ -147,10 +147,11 @@ for s in 'syncboss packet' syncboss_{input_update_firmware,input_unpair,update_f
 { grep -hE '^[A-Za-z0-9_.-]+=' $R/{system,vendor}/build.prop $R/{system_ext,product,odm}/etc/build.prop
   sed -n 's/^ro\.product\.vendor\./ro.product./p; s/^ro\.vendor\.build\.fingerprint=/ro.build.fingerprint=/p' $R/vendor/build.prop
   sed -nE '/serialno/d; s/^androidboot\.([^ ]+) = "(.*)"$/ro.boot.\1=\2/p' /proc/bootconfig
+  # ocal.rgb=0: the tracker does not switch the colour cameras on every 21 s to check their calibration (suspected of the sudden restarts)
   # fw_update_complete: "no update is pending" (Meta's fw_init, which would do one, does not exist here)
   printf '%s\n' ro.hardware=panther ro.boot.hardware=panther sys.boot_completed=1 dev.bootcomplete=1 vendor.syncbosshal.fw_update_complete=true \
     persist.vendor.syncbosshal.disable_fw_version_check=false vendor.syncbosshal.wait_for_service=false vendor.syncboss_consumers_ctl_stop=false \
-    log.tag=D persist.log.tag=D q3s.guard=yes; } > $R/q2/props
+    persist.vendor.ovr.tracking.ocal.rgb=0 log.tag=D persist.log.tag=D q3s.guard=yes; } > $R/q2/props
 chmod 666 $R/q2/props
 # The answer can only come from the preload library: Android's real property store is not here.
 [ "$(tool "$SYSTEM" /system/bin/getprop q3s.guard 2>$O/guard.txt)" = yes ] || abort "the preload library does not work, so updates would not be refused: $(tail -n 3 $O/guard.txt)"
