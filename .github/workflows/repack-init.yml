@@ -32,6 +32,16 @@ on:
       - image/src/island/q2logd.py
       - image/prebuilt/island/q2islandhost
       - image/prebuilt/island/q2metapose
+      - tools/q2apps/**
+      - tools/q2apps_bundle.py
+      - tools/test_q2apps_bundle.py
+      - tools/test_capture_bindings.py
+      - tools/test_questui.py
+      - tools/test_settings.py
+      - image/prebuilt/libq2tex.so
+      - image/prebuilt/libXrApiLayer_Q2_quest.so
+      - image/src/questapk/**
+      - image/build.sh
       - image/src/hmd/**
       - image/src/island/metapose.c
       - tools/test_headpose.py
@@ -120,9 +130,13 @@ jobs:
 
       - name: Quest panel and Quest APKs (tools/q2apps)
         run: |
-          for t in runtime settings apk launch questui; do echo "== $t"; python3 -B tools/test_$t.py || exit 1; done
+          for t in runtime settings apk launch questui q2apps_bundle capture_bindings camera_interruptions loading pose_wait room_setup scanout_performance vrmem; do echo "== $t"; python3 -B tools/test_$t.py || exit 1; done
           python3 -B tools/make_lepton_patch.py && git diff --exit-code tools/q2apps/lepton-patch.sh   # made from the init
           bash -n tools/q2apps/lepton-patch.sh
+
+      - name: Driver timing, lost controllers, tracker restart, SteamVR's files
+        run: |
+          for t in q2_bounds q2_frame_timing q2_touch_loss tracking_v14 tracking_retry q2vrtest_install; do echo "== $t"; python3 -B tools/test_$t.py || exit 1; done
 
       - name: Standby stops and wakes real processes
         run: |
@@ -157,6 +171,7 @@ jobs:
                   --put "usr/share/q2vr/island/q2logd.py=image/src/island/q2logd.py" \
                   --put "usr/share/q2vr/island/q2islandhost=image/prebuilt/island/q2islandhost" \
                   --put "usr/share/q2vr/island/q2metapose=image/prebuilt/island/q2metapose" \
+                  --add "usr/share/q2vr/q2apps.tar.gz=base/q2apps.tar.gz" \
                   --add "usr/bin/q2charge=image/prebuilt/q2charge" \
                   --add "usr/share/q2vr/q2apps.tar.gz=base/q2apps.tar.gz" --add "usr/bin/q2logo=image/prebuilt/q2logo" --add "usr/share/q2logo.gz=image/prebuilt/q2logo.gz" \
                   --add "usr/share/q2vr/libq2vdec.so=image/prebuilt/libq2vdec.so" \

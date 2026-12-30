@@ -29,7 +29,7 @@ Most of them apply at the next boot. The Steam ones apply at the next Steam rest
 | `uistyle` (`steam` or `quest`) | Whose menu: SteamVR's own (default) or the Quest-style one. Also in SteamVR's Settings > Quest 2. `quest` needs `python-cairo` |
 | `novibration` | The controllers don't vibrate |
 | `nomic` | No microphone. Restart to apply |
-| `bootlog` | The kernel log instead of the logo while SteamOS starts. `q2_bootlog=1` on the kernel command line shows it from the first moment |
+| `bootlog` | The kernel log instead of the loading animation while SteamOS starts. `q2_bootlog=1` on the kernel command line shows it from the first moment |
 | `noled`                          | Leave the power LED alone                                         |
 | `ledlevel`                       | Brightness of the power LED in % (default 5)                      |
 | `sleepstandby`                   | Sleep allowed: power button tap and Steam's Sleep button. Made once by default; delete it and restart = sleep off ([SLEEP.md](SLEEP.md)) |
@@ -80,6 +80,7 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `vrwatchdog`    | off     | SteamVR's thread watchdogs back on (they abort SteamVR when a thread stalls ~5 s, e.g. under memory pressure) |
 | `nozramtune`    | off     | Keep SteamOS's own zram (half of RAM) instead of zram = RAM with zstd and `swappiness` 100. The boot argument `q2_zram=<percent>` (from the locked-headset installer app) sets the size instead; `q2_zram=0` turns zram off |
 | `readahead` (KB) | `128` | How much btrfs reads around a missing piece of a file. `4096` = btrfs' own value, as before desk-448: large files may load faster, but with little free memory programs push each other out. Restart to apply |
+| `nopreload` | off | Don't read SteamVR's and Steam's files into memory while SteamOS starts. The list of files is `/var/lib/q2/preload`; it is written again after every start with Steam in VR |
 | `noidlereclaim` | off | Don't compress the memory of idle programs when less than 1.5 GB is available (`q2shmclean`; what it did is in `/var/log/q2/shmclean.txt`) |
 | `nofastwake` | off | Let idle CPU cores sleep deeply while SteamVR runs, as before desk-450: they then take up to 1 ms (6.6 ms when all sleep) to wake up, but the headset uses a little less battery and stays a little cooler. In sleep mode they always may. Takes effect within 5 s |
 | `noschedtune` | off | Keep the kernel's own scheduling groups (priorities then only count inside one session, so the compositor and tracker don't go before Steam and games) and its larger write bursts. Restart to apply |
@@ -87,6 +88,8 @@ These apply when SteamVR starts (`sh /var/lib/q2/q2vrrestart.sh` restarts SteamV
 | `noworkerpin` | off | Let the kernel's helper threads (disk checksums, writing, freeing memory) run on the compositor's cores 6 and 7 too, and the GPU's "done" messages on slow cores. Restart to apply |
 | `nontsync` | off | Don't load `ntsync` (threads of Windows games wait in the kernel instead of through `wineserver`, since desk-451). Restart to apply. For one game: launch options `PROTON_NO_NTSYNC=1 %command%` |
 | `novrmem` | off | Give SteamVR's programs their 256 MB upload buffers back (over 1 GB in total). Restart SteamVR to apply |
+| `posewait` | off | SteamVR starts only once Meta's tracker gives positions, after 80 s at the latest. Every start takes that much longer. Restart to apply |
+| `trackrecover` | off | If Meta's tracker worked and then gave nothing for 12 s, start it again (once until reboot; tracking is gone for about half a minute). A tracker that gives nothing in its first 60 s is always started once more. Read live |
 | `nosemwake` | off | Look for finished pictures of other programs 4000 times a second, as before desk-452, instead of being woken up. Restart SteamVR and Steam to apply |
 | `rpmerge`       | off     | Merge the compositor's one-draw render passes (from Quest1-SteamOS). Leave it off with KGSL: it made frames much slower |
 | `deskres` (`WxH`) | `1280x720` | Resolution of the desktop view ("+" in Steam) |

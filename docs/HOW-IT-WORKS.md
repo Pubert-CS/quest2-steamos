@@ -18,11 +18,13 @@ The short version: a small boot script prepares the hardware, starts Valve's unm
 
 The boot image holds Meta's kernel, Meta's device tree and a small Alpine Linux ramdisk with the boot script, `image/src/init/init`. The script runs as the first process (PID 1) and:
 
-1. Shows a logo on the panels (`q2logo`, drawing into the bootloader's splash framebuffer; the kernel log of `qscreen` waits underneath and comes back after 90 seconds or when something fails) and switches the USB-C port to host mode.
+1. Plays the loading animation on the panels (`q2logo`, drawing into the bootloader's splash framebuffer; the kernel log of `qscreen` waits underneath and comes back after 90 seconds or when something fails) and switches the USB-C port to host mode.
 2. Finds SteamOS. With `q2_rootdev=userdata` on the kernel command line, that's the internal `userdata` partition. Otherwise it waits up to two minutes (`q2_wait`) for a USB drive whose MBR disk signature is `0x20262026`.
 3. Mounts Valve's btrfs root filesystem **read-only** and puts a RAM overlay on top (`q2_ovsize`, default 2 GB). Settings and logs that need to survive a restart live in `/var/lib/q2` and `/var/log/q2`.
 4. Writes the port's services and helpers into the new root (display daemon, tracking, SteamVR driver, Steam launcher, buttons, log export), unpacks the GPU driver into `/opt/q2gpu` and the kernel modules (only when the image brings new ones) and loads the Wi-Fi module.
-5. Hands over to systemd. SteamVR and then Steam start by themselves.
+5. Hands over to systemd. SteamVR and then Steam start by themselves. When `q2kmsd` takes over the display, the animation goes on in a display buffer of its own until SteamVR shows its first picture. The desktop appears instead if SteamVR doesn't start, on a key press or mouse click, or after 3 minutes.
+
+The animation is `image/prebuilt/q2logo.gif`. For another one: `python tools/make_bootlogo.py picture.gif` (GIF, WebP or a still picture), then build the image.
 
 If anything goes wrong before systemd, the USB-C port switches back to device mode, and a serial console shows up on the PC (115200 baud, any terminal program).
 
@@ -111,6 +113,10 @@ Every game goes through `q2launchwrap`. It removes the port's layer settings fro
 - **Sleep:** a tap on the power button or Steam's Sleep button runs `q2sleep` through `systemd-suspend.service`: display planes and backlight off, sound muted, Steam, SteamVR and games stopped (`SIGSTOP`), GPU allowed to power down, kernel awake ([SLEEP.md](SLEEP.md)). A real kernel suspend (`allowsuspend`) is an unverified experiment. Meanwhile a button press only wakes the headset; `q2buttons` sees that from `q2sleep`'s process ID in `/run/q2sleep/ignore`. The forced power-off keeps working.
 - **Slot repair:** `fastboot flash boot_a` clears the slot's priority in the partition table, and the headset may then stay in fastboot. The 2.10 images restore it at every start with `q2gptfix_boot_a`, which writes only that field.
 - Sound: the speakers run through the Kona sound modules (`q2audio.tar.gz`), with the audio DSP's firmware read from the headset's own partitions.
+
+## Camera and Touch capture controls
+
+The image packs the Quest panel/camera helpers via `tools/q2apps_bundle.py`; `init` unpacks them to `/usr/lib/q2apps`, enables `q2-touch-tools` and `q2-scanout`, and `q2vrtest` starts/stops `q2-panel` with SteamVR, unless a hand installation already exists in `/opt/q2apps`. `q2-scanout` serves single-eye frames, `q2-touch-tools` watches `/dev/shm/q2ctl` for the Touch shortcuts and `q2-panel` draws the Camera page and its Capture buttons setting. Defaults are **Right grip + A** for a screenshot and **Right grip + B** to start/stop recording; the chosen chords are saved in `~/.config/q2-capture-bindings.json`. The bundle's `q2-settings` and `q2-apk` root request services are not enabled on PBR, so the Settings page and APK launcher are inert there. The panel and capture pages need `python3-cairo`, Noto Sans and `ffmpeg` in the SteamOS rootfs.
 
 ## PC VR (USB cable)
 
