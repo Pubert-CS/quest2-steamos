@@ -45,6 +45,9 @@ TEXTS = (   # right on a Quest 2, wrong here
     (b"""  chmod 755 "$WH"; chown "$UIDN:$GIDN" "$WH"\n""", b"""  chmod 755 "$WH-q3s"; chown "$UIDN:$GIDN" "$WH-q3s"\n"""),
     (b"steamwebhelper.q2rea[l]", b"arm64/steamwebhelpe[r]"),
     (b"steamwebhelper.q2real", b"steamwebhelper"),
+    (b"read(folder,'ctlstyle','match')", b"read(folder,'ctlstyle','quest')"),   # the 3S's own controllers with SteamVR's menu too
+    # The user's folder is mounted after these two start watching it; they then watch the empty one below it, and no choice arrives.
+    (b"[Path]\nPathExists=/run/user/1000/", b"After=user-runtime-dir@1000.service\nWants=user-runtime-dir@1000.service\n[Path]\nPathExists=/run/user/1000/"),
     (b"(name in ('qpnp_pon', 'gpio-keys') or 'pon' in name)", b"name in ('gpio-keys', 'pmic_pwrkey', 'pmic_resin')"),   # sleep mode: the buttons that end it
 )
 

@@ -59,9 +59,12 @@ if [ "$(cat $Q/modules/version 2>/dev/null)" != "$(uname -r)" ]; then
 fi
 cp -ru /lib/firmware/. $Q/firmware/
 ln -sf hpbtfw21.tlv $Q/firmware/qca/htbtfw21.tlv; ln -sf hpnv21.bin $Q/firmware/qca/htnv21.bin   # the names the driver asks for
-# SteamOS asks for "LL privacy", and with it Linux 5.10 cannot advertise. Steam's sign-in by phone wants to: it then switched
-# Bluetooth off and on every 20 s, and could leave it off.
-sed -i 's/^KernelExperimental/#&/' $NR/etc/bluetooth/main.conf
+# Steam's sign-in by phone wants to advertise. When it cannot, it switches Bluetooth off and on every 20 s and can leave it off.
+# Two of SteamOS's settings stop it on Linux 5.10: with "LL privacy" advertising is off, and with Privacy the kernel gives this chip an
+# address type without the address ("Invalid Parameters"; later kernels do).
+for f in $NR/etc $NR/var/lib/overlays/etc/upper; do   # the second: SteamOS's own copy of a file in /etc that was changed on the headset
+  [ ! -f $f/bluetooth/main.conf ] || sed -i -E 's/^(KernelExperimental|Privacy) /#&/' $f/bluetooth/main.conf
+done
 printf /opt/q3s/firmware > /sys/module/firmware_class/parameters/path   # without a line end: the kernel takes that as part of the name
 
 # If the disk hangs, no program can be started any more. This one lives in RAM and then tells the serial port why.

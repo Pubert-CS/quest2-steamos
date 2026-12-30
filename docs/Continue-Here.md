@@ -32,8 +32,8 @@ Updated 2026-12-30. Branch `3S`, with `main` of 2026-12-29 (`f115c61`) merged in
 
 What works and the proof for it, row by row: [Quest3S-Acceptance.md](Quest3S-Acceptance.md). `quest3s/accept.py all` repeats it without a person (from about 15 % battery).
 
-1. **Bluetooth:** Steam's sign-in page still switches it off and on every 20 s for a moment, because the advertisement is refused ("Invalid Parameters (0x0d)") although it can advertise now. Record the exact command with `btmon`.
-2. Never tried on the 3S: the settings page, the Quest-style menu, 72 and 120 Hz in SteamVR, SSH, Discover, the "+" desktop.
+1. **Bluetooth:** advertising works. The chip hung once (2026-12-30, run `0050`); `hardware.sh` now starts it again by itself, not run on the headset yet.
+2. The Quest-style menu needs `python-cairo`, which SteamOS does not have (the same on the Quest 2); without it SteamVR's own menu stays. 72 and 90 Hz chosen as the settings page does it: works. Never tried on the 3S: SSH (needs a key of the owner), Discover, the "+" desktop.
 3. After the tests: `rm /var/lib/q3s/stayawake` on SteamOS's disk (it keeps the picture on with nobody wearing the headset).
 4. With a person: pick it up while it sleeps, hold the menu button to recenter, look at the picture while the lens slider moves, sign in to Steam, start a game, pair something with Bluetooth, a USB device, a stronger charger. `accept.py record 120 FILE` during it, then `accept.py judge FILE`.
 5. **Sudden restarts:** one was the PC's drive standing still (limit now 90 s; the PC's drives are 97 % full). Three older ones are not explained; since the colour cameras stay off there was none in 2838 s asleep and 2430 s with the picture on.
