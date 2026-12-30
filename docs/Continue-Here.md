@@ -1,6 +1,6 @@
 # Quest 3S port: continue here
 
-Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything the Quest 2 port does, on a Quest 3S (`panther`).
+Updated 2026-12-30. Branch `3S`, with `main` of 2026-12-29 (`f115c61`) merged in. Goal: everything the Quest 2 port does, on a Quest 3S (`panther`).
 
 ## State
 
@@ -21,6 +21,8 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 | `quest3s/q3sdirect.c` | Vulkan layer for gamescope: its pictures go to the lens warp (`q2gpuwarp` in `image/src/init/init`) without the CPU |
 | `quest3s/q3camera.c` | Asks Meta's sensors service for the colour cameras' pictures and counts them |
 | `quest3s/check.py` | The guided check of everything that needs hands |
+| `quest3s/accept.py` | The acceptance test without a person: made-up movement and buttons through to SteamVR, sleep, Wi-Fi, restart |
+| `quest3s/wear.py` | Recentering (menu button held, extra button, first time put on) and waking when it is picked up |
 | `quest3s/storage.sh` | SteamOS on the headset's own storage |
 | `quest3s/adb.sh`, `tools/q3s_adb.py` | adb over the cable: shell, files, a picture of the desktop ("adb" in the driver table) |
 | `tools/q3s_rates.py`, `tools/q3s_gpucompare.py` | Measure all refresh rates; compare what the GPU draws with a PC graphics card |
@@ -28,13 +30,14 @@ Updated 2026-12-29. Branch `3S`, made from `main` at desk-456. Goal: everything 
 
 ## Next steps
 
-0. **Sudden restarts:** one was the PC's drive standing still (limit now 90 s; the PC's drives are 98 % full). Three older ones are not explained; the colour cameras are the suspects and stay off now. See "Sudden restarts" in the driver table. Needed: a run of 40 minutes or more, from about 25 % battery (SteamVR takes about 8 % in 20 minutes, even on the cable).
-1. **The guided check** (`/opt/q3s/check`, needs a person, SteamVR off) went through on 2026-12-29, all 27 (the left controller's position after two repairs: `check_late()` in `v14/host.c`, `again()` in `island-inner.sh`). New and not answered yet: three questions about the lenses. The first version could not be read, the text is now big and in the middle: `DISPLAY=:0 xterm -fa Monospace -fs 48 -geometry 41x20+0+0 -e /opt/q3s/check sharp single straight`, or only a grid with one word: `check grid`. Answers: `/var/log/q3s/check.txt` and the log on the PC.
-2. If a position is missing there: `/var/log/q3s/metapose.txt` shows `p=(...)`, `ctlinput.txt` the raw buttons.
-3. By hand: look at the picture while the lens slider moves, sign in to Steam, start a game. Then measure the frame rate again.
-4. SteamVR by eye: `q3svr start`, wait 30 s, look and turn the head. Then a VR game.
-5. **Colour cameras** work (60 pictures a second, 2026-12-29, "Colour cameras" in the driver table). Open: look at a picture by eye (it shows the room: ask first), and give them to Linux programs as a normal camera. The packed archive with `q3camera` inside was unpacked and tried with the command in that section.
-6. A stronger charger, a USB device.
+What works and the proof for it, row by row: [Quest3S-Acceptance.md](Quest3S-Acceptance.md). `quest3s/accept.py all` repeats it without a person (from about 15 % battery).
+
+1. **Bluetooth:** Steam's sign-in page still switches it off and on every 20 s for a moment, because the advertisement is refused ("Invalid Parameters (0x0d)") although it can advertise now. Record the exact command with `btmon`.
+2. Never tried on the 3S: the settings page, the Quest-style menu, 72 and 120 Hz in SteamVR, SSH, Discover, the "+" desktop.
+3. After the tests: `rm /var/lib/q3s/stayawake` on SteamOS's disk (it keeps the picture on with nobody wearing the headset).
+4. With a person: pick it up while it sleeps, hold the menu button to recenter, look at the picture while the lens slider moves, sign in to Steam, start a game, pair something with Bluetooth, a USB device, a stronger charger. `accept.py record 120 FILE` during it, then `accept.py judge FILE`.
+5. **Sudden restarts:** one was the PC's drive standing still (limit now 90 s; the PC's drives are 97 % full). Three older ones are not explained; since the colour cameras stay off there was none in 2838 s asleep and 2430 s with the picture on.
+6. **Colour cameras** work (60 pictures a second, "Colour cameras" in the driver table). Open: look at a picture by eye (it shows the room: ask first), and give them to Linux programs as a normal camera.
 
 Private files with this headset's calibration (serial number inside, never commit): `Downloads/SteamOS-Frame/calibration`.
 

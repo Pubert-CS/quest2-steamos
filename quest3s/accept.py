@@ -6,6 +6,7 @@ As root on the headset, while SteamVR runs with /var/lib/q3s/stayawake:
     accept.py state     one look at everything: tracking, picture, sound, Wi-Fi, Bluetooth, services, faults
     accept.py path      known movement in all directions in, what SteamVR gives to programs out
     accept.py buttons   the same for the buttons, as a game with SteamVR's menu closed; the menu button opens and closes it
+    accept.py vibrate   a game makes each controller vibrate: its motion sensor feels it (the controllers have to be awake)
     accept.py center    menu button held, extra button: the head is straight ahead at 1.6 m again
     accept.py sleep     power button, lying still, picked up; power button twice; then state
     accept.py wifi      Wi-Fi off and on again
@@ -192,11 +193,12 @@ def openvr(kind):
 
 
 def watch_steamvr(seconds, kind):
-    vr = openvr(kind)
+    vr = openvr(1 if kind > 2 else kind)   # 3, 4: a game that makes the left, right controller vibrate
     f, menu = vr("IVRSystem"), vr("IVROverlay")("IsDashboardVisible", C.c_bool)
     hand = f("GetTrackedDeviceIndexForControllerRole", C.c_uint32, C.c_int)
     get = f("GetDeviceToAbsoluteTrackingPose", None, C.c_int, C.c_float, C.c_void_p, C.c_uint32)
     state = f("GetControllerState", C.c_bool, C.c_uint32, C.c_void_p, C.c_uint32)
+    pulse = f("TriggerHapticPulse", None, C.c_uint32, C.c_uint32, C.c_uint16)
 
     class M34(C.Structure):
         _fields_ = [("m", C.c_float * 12)]
@@ -217,6 +219,8 @@ def watch_steamvr(seconds, kind):
             line["zero"] = [[round(x, 4) for x in z().m] for z in zero]
             out.write(json.dumps(line) + "\n")
             out.flush()
+            if kind > 2:
+                pulse(hand(kind - 2), 0, 3999)
             time.sleep(.01)
     os.replace(VRFILE + ".new", VRFILE)
 
@@ -385,6 +389,8 @@ def state():
     check("Powered: yes" in bt and "5A:AD" not in bt and "SupportedInstances: 0x00" not in bt, "Bluetooth on, with its own address, can advertise")
     low, high, now = (float(sh(f"cat {f}") or "nan") for f in ("/var/lib/q3s/ipdcal/IPD_MIN_ADC", "/var/lib/q3s/ipdcal/IPD_MAX_ADC", "/sys/bus/i2c/drivers/ak09973/*/iio:device*/in_magn_z_raw"))
     check(min(low, high) - 200 < now < max(low, high) + 200, "lens slider", f"{now:.0f} between {low:.0f} and {high:.0f}")
+    model = sh("cat /var/lib/q3s/ctlmodel")
+    check(model == "frame_controller_" or "plus" in model and all(os.path.exists(f"/opt/steamvr/resources/rendermodels/{model}{s}/{model}{s}.json") for s in ("left", "right")), "the 3S's controller models", model)
     w = sh("runuser -u steamos -- env DISPLAY=:1 xwininfo -root -tree 2>/dev/null | grep 'SteamVR - Keyboard' | grep -oE '[1-9][0-9]+x[0-9]+' | head -1")
     check(w in ("", "1281x419"), "keyboard's window", w or "not open yet")
     down = sh("systemctl --failed --no-legend --plain | awk '{print $1}' | grep -v q3s-accept | tr '\\n' ' '")
@@ -417,6 +423,28 @@ def tap(key=116, name="pmic_pwrkey"):
         for value in 1, 0:
             f.write(struct.pack("<qqHHi", 0, 0, 1, key, value) + struct.pack("<qqHHi", 0, 0, 0, 0, 0))
             time.sleep(.12)
+
+
+def vibrate():
+    m = mmap.mmap(os.open(POSE, os.O_RDONLY), 4096, prot=mmap.PROT_READ)
+
+    def turning(at, seconds=1.5):
+        """How much the controller turns to and fro, as its tracker says, in radians a second; None if nothing new comes from it."""
+        w, last, end = [], None, time.monotonic() + seconds
+        while time.monotonic() < end:
+            n = struct.unpack_from("<I", m, at + 4)[0]
+            if n != last:
+                w.append(struct.unpack_from("<3d", m, at + 96)); last = n
+            time.sleep(.001)
+        return len(w) > 50 and (sum(sum((x - sum(v[i] for v in w) / len(w)) ** 2 for i, x in enumerate(v)) for v in w) / len(w)) ** .5 or None
+    for name, at, kind in ("left", 256, 3), ("right", 384, 4):
+        still = turning(at)
+        with SteamVR(3, kind):
+            moved = turning(at)
+        if not still or not moved:
+            print(f"     {name} controller is asleep: not tried")
+            continue
+        check(moved > 3 * still, f"{name} controller vibrates", f"{still:.4f} at rest, {moved:.4f} rad/s while it should")
 
 
 def center():
@@ -586,7 +614,7 @@ def judge(data):
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    todo = {"state": state, "path": movement, "buttons": buttons, "center": center, "sleep": sleep, "wifi": wifi, "restart": restart}
+    todo = {"state": state, "path": movement, "buttons": buttons, "vibrate": vibrate, "center": center, "sleep": sleep, "wifi": wifi, "restart": restart}
     if what == "watch":
         watch_steamvr(float(sys.argv[2]), int(sys.argv[3]))
     elif what == "record":

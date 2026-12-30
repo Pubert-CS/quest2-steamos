@@ -33,6 +33,7 @@ TEXTS = (   # right on a Quest 2, wrong here
     (b"hostname quest2", b"hostname quest3s"),
     (b"type on the USB keyboard", b"type in the window on the PC (tools/q3s_remote.py)"),
     (b"oculus_quest2_controller_", b"oculus_quest_plus_controller_"),   # SteamVR's own model of the 3S's controllers
+    (b"oculus_quest2_q2_", b"oculus_quest_plus_q3s_"),   # the copy whose sticks and buttons move (settings.py makes it)
     (b"Display (splash fb): 1920x3664 (qscreen)", b"Panel: 1920x3664"),
     # gamescope knows Steam's own windows by the program's name, "steamwebhelper". The port calls the program "steamwebhelper.q2real" and
     # puts a script in its place, so gamescope made the VR keyboard's window as big as the screen, and no beam reached the delete key.

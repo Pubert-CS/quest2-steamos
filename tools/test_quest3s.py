@@ -124,6 +124,8 @@ def test_apps():
     with tarfile.open(fileobj=io.BytesIO(p.apps())) as t: a = {i.name: t.extractfile(i).read() for i in t if i.isfile()}
     assert {"q3sapps/panel.py", "q3sapps/settings.py", "q3sapps/q3s-settings.path"} <= set(a) and not any(b"boot_a" in d for d in a.values())
     assert b"/var/lib/q3s" in a["q3sapps/settings.py"] and b"/run/user/1000/q2-set" in a["q3sapps/q3s-settings.path"]
+    s = a["q3sapps/settings.py"]; root = open(R + "/quest3s/steamos-root.sh", "rb").read()
+    assert b"oculus_quest2" not in s and b"MODEL={'quest':'oculus_quest_plus_q3s_'" in s and b"ctlmodel=oculus_quest_plus_q3s_ " in root, "the 3S's own controllers, always"
     for n, d in a.items():
         if n.endswith(".py"): compile(d, n, "exec")
     init = p.rename(open(R + "/image/src/init/init", "rb").read())
