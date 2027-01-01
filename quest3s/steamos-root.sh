@@ -93,7 +93,7 @@ log "disk: $(chroot $NR /usr/bin/btrfs filesystem resize max / 2>&1 | tail -n 1)
 for d in dev proc sys; do umount $NR/$d; done
 # PC VR: Valve's streaming client with the 3S's video decoder
 P=$NR/usr/share/q3spcvr; R=$NR/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink.sh
-mkdir -p $P/bin; cp /usr/share/q3svr/libq3vdec.so /usr/share/q3svr/vrlink-env.sh $P/
+mkdir -p $P/bin; cp /usr/share/q3svr/libq3vdec.so /usr/share/q3svr/vrlink-env.sh /etc/q3spcvr_se2.spv /etc/q3spcvr_layered.spv $P/
 [ ! -f $R ] || grep -q vrlink-env $R || sed -i 's#^cd "${SCRIPT_DIR}"#&\n[ ! -r /usr/share/q3spcvr/vrlink-env.sh ] || . /usr/share/q3spcvr/vrlink-env.sh   \# Quest 3S#' $R
 cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage; cp /etc/q3s-wear $Q/wear; cp /etc/q3s-mic $Q/mic; cp /etc/q3s-room $Q/room
 if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb

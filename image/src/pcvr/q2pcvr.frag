@@ -11,7 +11,13 @@
 layout(set = 0, binding = 9) uniform texture2D scene[3];
 layout(set = 0, binding = 13) uniform texture2D menus;       // colour already multiplied by its alpha
 layout(set = 0, binding = 25) uniform sampler smp;
+#ifdef NEWER   /* SteamVR of December 2026 (Quest 3S) */
+layout(set = 0, binding = 4, std140) uniform View { vec4 a[12]; vec4 tint; vec4 b[5]; uint eye; } view;
+#define FINE vec2(r[0].z, r[1].z)      // the sharp one's size
+#else
+#define FINE size
 layout(set = 0, binding = 4, std140) uniform View { vec4 a[10]; vec4 tint; vec4 b[5]; uint eye; } view;
+#endif
 layout(set = 0, binding = 6, std140) uniform Scene { vec4 row[59]; } block;      // 16 bytes a row; an eye's 7 matrices are 28 rows
 layout(location = 1) noperspective in vec4 uv;               // xy: scene, zw: menus
 layout(location = 3) flat in uint image;
@@ -31,7 +37,7 @@ vec3 pc(vec4 r[4], uint flags)
 	vec4 mid = vec4(r[0].x, r[1].x, r[2].x, r[3].x), all = vec4(r[0].y, r[1].y, r[2].y, r[3].y);
 	vec2 size = all.zw - all.xy, p = (uv.xy - mid.xy) / (mid.zw - mid.xy);
 	vec3 coarse = q2rgb(texture(sampler2D(scene[0], smp), uv.xy), flags);
-	vec3 sharp = q2rgb(texture(sampler2D(scene[0], smp), p * size + vec2(r[2].w, r[3].w)), flags);
+	vec3 sharp = q2rgb(texture(sampler2D(scene[0], smp), p * FINE + vec2(r[2].w, r[3].w)), flags);
 	float w = (flags & 2u) != 0u ? 0 : rim(p, 0.8, 0.99);
 	return mix(coarse, sharp, w) * rim((uv.xy - all.xy) / size, 0.95, 0.99);
 }

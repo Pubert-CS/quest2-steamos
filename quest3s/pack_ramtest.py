@@ -48,6 +48,8 @@ TEXTS = (   # right on a Quest 2, wrong here
     (b" \\$([ -e /var/lib/q3s/pcvr ] && echo -cef-enable-debugging)", b""),   # only the Quest 2's q2pcvr needs Steam's open door
     (b"""for v in /dev/video*; do [ -e "$v" ] && chmod 600 "$v"; done""", b"""for v in /dev/video*; do [ -e "$v" ] && [ "$v" != /dev/video32 ] && chmod 600 "$v"; done"""),   # the decoder, for PC VR: its firmware is here
     (b"""SUBSYSTEM=="video4linux", MODE="0600\"""", b"""SUBSYSTEM=="video4linux", KERNEL!="video32", MODE="0600\""""),
+    (b"\nT=${1:-70} ", b"\n[ \"$(cat /run/q3ssleep/state 2>/dev/null)\" != standby ] || { q3ssleep wake; sleep 4; }   # woken later, the screen would keep its old picture\nT=${1:-70} "),
+    (b"pcshader se2 f28dd5d22a570cbe; pcshader layered f5030209402fe9db", b"pcshader se2 bcf4dafa1883d2e5; pcshader layered 68ec3950072d89db"),   # the SteamVR on our disk
     (b"read(folder,'ctlstyle','match')", b"read(folder,'ctlstyle','quest')"),   # the 3S's own controllers with SteamVR's menu too
     # The user's folder is mounted after these two start watching it; they then watch the empty one below it, and no choice arrives.
     (b"[Path]\nPathExists=/run/user/1000/", b"After=user-runtime-dir@1000.service\nWants=user-runtime-dir@1000.service\n[Path]\nPathExists=/run/user/1000/"),
@@ -179,7 +181,7 @@ def steamos(q3nbd):
     return [("lib/modules/modules.load.late", text(here, "modules.load.late"), 0o100644), ("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
             ("etc/q3s-watch", text(here, "disk-watch.sh"), 0o100755), ("etc/q3s-sound", text(here, "sound.sh"), 0o100755),
             ("etc/q3s-hardware", text(here, "hardware.sh"), 0o100755), ("etc/q3s-remote", text(here, "remote.py"), 0o100755),
-            ("etc/q3s-check", text(here, "check.py"), 0o100755), ("etc/q3s-mic", text(here, "mic.py"), 0o100755), ("etc/q3s-room", text(here, "room.py"), 0o100755), ("etc/q3s-storage", text(here, "storage.sh"), 0o100755), ("etc/q3s-adb", text(here, "adb.sh"), 0o100755), ("usr/share/q3svr/vrlink-env.sh", text(here, "vrlink-env.sh"), 0o100644), ("etc/q3s-wear", text(here, "wear.py"), 0o100755),
+            ("etc/q3s-check", text(here, "check.py"), 0o100755), ("etc/q3s-mic", text(here, "mic.py"), 0o100755), ("etc/q3s-room", text(here, "room.py"), 0o100755), ("etc/q3s-storage", text(here, "storage.sh"), 0o100755), ("etc/q3s-adb", text(here, "adb.sh"), 0o100755), *((f"etc/q3spcvr_{n}.spv", open(os.path.join(here, f"pcvr_{n}.spv"), "rb").read(), 0o100644) for n in ("se2", "layered")), ("usr/share/q3svr/vrlink-env.sh", text(here, "vrlink-env.sh"), 0o100644), ("etc/q3s-wear", text(here, "wear.py"), 0o100755),
             ("usr/share/q3svr/q3sapps.tar.gz", apps(), 0o100644), ("init.q3s", rename(text(port, "src", "init", "init")), 0o100755),
             *((n, driver(d) if n.endswith("/driver_q2hmd.so") else d, 0o100644) for n, d in ((n, open(os.path.join(port, "prebuilt", f), "rb").read()) for n, f in CURRENT.items()))]
 
