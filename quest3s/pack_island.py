@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs the parts of Quest OS that Meta's tracking needs on a Quest 3S. Unpack the result into /opt/q3s/meta on SteamOS's disk.
 
-  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <q3camera> <q2metapose> <out.tar.gz>
+  python -I quest3s/pack_island.py <extracted firmware folder> <libq2island.so> <q2islandhost> <q3camera> <q2metapose> <hands> <out.tar.gz>
 
 The firmware folder has 02_Filesystems/{Partitions,APEX} and 03_Metadata/fs_inventory in it and is only read. Needs pyelftools.
 The archive holds Meta's and Qualcomm's files: never put it in git or on a server.
@@ -40,8 +40,8 @@ PROGRAMS = [(SYSTEM, p) for p in (
              " libxrcamerahal.so libispcontroller.so camera.qcom.so com.qti.settings.halliday.so com.qti.chi.override.so com.qti.chiusecaseselector.so libgipp.so"
              " libipebpsstriping.so libqmcl.so libcamxtintlessalgo.so android.hardware.graphics.mapper@4.0-impl-qti-display.so libadreno_utils.so"
              " libcamxexternalformatutils.so /vendor/lib64/camera/components/*")]
-# Settings, models and DSP code. Left out: the hand and body models (130 MB).
-MODELS = "input_tracking iot object_tracking scene_objects tkb facetracking".split()   # the tracker opens them below /system/etc, a link to /odm/etc
+# Settings, models and DSP code. Left out: the body models (23 MB).
+MODELS = "input_tracking iot object_tracking scene_objects tkb facetracking handtracking".split()   # the tracker opens them below /system/etc, a link to /odm/etc
 TREES = """/system/bin/linker64 /system/bin/bootstrap/linker64 /system/bin/getprop /apex/com.android.runtime/bin/linker64
 /system/build.prop /system_ext/etc/build.prop /product/etc/build.prop /vendor/build.prop /odm/etc/build.prop
 /system/etc/task_profiles.json /system/etc/cgroups.json /vendor/etc/task_profiles.json /system/etc/xrs-hmdconfig.capnp.bin
@@ -86,7 +86,7 @@ def inventory(fw):
     return fs
 
 
-def main(fw, shim, host, camera, metapose, out):
+def main(fw, shim, host, camera, metapose, hands, out):
     fs, files, elfs = inventory(fw), set(), {}
 
     def take(path):
@@ -142,10 +142,10 @@ def main(fw, shim, host, camera, metapose, out):
     listed = b"".join(data.values())
     assert b"ICameraProvider" in listed and b"IDomainPowerGate" in listed and b"ISystemSuspend" in listed and b"IMemoryBrokerService" in listed, "manifests: a HAL that runs here is missing"
     assert not re.search(rb"(?i)hotplug|fwupdate|keystore|keymint|qsee|sensorlock|attest", listed), "manifests: a HAL that must not be found is listed"
-    for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host), ("/q2/q3camera", camera)):
+    for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host), ("/q2/q3camera", camera), ("/q2/hands", hands)):
         data[name] = open(src, "rb").read()
     here = os.path.dirname(os.path.abspath(__file__))
-    for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py"), ("/q2ctlinput.py", "../image/src/island/q2ctlinput.py"), ("/ctlimu.py", "ctlimu.py")):
+    for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py"), ("/q2ctlinput.py", "../image/src/island/q2ctlinput.py"), ("/ctlimu.py", "ctlimu.py"), ("/barehands.py", "barehands.py")):
         data[name] = open(f"{here}/{src}", "rb").read().replace(b"\r\n", b"\n")
     data["/q2/q2haptics"] = open(f"{here}/../image/prebuilt/island/q2haptics", "rb").read()
     data["/q2metapose"] = open(metapose, "rb").read()
@@ -185,6 +185,6 @@ def main(fw, shim, host, camera, metapose, out):
 
 if __name__ == "__main__":
     assert DENY.search("/odm/firmware/syncboss-app.bin") and DENY.search("/odm/bin/hw/hotplugd") and not DENY.search("/odm/lib64/libsyncboss.so")
-    if len(sys.argv) != 7:
+    if len(sys.argv) != 8:
         sys.exit(__doc__)
     main(*sys.argv[1:])

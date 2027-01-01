@@ -458,6 +458,39 @@ static void recenter(const double q[4], const double head[3])
 	yc = q[0] / n; ys = -q[2] / n; yturn(p);
 	yt[0] = -p[0]; yt[1] = 1.6 - p[1]; yt[2] = -p[2];
 }
+// A bare hand (quest3s/hands.c, /dev/shm/q2hands) takes the place of a controller that lies still: it points from the shoulder through the
+// wrist, as far as the eye can tell, and steadier than the hand's own rotation. q and head are the head's, already turned and shifted.
+// shortcut: the hand never rolls, wanted once a game needs hands and not only menus
+static volatile unsigned char *HM;
+static void hand_ray(int h, double tn, const double q[4], const double head[3], const double off[3])
+{
+	static double sm[2][6], last[2];   // smoothed place and direction
+	unsigned char b[32]; u32 s = 0; int ok = 0;
+	if (!HM || !(*(volatile u32 *)(HM + 4) >> h & 1)) return;
+	for (int t = 0; t < 4 && !ok; t++) {
+		s = *(volatile u32 *)HM; __atomic_thread_fence(__ATOMIC_ACQUIRE);
+		for (int i = 0; i < 32; i++) b[i] = HM[64 + 64 * h + i];
+		__atomic_thread_fence(__ATOMIC_ACQUIRE); ok = !(s & 1) && *(volatile u32 *)HM == s;
+	}
+	double age = tn - D64(b); if (!ok || age < -0.1 || age > 0.3) return;
+	double p[3] = { F(b + 16) + off[0], F(b + 20) + off[1], F(b + 24) + off[2] }; yturn(p);
+	for (int i = 0; i < 3; i++) { p[i] += yt[i]; if (!(p[i] - head[i] < 1.5 && p[i] - head[i] > -1.5)) return; }
+	double n = __builtin_sqrt(q[0] * q[0] + q[2] * q[2]), side[3] = { h ? 0.16 : -0.16, 0, 0 }, r[3] = { 0, 0, 0 }, d[3], l;
+	if (n > 0.1) { double yaw[4] = { q[0] / n, 0, q[2] / n, 0 }; qrot(yaw, side, r); }
+	for (int i = 0; i < 3; i++) d[i] = p[i] - head[i] - r[i];
+	d[1] += 0.2; l = __builtin_sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); if (l < 0.05) return;
+	double k = tn - last[h] > 0.3 ? 1 : (tn - last[h]) / (tn - last[h] + 0.05); last[h] = tn;   // 50 ms
+	for (int i = 0; i < 3; i++) { sm[h][i] += k * (p[i] - sm[h][i]); sm[h][3 + i] += k * (d[i] / l - sm[h][3 + i]); }
+	double *v = sm[h] + 3, flat = __builtin_sqrt(v[0] * v[0] + v[2] * v[2]), len = __builtin_sqrt(flat * flat + v[1] * v[1]); if (flat < 1e-3) return;
+	// turn about up, then up or down; half angles from the cosines. Last, back by the 39.4 degrees the driver adds
+	double cy = -v[2] / flat, cp = flat / len, yw = __builtin_sqrt((1 + cy) / 2), yy = __builtin_sqrt((1 - cy) / 2), pw = __builtin_sqrt((1 + cp) / 2), px = __builtin_sqrt((1 - cp) / 2);
+	if (v[0] > 0) yy = -yy; if (v[1] < 0) px = -px;
+	double aw = pw * 0.94147 + px * 0.33710, ax = px * 0.94147 - pw * 0.33710;
+	struct cout *c = &CO[h];
+	c->q[0] = yw * aw; c->q[1] = yw * ax; c->q[2] = yy * aw; c->q[3] = -yy * ax;
+	for (int i = 0; i < 3; i++) { c->p[i] = sm[h][i]; c->v[i] = c->w[i] = 0; }
+	c->age = age * 1000; c->flags = 0; c->ok = 1;
+}
 #endif
 __attribute__((used)) int q2main(int argc, char **argv)
 {
@@ -465,6 +498,9 @@ __attribute__((used)) int q2main(int argc, char **argv)
 	int pid = 0; for (const char *s = argv[1]; *s >= '0' && *s <= '9'; s++) pid = pid * 10 + *s - '0';
 	L("q2metapose: reading Meta's head tracking from pid "); Ln(pid, 0); L("\n"); flushlog(0);
 	// the pose file the SteamVR driver reads
+#ifdef Q3S
+	{ int hfd = openat("/dev/shm/q2hands", 0, 0); if (hfd >= 0) { long m = sc(222, 0, 4096, 1, 1, hfd, 0); if (m > 0) HM = (void *)m; cls(hfd); } }
+#endif
 	int sfd = openat("/dev/shm/q2pose", 02 | 0100, 0644); if (sfd < 0) { L("cannot open /dev/shm/q2pose\n"); flushlog(1); return 1; }
 	struct { long a[16]; } st; sc(80, sfd, (long)&st, 0, 0, 0, 0);
 	if (st.a[6] < 4096) ftrunc(sfd, 4096);
@@ -601,6 +637,7 @@ __attribute__((used)) int q2main(int argc, char **argv)
 				nw = q[0]; nx = q[1]; ny = q[2]; nz = q[3]; vx = v[0]; vz = v[2]; aax = a[0]; aaz = a[2]; lax = l[0]; laz = l[2];
 				px = p[0] + yt[0] - off[0]; py = p[1] + yt[1] - off[1]; pz = p[2] + yt[2] - off[2];
 				for (int h = 0; h < 2; h++) if (CO[h].ok) { yturnq(CO[h].q); yturn(CO[h].p); yturn(CO[h].v); yturn(CO[h].w); for (int i = 0; i < 3; i++) CO[h].p[i] += yt[i]; }
+				for (int h = 0; h < 2; h++) hand_ray(h, tn, q, (double[3]){ px + off[0], py + off[1], pz + off[2] }, off);
 			}
 #endif
 			u32 s = *seq; *seq = s | 1; __atomic_thread_fence(__ATOMIC_RELEASE);

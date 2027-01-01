@@ -208,15 +208,21 @@ buzz() {   # SteamVR's driver writes into this pipe when a controller should vib
   ( exec env -i $ENVIRONMENT LD_LIBRARY_PATH=$SYSTEM /usr/bin/chroot $R /q2/q2haptics "0$(sed -n 's/^1 \([0-9a-f]*\):.*/\1/p' <<< "$told")" \
     "0$(sed -n 's/^0 \([0-9a-f]*\):.*/\1/p' <<< "$told")" ) <> /dev/shm/q2haptic >> $O/vibration.log 2>&1 & BUZZ=$!
 }
+bare() {   # bare hands from Meta's tracker to /dev/shm/q2hands; it only asks the tracker for them while the controllers lie still
+  [ $MODE = live ] && [ $((SECONDS-hands_at)) -ge 20 ] && ! kill -0 $HANDS 2>/dev/null || return
+  hands_at=$SECONDS
+  ( exec env -i $ENVIRONMENT LD_LIBRARY_PATH=$SYSTEM /usr/bin/chroot $R /q2/hands ) 3<> /dev/shm/q2hands >> $O/hands.log 2>&1 & HANDS=$!
+}
 if [ $MODE = live ]; then
+  truncate -s 4096 /dev/shm/q2hands
   [ -p /dev/shm/q2haptic ] || mkfifo -m 666 /dev/shm/q2haptic
   $M/q2metapose ${PID[tracking]} > /dev/null 2>&1 & LOGGERS="$LOGGERS $!"
   python3 $M/q2ctlinput.py > $O/ctlinput.txt 2>&1 & LOGGERS="$LOGGERS $!"   # only listens
   log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt), buttons to /dev/shm/q2ctl, vibration from /dev/shm/q2haptic. Stop: systemctl stop q3s-meta"
 else log "== 75 s: put the headset on or turn it slowly in a lit room, press a button on both controllers and hold them in view"; fi
-T0=$SECONDS; told=""; taken=""; announced=0; tries=0; both=""; dead=" "; buzzing=""; BUZZ=""; tried=-10
+T0=$SECONDS; told=""; taken=""; announced=0; tries=0; both=""; dead=" "; buzzing=""; BUZZ=""; tried=-10; HANDS=""; hands_at=0
 while [ $MODE = live ] || [ $((SECONDS-T0)) -lt 75 ]; do
-  sleep 1; watchdog; hands; again; buzz
+  sleep 1; watchdog; hands; again; buzz; bare
   for n in "${!PID[@]}"; do alive $n || [[ $dead == *" $n "* ]] || { dead="$dead$n "; log "$n ENDED: $(tail -n 6 $O/$n.log)"; }; done
   [[ $dead == *" sensors "* || $dead == *" tracking "* ]] && break
   if [ -z "$both" ] && [ $((SECONDS % 3)) = 0 ]; then   # each controller is announced to the tracker once it has connected

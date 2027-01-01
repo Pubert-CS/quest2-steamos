@@ -95,7 +95,7 @@ for d in dev proc sys; do umount $NR/$d; done
 P=$NR/usr/share/q3spcvr; R=$NR/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink.sh
 mkdir -p $P/bin; cp /usr/share/q3svr/libq3vdec.so /usr/share/q3svr/vrlink-env.sh $P/
 [ ! -f $R ] || grep -q vrlink-env $R || sed -i 's#^cd "${SCRIPT_DIR}"#&\n[ ! -r /usr/share/q3spcvr/vrlink-env.sh ] || . /usr/share/q3spcvr/vrlink-env.sh   \# Quest 3S#' $R
-cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage; cp /etc/q3s-wear $Q/wear
+cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage; cp /etc/q3s-wear $Q/wear; cp /etc/q3s-mic $Q/mic
 if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb
   mkdir -p $Q/vulkan; cp /lib/libq3sdirect.so $Q/vulkan/
   cat > $Q/vulkan/q3sdirect.json <<'JSON'
@@ -136,7 +136,18 @@ ExecStart=/opt/q3s/wear
 Restart=always
 RestartSec=5
 UNIT
-ln -sf ../q3s-hardware.service ../q3s-remote.service ../q3s-wear.service $W/multi-user.target.wants/
+cat > $W/q3s-mic.service <<'UNIT'
+[Unit]
+Description=Quest 3S: the PC's microphone over the USB cable (tools/q3s_mic.py)
+[Service]
+ExecStart=/opt/q3s/mic
+Restart=always
+RestartSec=5
+UNIT
+# WirePlumber gives Bluetooth sound only to somebody who sits at a login screen; there is none here
+mkdir -p $NR/etc/wireplumber/wireplumber.conf.d
+echo 'wireplumber.profiles = { main = { monitor.bluez.seat-monitoring = disabled } }' > $NR/etc/wireplumber/wireplumber.conf.d/90-q3s-bluetooth.conf
+ln -sf ../q3s-hardware.service ../q3s-remote.service ../q3s-wear.service ../q3s-mic.service $W/multi-user.target.wants/
 cp /etc/q3s-adb $Q/adb
 if grep -q q3s_storage=run /proc/cmdline; then
   cat > $W/q3s-adb.service <<'UNIT'
@@ -182,10 +193,12 @@ StartLimitBurst=3
 UNIT
   ln -sf ../q3s-sound.service $W/multi-user.target.wants/
   # the speakers as SteamOS's output; the pipe has to be there before the desktop's sound server
-  mkfifo -m 666 /run/q3s-sound
+  mkfifo -m 666 /run/q3s-sound /run/q3s-mic
   mkdir -p $NR/etc/pipewire/pipewire-pulse.conf.d
   cat > $NR/etc/pipewire/pipewire-pulse.conf.d/q3s.conf <<'CONF'
-pulse.cmd = [ { cmd = "load-module" args = "module-pipe-sink file=/run/q3s-sound sink_name=q3s_speakers format=s16le rate=48000 channels=2 sink_properties=device.description=Quest3S-speakers" flags = [ ] } ]
+pulse.cmd = [ { cmd = "load-module" args = "module-pipe-sink file=/run/q3s-sound sink_name=q3s_speakers format=s16le rate=48000 channels=2 sink_properties=device.description=Quest3S-speakers" flags = [ ] }
+  { cmd = "load-module" args = "module-pipe-source file=/run/q3s-mic source_name=q3s_mic format=s16le rate=48000 channels=1 source_properties=device.description=PC-microphone" flags = [ ] }
+  { cmd = "set-default-source" args = "q3s_mic" flags = [ nofail ] } ]
 CONF
 fi
 log "Quest 3S: $(ls $W/*.wants | grep -c '^q3s') services, drivers in /opt/q3s/modules"

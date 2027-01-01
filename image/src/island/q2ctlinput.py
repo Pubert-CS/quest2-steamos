@@ -16,6 +16,8 @@
 import mmap, os, select, struct, sys, time
 try: import ctlimu   # only in the Quest 3S's archive
 except ImportError: ctlimu = None
+try: import barehands   # the same
+except ImportError: barehands = None
 
 def log(m):
     print('%s q2ctlinput: %s' % (time.strftime('%H:%M:%S'), m), flush=True)
@@ -33,7 +35,7 @@ class Ctl:
     def __init__(s, slot, cid, ptype):
         s.slot = slot; s.id = cid; s.name = 'left' if slot == 0 else 'right'
         s.trig = s.grip = s.sx = s.sy = 0.0; s.btn = 0; s.touch = 0; s.batt = -1; s.inv = None
-        s.cnt = 0; s.npk = 0; s.frag = None; s.imu = ctlimu.Hand(slot, log=log) if ctlimu else None
+        s.npk = 0; s.frag = None; s.imu = ctlimu.Hand(slot, log=log) if ctlimu else None
     def chunk(s, t, b):
         if t == 0 and len(b) >= 1:
             if b[0] != s.batt: log('%s battery %d%%' % (s.name, b[0]))
@@ -53,17 +55,24 @@ class Ctl:
         elif t == 5 and len(b) >= 1:
             s.touch = b[0]
         elif t == 28 and len(b) == 14 and s.imu:   # Quest 3S: clock (us), acceleration, turn rate
-            v = struct.unpack('<H6h', b); s.imu.imu(time.monotonic(), v[0], v[1:4], v[4:7], poses.head)
+            v = struct.unpack('<H6h', b); hands and hands.moving(s.slot, v[4:7], s.btn or s.trig > 0.2 or s.grip > 0.2); s.imu.imu(time.monotonic(), v[0], v[1:4], v[4:7], poses.head)
     def publish(s):
-        s.cnt += 1; o = 8 + s.slot * 128; q = (1.0, 0.0, 0.0, 0.0); w = (0.0, 0.0, 0.0)
+        if hands and hands.inuse[s.slot]: return
+        q = (1.0, 0.0, 0.0, 0.0); w = (0.0, 0.0, 0.0)
         if s.imu:
             s.imu.button(time.monotonic(), s.btn & 8, poses.head); q, w = s.imu.aim() or (q, w)
-        seq[0] += 1; struct.pack_into('<I', cm, 0, seq[0])
-        struct.pack_into('<16d', cm, o, s.cnt, *q, *w, s.trig, s.grip, s.sx, s.sy, s.btn, s.touch, s.batt, 0.0)
-        seq[0] += 1; struct.pack_into('<I', cm, 0, seq[0])
+        put(s.slot, *q, *w, s.trig, s.grip, s.sx, s.sy, s.btn, s.touch, s.batt, 0.0)
+
+COUNT = [0, 0]
+def put(slot, *v):
+    COUNT[slot] += 1
+    seq[0] += 1; struct.pack_into('<I', cm, 0, seq[0])
+    struct.pack_into('<16d', cm, 8 + slot * 128, COUNT[slot], *v)
+    seq[0] += 1; struct.pack_into('<I', cm, 0, seq[0])
 
 CTLS = {}
 poses = ctlimu.Poses() if ctlimu else None
+hands = barehands.Hands(put, log) if barehands else None
 def ctl_get(cid, ptype):
     c = CTLS.get(cid)
     if c: return c
@@ -84,7 +93,7 @@ def packet(d):
     if poses:
         for h, rot, turning in poses.read():
             for x in CTLS.values():
-                if x.slot == h: x.imu.tracked(time.monotonic(), rot, turning)
+                if x.slot == h and not (hands and hands.inuse[h]): x.imu.tracked(time.monotonic(), rot, turning)
     p = d[20 if q3 else 24:]; i = 0
     while i + 2 <= len(p):
         h = p[i] | p[i + 1] << 8
@@ -117,7 +126,8 @@ except Exception as e:
 log('listening on the SyncBoss stream (read only, nothing is sent)')
 buf = b''; tlog = time.time(); n8f = 0; seen = {}
 while True:
-    r, _, _ = select.select([st], [], [], 1.0)
+    r, _, _ = select.select([st], [], [], (0.01 if any(hands.inuse) else 0.1) if hands else 1.0)
+    if hands: hands.step(time.monotonic(), poses)
     if r:
         got, buf = split(buf + os.read(st, 65536))
         for ty, d in got:

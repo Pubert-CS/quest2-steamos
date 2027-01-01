@@ -382,7 +382,7 @@ def test_lens_distance():
 def test_controller_packets():
     """image/src/island/q2ctlinput.py: buttons from a Quest 3S packet (header, chunks from byte 20) and a Quest 2 one (from byte 24)."""
     text = open(os.path.join(R, "image", "src", "island", "q2ctlinput.py"), encoding="utf-8").read()
-    ns = {"ctlimu": None, "struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
+    ns = {"ctlimu": None, "barehands": None, "struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
     exec(text[text.index("BTN = ["):text.index("try:\n    st = os.open")], ns)
     def chunk(kind, data):
         return struct.pack("<H", kind & 31 | (kind & 32) << 6 | len(data) << 5 | 0x8000) + data
@@ -435,12 +435,52 @@ def test_ctlimu():
         p.m.close(); p.out.close()
 
 
+def test_barehands():
+    """Bare hands take over only from controllers that lie still, on a head that moves; a pinch is the trigger; a controller picked up wins."""
+    import barehands
+    with tempfile.TemporaryDirectory() as d:
+        put = []; h = barehands.Hands(lambda slot, *v: put.append((slot, v)), lambda m: None, d + "/hands", d + "/switch"); now = [100.0]
+        class Poses:
+            head = (1, 0, 0, 0)
+            def read(self): now[1:] = [0]; self.head = (math.cos(now[0] / 9), math.sin(now[0] / 9), 0, 0) if self.turns else self.head; return []
+            turns = False
+        poses = Poses()
+        def go(seconds, pinch=None, held=False):
+            put.clear()
+            for i in range(int(seconds * 100)):
+                now[0] += 0.01
+                h.moving(1, ((i % 9) * 30 if held else 3, 0, 0), False, now[0])
+                if pinch is not None: struct.pack_into("<df", h.m, 64, now[0], pinch); struct.pack_into("<df", h.m, 128, now[0], pinch)
+                h.step(now[0], poses)
+            return struct.unpack_from("<I", h.m, 4)[0]
+        assert go(5, 1.0) == 0 and not put, "nobody wears it"
+        go(1); poses.turns = True; assert go(5) == 3 and not put, "wanted, none in view"
+        go(1, 0.5); assert {s for s, _ in put} == {0, 1} and max(v[7] for _, v in put) < 0.5
+        go(1, 0.9); assert put[-1][1][7] == 1
+        go(1, 0.6); assert put[-1][1][7] == 1, "a pinch that loosens a little stays one"
+        go(1, 0.1); assert put[-1][1][7] < 0.5
+        go(1, 0.9); assert go(1, 0.9, held=True) == 1 and h.inuse == [True, False] and [v for s, v in put if s == 1][-1][7] == 0, "right controller picked up"
+        go(1); assert h.inuse == [False, False] and put[-1][1][7] == 0, "out of view: trigger released"
+        open(d + "/switch", "w").write("0\n"); assert go(5, 1.0) == 0 and h.inuse == [False, False]
+        h.m.close()
+
+
+def test_mic():
+    """quest3s/mic.py: sound that arrives in odd pieces stays whole samples, in order."""
+    import types
+    sys.modules.setdefault("fcntl", types.ModuleType("fcntl"))
+    import mic
+    sound = bytes(range(200)); pieces = [sound[i:i + 7] for i in range(0, 200, 7)] + [b""]
+    r, w = os.pipe(); mic.pour(types.SimpleNamespace(recv=lambda n: pieces.pop(0)), w); os.close(w)
+    assert os.read(r, 999) == sound; os.close(r)
+
+
 def test_check():
     """quest3s/check.py with a made-up person: one who does as told, one who is not there, one with X and Y mixed up.
     The buttons go through q2ctlinput.py's own writer, the positions are laid out as metapose.c does."""
     import check, time
     text = open(os.path.join(R, "image", "src", "island", "q2ctlinput.py"), encoding="utf-8").read()
-    ns = {"ctlimu": None, "struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
+    ns = {"ctlimu": None, "barehands": None, "struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
     exec(text[text.index("BTN = ["):text.index("try:\n    st = os.open")], ns)
     assert check.presses(struct.pack("<qqHHi", 1, 2, 1, 115, 1) + struct.pack("<qqHHi", 1, 2, 1, 114, 0) + bytes(24)) == {115}
     assert check.nodes('N: Name="gpio-keys"\nP: Phys=\nH: Handlers=kbd event2 \nB: EV=3\n\nN: Name="mouse"\nH: Handlers=event7\n') == ["event2"]
