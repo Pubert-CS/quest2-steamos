@@ -58,7 +58,7 @@ What it does:
 
 ## Quest 3S: Meta's tracking test
 
-Five small programs, built with the Android NDK (its `clang`), then the archive. `<firmware>` is the extracted Quest OS firmware. The archive holds Meta's and Qualcomm's files: keep it out of git and off the internet.
+Six small programs, built with the Android NDK (its `clang`), then the archive. `<firmware>` is the extracted Quest OS firmware. The archive holds Meta's and Qualcomm's files: keep it out of git and off the internet.
 
 ```
 export MSYS_NO_PATHCONV=1    # Git Bash on Windows would change /system/bin/linker64
@@ -70,7 +70,8 @@ clang --target=aarch64-linux-android34 -O2 -Wall -o q3camera quest3s/q3camera.c 
 clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -fuse-ld=lld -fno-math-errno \
   -DQ3S -o q2metapose image/src/island/metapose.c    # -DQ3S: with recentering. Without it the Quest 2's, the same as before
 clang --target=aarch64-linux-android34 -O2 -Wall -o hands quest3s/hands.c -ldl -lbinder_ndk
-python -I quest3s/pack_island.py <firmware> libq2island.so q2islandhost q3camera q2metapose hands q3s-meta.tar.gz
+clang --target=aarch64-linux-android34 -O2 -Wall -o room quest3s/room.c -ldl -lm -lnativewindow
+python -I quest3s/pack_island.py <firmware> libq2island.so q2islandhost q3camera q2metapose hands room q3s-meta.tar.gz
 ```
 
 After a change to `native_handle_clone()` in `shim.c`: build `tools/test_handle.c` (command at its top) and run it with the new library on a headset, as the plain adb user.

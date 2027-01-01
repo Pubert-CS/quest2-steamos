@@ -32,6 +32,7 @@ ROOM_MAX_OUTPUT=65536
 ROOM_ARM_UNSUPPORTED={'unsupported_platform','room_setup_arm_path_missing','room_setup_tool_unsupported_abi','openvr_runtime_unsupported_abi'}
 ROOM_SAFETY=('Read-only Chaperone status; does not prove safe or match walls. No walls are assumed; '
              'not Meta Guardian or passthrough.')
+ROOM,ROOM_ON=Path('/opt/q3s/room'),runtime/'q3s-room'   # Quest 3S only (quest3s/room.py)
 TABS=(('Apps','App Library'),('Quick','Quick settings'),('Camera','Camera'),('Gallery','Gallery'),('Files','Files'),('Display','Settings'))
 PICTURES=('.png','.jpg','.jpeg','.webp','.mp4','.mkv','.mov')
 # file in /var/lib/q2, name, note, choices, value when there is no file.  settings.py (root) writes them.
@@ -446,6 +447,9 @@ class Panel:
                 self.page=1 if action=='bindings' else 0
                 self.room_confirm=False;self.room_entered=False
                 self.message='';self.preview=None;self.shut=False;self.want=True
+            elif action=='room':
+                if ROOM_ON.exists():ROOM_ON.unlink()
+                else:ROOM_ON.touch()
             elif action in ('photo','record'):
                 camera.launch(action)
                 self.message='Saving screenshot' if action=='photo' else 'Updating recording'
@@ -699,8 +703,9 @@ class Panel:
                 if kind=='wifi':wave(x+52,y+46,self.wifi[1] if self.wifi else 0,TEXT)
                 else:glyph(kind,x+52,y+52,TEXT,mix(TILE,'ffffff',.10*f),1.15)
                 label(x+30,y+148,name,34,TEXT,1,tw-50);label(x+30,y+180,note,21,SOFT,0,tw-50)
-            y=490;n=6;tw=(CW-(n-1)*16)/n
-            for i,(name,kind,a,on) in enumerate((('Microphone','mic','mic',self.mic),('Screenshot','Camera','photo',False),('Stop' if rec else 'Record','stop' if rec else 'record','record',rec),
+            room=(('Room view','eyes','room',ROOM_ON.exists()),) if ROOM.exists() else ()
+            y=490;n=6+len(room);tw=(CW-(n-1)*16)/n
+            for i,(name,kind,a,on) in enumerate((*room,('Microphone','mic','mic',self.mic),('Screenshot','Camera','photo',False),('Stop' if rec else 'Record','stop' if rec else 'record','record',rec),
                                               ('Eye test','eyes','eyes',False),('Restart SteamVR','restart',('set','restart'),False),('All settings','Display','Display',False))):
                 x=X+i*(tw+16);c=BLUE if on else TILE;f=hit(x,y,tw,84,a);tile(x,y,tw,84,f,c,42,3);glyph(kind,x+tw/2,y+42,TEXT,mix(c,'ffffff',.10*f),1.1)
                 label(x+tw/2,y+116,name,20,SOFT,0,tw,.5)

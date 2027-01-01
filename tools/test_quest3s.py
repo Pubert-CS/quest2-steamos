@@ -3,7 +3,7 @@
 quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load. The port's names become 3S names.
 usage: test_quest3s.py [modules.load modules.dep [vendor_boot.img boot_q3s_ramtest.img]]
 With files of a firmware it also checks the real driver list and the ramdisk as the bootloader joins it."""
-import gzip, io, math, os, random, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, threading, time, zlib
+import gzip, io, json, math, os, random, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, threading, time, zlib
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "quest3s"))
@@ -463,6 +463,24 @@ def test_barehands():
         go(1); assert h.inuse == [False, False] and put[-1][1][7] == 0, "out of view: trigger released"
         open(d + "/switch", "w").write("0\n"); assert go(5, 1.0) == 0 and h.inuse == [False, False]
         h.m.close()
+
+
+def test_room():
+    """quest3s/room.py: the left camera comes first, every number reaches room.c, and the picture hangs straight ahead of the head."""
+    import room
+    cam = lambda n, x: {"Id": str(n), "ImageSize": [640, 480], "Projection": {"Model": "PinholeSymmetric", "Coefficients": [240, 320, 240]},
+                        "Distortion": {"Model": "Fisheye62", "Coefficients": [0] * 8}, "DeviceFromCamera": [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}
+    with tempfile.TemporaryDirectory() as d:
+        with open(d + "/camera_calibration.json", "w") as f:
+            json.dump({"CameraCalibration": [cam(1, 0.03), cam(4, 0), cam(0, -0.03)]}, f)
+        v = room.lens(d).split()
+    assert len(v) == 49 and v[0] == "live" and (v[1], v[25]) == ("0", "1"), v
+    near = lambda a, b: all(abs(x - y) < 1e-9 for x, y in zip(a, b))
+    assert near(room.hang((1, 0, 0, 0), (1, 2, 3))[3::4], (1, 2, 3 - room.FAR))
+    h = 0.5 ** 0.5
+    assert near(room.hang((h, 0, h, 0), (0, 0, 0))[3::4], (-room.FAR, 0, 0))   # head turned left
+    c = open(os.path.join(R, "quest3s", "room.c"), encoding="utf-8").read()
+    assert (float(re.search(r"#define SPAN (\S+)", c)[1]), float(re.search(r"#define FAR (\S+)", c)[1])) == (room.SPAN, room.FAR)
 
 
 def test_mic():

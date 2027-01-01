@@ -105,6 +105,12 @@ click(('apk', apk)); assert 'Install Lepton' in ui.message and not (q.runtime / 
 (apps / 'common/Lepton/lepton').write_text(''); click(('apk', apk)); assert (q.runtime / 'q2-apk').read_text() == str(apk)
 
 # the volume bar goes where it is clicked, the buttons step it, A without a pointer leaves it
+ui.activate('Quick'); ui.draw(); assert 'room' not in [t[4] for t in ui.targets]   # the view of the room: Quest 3S only
+q.ROOM = q.runtime; q.ROOM_ON = q.runtime / 'q3s-room'; ui.draw()
+for on in (True, False):
+    x, y, w, h, _ = next(t for t in ui.targets if t[4] == 'room'); ui.point(x + w / 2, y + h / 2, True); ui.draw(); assert q.ROOM_ON.exists() == on, ui.message
+    ui.point(1, 1, False); ui.draw()
+q.ROOM = q.runtime / 'none'
 ui.activate('Quick'); ui.volume = .5; ui.draw(); x, y, w, h, _ = next(t for t in ui.targets if t[4] == ('volume', None))
 ui.point(x + w * .25, y + 5, True); assert ui.volume == .25
 click(('volume', .1)); assert ui.volume == .35

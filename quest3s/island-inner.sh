@@ -213,6 +213,14 @@ bare() {   # bare hands from Meta's tracker to /dev/shm/q2hands; it only asks th
   hands_at=$SECONDS
   ( exec env -i $ENVIRONMENT LD_LIBRARY_PATH=$SYSTEM /usr/bin/chroot $R /q2/hands ) 3<> /dev/shm/q2hands >> $O/hands.log 2>&1 & HANDS=$!
 }
+room() {   # the view of the room (room.py): the program in the Android root runs while it is switched on
+  local on=/run/user/1000/q3s-room
+  if [ -n "$ROOM" ] && { [ ! -e $on ] || ! kill -0 $ROOM 2>/dev/null; }; then kill $ROOM 2>/dev/null; ROOM=""; fi
+  [ $MODE = live ] && [ -e $on ] && [ -z "$ROOM" ] && [ $((SECONDS-room_at)) -ge 5 ] || return
+  room_at=$SECONDS; truncate -s $((4096+2*560*560*4)) /dev/shm/q2room; chgrp 1000 /dev/shm/q2room; chmod 640 /dev/shm/q2room
+  python3 $M/../room lens > /run/q3s-lens || return
+  ( exec env -i $ENVIRONMENT LD_LIBRARY_PATH=$SYSTEM /usr/bin/chroot $R /q2/room ) < /run/q3s-lens 3<> /dev/shm/q2room 4< /dev/shm/q2pose >> $O/room.log 2>&1 & ROOM=$!
+}
 if [ $MODE = live ]; then
   truncate -s 4096 /dev/shm/q2hands
   [ -p /dev/shm/q2haptic ] || mkfifo -m 666 /dev/shm/q2haptic
@@ -220,9 +228,9 @@ if [ $MODE = live ]; then
   python3 $M/q2ctlinput.py > $O/ctlinput.txt 2>&1 & LOGGERS="$LOGGERS $!"   # only listens
   log "== live: the pose goes to /dev/shm/q2pose (state: /var/log/q3s/metapose.txt), buttons to /dev/shm/q2ctl, vibration from /dev/shm/q2haptic. Stop: systemctl stop q3s-meta"
 else log "== 75 s: put the headset on or turn it slowly in a lit room, press a button on both controllers and hold them in view"; fi
-T0=$SECONDS; told=""; taken=""; announced=0; tries=0; both=""; dead=" "; buzzing=""; BUZZ=""; tried=-10; HANDS=""; hands_at=0
+T0=$SECONDS; told=""; taken=""; announced=0; tries=0; both=""; dead=" "; buzzing=""; BUZZ=""; tried=-10; HANDS=""; hands_at=0; ROOM=""; room_at=-9; rm -f /dev/shm/q2room
 while [ $MODE = live ] || [ $((SECONDS-T0)) -lt 75 ]; do
-  sleep 1; watchdog; hands; again; buzz; bare
+  sleep 1; watchdog; hands; again; buzz; bare; room
   for n in "${!PID[@]}"; do alive $n || [[ $dead == *" $n "* ]] || { dead="$dead$n "; log "$n ENDED: $(tail -n 6 $O/$n.log)"; }; done
   [[ $dead == *" sensors "* || $dead == *" tracking "* ]] && break
   if [ -z "$both" ] && [ $((SECONDS % 3)) = 0 ]; then   # each controller is announced to the tracker once it has connected

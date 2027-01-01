@@ -95,7 +95,7 @@ for d in dev proc sys; do umount $NR/$d; done
 P=$NR/usr/share/q3spcvr; R=$NR/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink.sh
 mkdir -p $P/bin; cp /usr/share/q3svr/libq3vdec.so /usr/share/q3svr/vrlink-env.sh $P/
 [ ! -f $R ] || grep -q vrlink-env $R || sed -i 's#^cd "${SCRIPT_DIR}"#&\n[ ! -r /usr/share/q3spcvr/vrlink-env.sh ] || . /usr/share/q3spcvr/vrlink-env.sh   \# Quest 3S#' $R
-cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage; cp /etc/q3s-wear $Q/wear; cp /etc/q3s-mic $Q/mic
+cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage; cp /etc/q3s-wear $Q/wear; cp /etc/q3s-mic $Q/mic; cp /etc/q3s-room $Q/room
 if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb
   mkdir -p $Q/vulkan; cp /lib/libq3sdirect.so $Q/vulkan/
   cat > $Q/vulkan/q3sdirect.json <<'JSON'
@@ -144,10 +144,30 @@ ExecStart=/opt/q3s/mic
 Restart=always
 RestartSec=5
 UNIT
+cat > $W/q3s-room.path <<'UNIT'
+[Unit]
+Description=Quest 3S: the view of the room is switched on
+[Path]
+PathExists=/run/user/1000/q3s-room
+UNIT
+cat > $W/q3s-room.service <<'UNIT'
+[Unit]
+Description=Quest 3S: the view of the room in SteamVR
+StartLimitIntervalSec=0
+[Service]
+User=steamos
+Environment=HOME=/home/steamos DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000
+ExecStartPre=/bin/sh -c 'until pgrep -x vrcompositor >/dev/null && test -e /tmp/q3svr/pid; do [ -e /run/user/1000/q3s-room ] || exit 0; sleep 2; done'
+ExecStart=/opt/q3s/room
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=infinity
+NoNewPrivileges=yes
+UNIT
 # WirePlumber gives Bluetooth sound only to somebody who sits at a login screen; there is none here
 mkdir -p $NR/etc/wireplumber/wireplumber.conf.d
 echo 'wireplumber.profiles = { main = { monitor.bluez.seat-monitoring = disabled } }' > $NR/etc/wireplumber/wireplumber.conf.d/90-q3s-bluetooth.conf
-ln -sf ../q3s-hardware.service ../q3s-remote.service ../q3s-wear.service ../q3s-mic.service $W/multi-user.target.wants/
+ln -sf ../q3s-hardware.service ../q3s-remote.service ../q3s-wear.service ../q3s-mic.service ../q3s-room.path $W/multi-user.target.wants/
 cp /etc/q3s-adb $Q/adb
 if grep -q q3s_storage=run /proc/cmdline; then
   cat > $W/q3s-adb.service <<'UNIT'
