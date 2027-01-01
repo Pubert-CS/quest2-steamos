@@ -241,7 +241,7 @@ def test_names():
     assert {w for w in words(port) if b"q2" + w[3:] in port} <= {b"q3s", b"q3s-init"}
     here = os.path.join(R, "quest3s")
     ours = b"".join(open(os.path.join(here, f), "rb").read() for f in ("steamos-root.sh", "pack_ramtest.py"))
-    ours = set(re.findall(rb'(?:> \$W/|/run/|"etc/|sink_name=)(q3s[\w-]+)(?![\w-]|\.service\.d)', ours))
+    ours = set(re.findall(rb'(?:> \$W/|/run/|"etc/|sink_name=)(q3s[\w-]+)(?![\w-]|\.service\.d)', ours)) - {b"q3ssleep"}   # the port's own, only read
     assert len(ours) >= 6 and not ours & words(init), ours & words(init)
     # no path in a compiled program is one that the scripts have under a new name, except in the folders with a link
     base = open(os.path.join(R, "boot_steamos_usb.img"), "rb").read()
