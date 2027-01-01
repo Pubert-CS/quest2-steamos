@@ -77,6 +77,14 @@ if [ -f "$LL/mounting.sh" ]; then
     if grep -q 'LEPTON_APP_LAUNCH_TIMEOUT:-60}' "$LL/properties.sh"; then
       sed -i 's/LEPTON_APP_LAUNCH_TIMEOUT:-60}/LEPTON_APP_LAUNCH_TIMEOUT:-300}/' "$LL/properties.sh" && LP="$LP launch-300s"
     fi
+    # An app whose start screen is only an activity-alias (Discord, so that its icon can be changed) has no activity for Lepton, which then
+    # refuses it: Android's own package manager says at the start which one it is.
+    for f in app_metadata.sh; do [ -f "$LL/$f.q2orig" ] || cp -a "$LL/$f" "$LL/$f.q2orig"; grep -q 'q2:' "$LL/$f" && cp -a "$LL/$f.q2orig" "$LL/$f"; done
+    if grep -q 'println "ERROR: APP_ACTIVITY is empty' "$LL/app_metadata.sh" && grep -q '^    print "am start -S ${APP_ID}/${APP_ACTIVITY}"$' "$LL/app_metadata.sh"; then
+      sed -i -e 's|^\( *\)println "ERROR: APP_ACTIVITY is empty.*|\1APP_ACTIVITY=q2alias   # q2: run_app_commands asks Android|' \
+        -e 's|^    print "am start -S ${APP_ID}/${APP_ACTIVITY}"$|    if [[ "${APP_ACTIVITY}" == q2alias ]]; then print "am start -S \\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${APP_ID} \| tail -n 1)"; else print "am start -S ${APP_ID}/${APP_ACTIVITY}"; fi|' \
+        "$LL/app_metadata.sh" && LP="$LP alias-start"
+    fi
     # Local Quest APKs (q2apps/apk.py): report the real headset to them (Unity's Oculus plug-in quits on "Valve Lepton") and
     # give them SteamVR's OpenXR loader in place of the APK's Oculus one, by build ID as Lepton's soreplacements.txt does.
     # Both only when the launcher asks through its environment; Steam's own Android games keep Lepton's values.
@@ -89,6 +97,7 @@ if [ -f "$LL/mounting.sh" ]; then
     if ! grep -q 'q2: ashmem' "$LL/mounting.sh" && grep -q 'podman_mount_entry "/dev/kgsl-3d0" "/dev/kgsl-3d0" rw' "$LL/mounting.sh"; then
       awk '{print} /podman_mount_entry "\/dev\/kgsl-3d0" "\/dev\/kgsl-3d0" rw/ && !d {d=1
         print "        [[ -e /dev/ion ]] && podman_mount_entry \"/dev/ion\" \"/dev/ion\" rw  # q2: ion"
+        print "        [[ -e /dev/dma_heap/system ]] && podman_mount_entry \"/dev/dma_heap/system\" \"/dev/dma_heap/system\" rw  # q2: what newer kernels have for ion"
         print "        podman_cmdline --security-opt unmask=/proc/sys  # q2: Android sets its own network sysctls (desk-277: read-only /proc/sys -> Ethernet setup restarted ~1500x/min, load 19, headset froze)"
         print "        if [[ -e /dev/ashmem ]]; then podman_mount_entry \"/dev/ashmem\" \"/dev/ashmem\" rw; podman_mount_entry \"/dev/ashmem\" \"/dev/ashmem$(cat /proc/sys/kernel/random/boot_id)\" rw; fi  # q2: ashmem"}' \
         "$LL/mounting.sh" > "$LL/mounting.sh.q2tmp" && mv "$LL/mounting.sh.q2tmp" "$LL/mounting.sh" && chmod 755 "$LL/mounting.sh" && LP="$LP ion+ashmem"

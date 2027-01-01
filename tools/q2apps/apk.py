@@ -228,7 +228,7 @@ def main():
         quest, loader = inspect_apk(args.apk)
         print(int(quest), loader)
         return
-    if 'androidboot.hardware=hollywood' not in Path('/proc/cmdline').read_text().split() or os.getuid():
+    if not (Path('/opt/q3s').is_dir() or 'androidboot.hardware=hollywood' in Path('/proc/cmdline').read_text().split()) or os.getuid():
         parser.error('Run as root on a Quest 2')
     ERROR.unlink(missing_ok=True)
     try:

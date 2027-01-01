@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the APK launcher and the driver fix without a headset or Android container."""
 import json
+import subprocess
 import os
 from pathlib import Path
 import re
@@ -188,6 +189,32 @@ class Launcher(unittest.TestCase):
                 self.assertIs(data['q2_pack_eyes'], False)
             apk.install_layer(True, True, folder, folder / 'out', 1.0, packed=True)
             self.assertIs(json.loads((folder / 'out/XrApiLayer_Q2_quest.json').read_text())['q2_pack_eyes'], True)
+
+    def test_app_with_only_an_alias_starts(self):
+        """Lepton's file as in 3.3.11, edited twice: the alias is looked up inside Android, every other app starts as before."""
+        block = re.search(r'^    for f in app_metadata\.sh;.*?^    fi\n', make_lepton_patch.script(), re.M | re.S)[0]
+        lepton = """function print() { printf '%s\\n' "$*"; }
+function get_app_activity()
+{
+    if [[ -z "${APP_ACTIVITY}" ]]; then
+            println "ERROR: APP_ACTIVITY is empty, check APK metadata?" >&2
+    fi
+    print "${APP_ACTIVITY}"
+}
+function run_app_commands()
+{
+    local APP_ACTIVITY="${2:-$(get_app_activity)}"
+    print "am start -S ${APP_ID}/${APP_ACTIVITY}"
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'app_metadata.sh').write_bytes(lepton.encode())
+            (Path(tmp) / 'edit.sh').write_bytes(('LL=.\n' + block * 2).encode())
+            run = lambda activity: subprocess.run([shutil.which('bash'), '-c', f'. ./edit.sh; . ./app_metadata.sh; APP_ID=a.b APP_ACTIVITY={activity}; run_app_commands'],
+                                                  cwd=tmp, text=True, capture_output=True, check=True).stdout.strip()
+            self.assertEqual(run('.Main'), 'am start -S a.b/.Main')
+            self.assertEqual(run(''), 'am start -S $(cmd package resolve-activity --brief -a android.intent.action.MAIN '
+                                      '-c android.intent.category.LAUNCHER a.b | tail -n 1)')
 
     def test_lepton_patch_matches_init(self):
         self.assertEqual((ROOT / 'tools/q2apps/lepton-patch.sh').read_text(encoding='utf-8'), make_lepton_patch.script())
