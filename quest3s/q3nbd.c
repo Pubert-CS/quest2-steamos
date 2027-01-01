@@ -63,7 +63,7 @@ static struct slot {
 static char answer[LARGEST];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
-static int kernel, pc = -1, listener, sending;
+static int kernel, pc = -1, listener, sending, kmsg = -1;
 static uint64_t size;	/* of the disk, as the PC sends it */
 
 #ifdef SELFTEST
@@ -214,7 +214,7 @@ static void reconnect(void)
 {
 	time_t since = time(NULL);
 	char line[80];
-	int s, k;
+	int s;
 
 	shutdown(pc, SHUT_RDWR);
 	pthread_mutex_lock(&lock);
@@ -229,10 +229,7 @@ static void reconnect(void)
 	pc = s;
 	pthread_cond_broadcast(&changed);
 	pthread_mutex_unlock(&lock);
-	if ((k = open("/dev/kmsg", O_WRONLY | O_CLOEXEC)) >= 0) {
-		write(k, line, snprintf(line, sizeof(line), "q3nbd: the connection to the PC was gone for %ld s\n", (long)(time(NULL) - since)));
-		close(k);
-	}
+	write(kmsg, line, snprintf(line, sizeof(line), "q3nbd: the connection to the PC was gone for %ld s\n", (long)(time(NULL) - since)));
 }
 
 /* PC -> kernel. An answer is passed on only when it is there completely. */
@@ -277,13 +274,13 @@ static void send_log(int l)
 	ssize_t n;
 
 	for (;;) {
-		int s = accept4(l, NULL, NULL, SOCK_CLOEXEC), k = open("/dev/kmsg", O_RDONLY | O_CLOEXEC);
+		int s = accept4(l, NULL, NULL, SOCK_CLOEXEC);
 
-		if (s < 0 || k < 0) _exit(1);
+		if (s < 0 || lseek(kmsg, 0, SEEK_SET) < 0) _exit(1);
 		watch(s);
-		while ((n = read(k, record, sizeof(record))) > 0 || (n < 0 && errno == EPIPE))	/* EPIPE: some were overwritten */
+		while ((n = read(kmsg, record, sizeof(record))) > 0 || (n < 0 && errno == EPIPE))	/* EPIPE: some were overwritten */
 			if (n > 0 && send(s, record, n, MSG_NOSIGNAL) != n) break;
-		close(s); close(k);
+		close(s);
 	}
 }
 #endif
@@ -324,8 +321,10 @@ int main(int argc, char **argv)
 	    ioctl(n, NBD_SET_TIMEOUT, 90UL) ||	/* ends NBD_DO_IT; a full SSD in the PC was seen to freeze for 56 s */
 	    ioctl(n, NBD_SET_SOCK, (unsigned long)ends[0])) die("nbd");
 
+	/* both processes open their own now: after switch_root they have no /dev any more */
 	if (fork() == 0) {
 		setsid();
+		kmsg = open("/dev/kmsg", O_RDONLY | O_CLOEXEC);
 		argv[0][0] = '@';	/* see below */
 		signal(SIGHUP, SIG_IGN);
 		send_log(log);
@@ -334,6 +333,7 @@ int main(int argc, char **argv)
 	if (pipe(ready)) die("pipe");
 	if (fork() == 0) {
 		setsid();
+		kmsg = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 		argv[0][0] = '@';	/* systemd leaves processes named like this alone when it shuts down */
 		mlockall(MCL_CURRENT | MCL_FUTURE);
 		prctl(PR_SET_IO_FLUSHER, 1, 0, 0, 0);	/* never waits for memory that only this disk could free */
