@@ -82,7 +82,8 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | What | State | Evidence |
 | --- | --- | --- |
 | Level, temperature, current | Works | Read from the gauge |
-| One battery in Steam, with the right level | Open | UPower's history has a second one without a name at 0 %. `accept.py state` looks at it from the next run on |
+| One battery in Steam, with the right level | Works | 2027-01-01: one battery, 48 % shown, 51 % read from the gauge |
+| USB connection to the PC drops for a moment | Works | Dropped by itself for 2 s during the start and cut for 10 s with SteamVR running: SteamOS went on, 90/s. About 350 cuts with data flowing (`test_relay`): every byte right |
 | Charging while in use | Partly | A PC's USB port does not hold the level with the picture on. A stronger charger: by a person |
 
 ## Sleep and waking

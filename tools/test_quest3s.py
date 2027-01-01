@@ -3,7 +3,7 @@
 quest3s/init-ramtest loads a list that is out of order and stops when a driver can't load. The port's names become 3S names.
 usage: test_quest3s.py [modules.load modules.dep [vendor_boot.img boot_q3s_ramtest.img]]
 With files of a firmware it also checks the real driver list and the ramdisk as the bootloader joins it."""
-import gzip, io, math, os, re, socket, struct, subprocess, sys, tarfile, tempfile, threading, zlib
+import gzip, io, math, os, random, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, threading, time, zlib
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(R, "quest3s"))
@@ -540,6 +540,67 @@ def test_disk():
         assert session((W_, 0, b"d" * B), (R_, 0, 8 * B)) == [b"", b"d" * B + want[B:]]
         assert os.path.getsize(path + ".changes") == 3 * (8 + B), "one record for each changed block"
         assert open(path, "rb").read() == image
+
+
+def test_relay(host=None, port=23809):
+    """quest3s/q3nbd.c: the connection is cut again and again while data flows, and every byte arrives all the same. Needs Linux;
+    on another PC: python -c "import test_quest3s as t; t.test_relay('127.0.0.1')" with the program running behind `adb forward`."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        if not host:
+            if not sys.platform.startswith("linux") or not shutil.which("cc"):
+                return
+            subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-DSELFTEST", "-pthread", "-o", d + "/q3nbd", os.path.join(R, "quest3s", "q3nbd.c")], check=True)
+            subprocess.Popen([d + "/q3nbd", "lo", str(port), "1"])
+            time.sleep(0.5)
+
+        def connect(n):
+            if host:
+                return socket.create_connection((host, n))
+            s = socket.socket(socket.AF_UNIX); s.connect(f"\0q3nbd{n}")
+            return s
+
+        part, parts, pick = 64 * q3s_serve.BLOCK, 24, random.Random(3)   # more requests at a time than the program keeps
+        path = os.path.join(d, "disk")
+        want = bytearray(pick.randbytes(part * parts))
+        open(path, "wb").write(want)
+        disk, cuts, done = q3s_serve.Disk(path), [0], threading.Event()
+        kernel = connect(port + 2); kernel.settimeout(30)
+
+        def serve():
+            while not done.is_set():
+                with connect(port) as link:
+                    cut = threading.Timer(random.uniform(0.05, 0.4), lambda: link.shutdown(socket.SHUT_RDWR)); cut.start()
+                    try:
+                        link.sendall(b"Q3SDISK1" + struct.pack(">Q", disk.size))
+                        while q3s_serve.answer(disk, link):
+                            pass
+                    except OSError:
+                        pass
+                    cut.cancel(); cuts[0] += 1
+
+        server = threading.Thread(target=serve); server.start()
+        try:
+            for turn in range(60):
+                asked = {}
+                for n in range(parts):
+                    length = pick.randrange(1, 65) * q3s_serve.BLOCK
+                    asked[turn << 32 | n] = pick.choice((q3s_serve.READ, q3s_serve.WRITE)), n * part, pick.randbytes(length)
+                ask = b"".join(q3s_serve.REQUEST.pack(0x25609513, kind, h, at, len(new)) + (new if kind else b"") for h, (kind, at, new) in asked.items())
+                sender = threading.Thread(target=kernel.sendall, args=(ask,)); sender.start()
+                while asked:
+                    magic, error, handle = q3s_serve.REPLY.unpack(q3s_serve.receive(kernel, q3s_serve.REPLY.size))
+                    kind, at, new = asked.pop(handle)   # each is answered once
+                    assert (magic, error) == (0x67446698, 0)
+                    if kind == q3s_serve.WRITE:
+                        want[at:at + len(new)] = new
+                    else:
+                        assert q3s_serve.receive(kernel, len(new)) == want[at:at + len(new)], (turn, handle)
+                sender.join()
+        finally:
+            done.set(); kernel.close(); server.join(10)
+        assert disk.read(0, disk.size) == want and cuts[0] > 5, cuts
+        disk.changes.close(); disk.image.close()
+        return cuts[0]
 
 
 def load(order, deps):

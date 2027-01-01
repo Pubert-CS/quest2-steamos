@@ -7,7 +7,8 @@ The image is only read. What the headset writes goes into <rootfs.img>.changes n
 and nothing is written to the headset's own storage. Delete that file to start over with a fresh SteamOS.
 The headset's whole log goes to quest3s/logs/<date>-steamos/kernel.log while it runs.
 
-Looks for the headset on every network link of this PC until it answers, then serves until the headset restarts.
+Looks for the headset on every network link of this PC until it answers. When the connection ends it connects again, and the
+headset goes on where it was; it stops when the headset stays away for 100 s (the headset itself gives up after 90).
 Needs no administrator rights: Windows gives every link an IPv6 address by itself, and the PC is the one that connects.
 """
 import mmap
@@ -19,6 +20,7 @@ import threading
 import time
 
 # from the fixed MAC address 02:51:33:53:00:01 that quest3s/init-ramtest gives the headset
+GONE = 100
 HEADSET, PORT = 'fe80::51:33ff:fe53:1', 10809
 REQUEST, REPLY = struct.Struct('>IIQQI'), struct.Struct('>IIQ')
 READ, WRITE, DISCONNECT, FLUSH = 0, 1, 2, 3
@@ -35,7 +37,8 @@ class Disk:
             self.size = os.fstat(f.fileno()).st_size
             self.image = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         open(path + '.changes', 'ab').close()
-        self.changes = open(path + '.changes', 'r+b')
+        self.changes = open(path + '.changes', 'r+b', buffering=0)   # what was confirmed survives the end of this program
+        only_one(self.changes)
         self.where = {}
         # a record that was cut off (PC switched off) was never confirmed to the headset by a flush: it is overwritten
         self.count = os.path.getsize(path + '.changes') // self.RECORD
@@ -62,14 +65,28 @@ class Disk:
             b = (offset + at) // BLOCK
             n = self.where.get(b, self.count)
             self.changes.seek(n * self.RECORD)
-            self.changes.write(struct.pack('>Q', b) + data[at:at + BLOCK])
+            if self.changes.write(struct.pack('>Q', b) + data[at:at + BLOCK]) != self.RECORD:
+                raise OSError('the disk of this PC is full')
             if n == self.count:
                 self.where[b] = n
                 self.count += 1
 
     def flush(self):
-        self.changes.flush()
         os.fsync(self.changes.fileno())
+
+
+def only_one(f):
+    """Two of these programs with one disk would destroy it. The locked byte is far behind the data, so others can still read."""
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            f.seek(1 << 40)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit('this disk is already being served by another q3s_serve.py')
 
 
 def answer(disk, link):
@@ -124,6 +141,8 @@ def log_line(record):
 
 
 def save_log(link, path):
+    if not link:
+        return
     with open(path, 'wb', buffering=0) as f, link, link.makefile('rb') as records:
         try:
             for record in records:
@@ -132,8 +151,9 @@ def save_log(link, path):
             pass
 
 
-def find(port=PORT):
-    while True:
+def find(port=PORT, seconds=float('inf')):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
         for index, _ in socket.if_nameindex():
             link = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
             link.settimeout(0.3)
@@ -144,6 +164,10 @@ def find(port=PORT):
                 continue
             link.settimeout(None)
             link.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            link.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for option, value in ('TCP_KEEPIDLE', 3), ('TCP_KEEPINTVL', 1), ('TCP_KEEPCNT', 4):
+                if hasattr(socket, option):
+                    link.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
             return link
         time.sleep(0.5)
 
@@ -153,20 +177,26 @@ def main():
         sys.exit(__doc__)
     disk = Disk(sys.argv[1])
     print(f'{disk.count * BLOCK >> 20} MiB of changes, waiting for the headset', flush=True)
-    link = find()
-    print(f'{time.strftime("%X")} connected', flush=True)
-    link.sendall(b'Q3SDISK1' + struct.pack('>Q', disk.size))
+    link, times = find(), 0
     logs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'quest3s', 'logs', time.strftime('%Y-%m-%d-%H%M-steamos'))
     os.makedirs(logs, exist_ok=True)
-    threading.Thread(target=lambda: save_log(find(PORT + 1), os.path.join(logs, 'kernel.log')), daemon=True).start()
     print('log:', logs, flush=True)
-    try:
-        while answer(disk, link):
-            pass
-    except OSError as e:   # reset, or nothing heard from the headset any more
-        print(e, flush=True)
-    disk.flush()
-    print(f'{time.strftime("%X")} ended, {disk.count * BLOCK >> 20} MiB of changes', flush=True)
+    while link:
+        times += 1
+        print(f'{time.strftime("%X")} connected', flush=True)
+        log = os.path.join(logs, f'kernel{"" if times == 1 else -times}.log')   # a new connection starts with the whole log again
+        threading.Thread(target=lambda path=log: save_log(find(PORT + 1, GONE), path), daemon=True).start()
+        try:
+            link.sendall(b'Q3SDISK1' + struct.pack('>Q', disk.size))
+            while answer(disk, link):
+                pass
+        except OSError as e:   # reset, or nothing heard from the headset any more
+            print(e, flush=True)
+        link.close()
+        disk.flush()
+        print(f'{time.strftime("%X")} connection ended, {disk.count * BLOCK >> 20} MiB of changes', flush=True)
+        link = find(seconds=GONE)
+    print(f'{time.strftime("%X")} the headset is gone', flush=True)
 
 
 if __name__ == '__main__':

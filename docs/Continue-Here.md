@@ -1,6 +1,6 @@
 # Quest 3S port: continue here
 
-Updated 2026-12-30. Branch `3S`, with `main` of 2026-12-29 (`f115c61`) merged in. Goal: everything the Quest 2 port does, on a Quest 3S (`panther`).
+Updated 2027-01-01. Branch `3S`, with `main` of 2026-12-29 (`f115c61`) merged in. Goal: everything the Quest 2 port does, on a Quest 3S (`panther`).
 
 ## State
 
@@ -15,7 +15,8 @@ Updated 2026-12-30. Branch `3S`, with `main` of 2026-12-29 (`f115c61`) merged in
 | `quest3s/pack_ramtest.py`, `quest3s/init-ramtest` | The image for `fastboot boot`: loads the drivers, sets up USB, gets the disk; with `--steamos` it goes on into the port's own `/init` |
 | `quest3s/steamos-root.sh` | What is different in SteamOS on a 3S: services, firmware, sound output |
 | `quest3s/hardware.sh`, `sound.sh`, `q3stone.c` | Start battery, Wi-Fi and Bluetooth; the speakers |
-| `quest3s/q3nbd.c`, `tools/q3s_serve.py` | The disk from the PC, and the headset's log into `quest3s/logs/` |
+| `quest3s/q3nbd.c`, `tools/q3s_serve.py` | The disk from the PC, and the headset's log into `quest3s/logs/`. A dropped USB connection is taken up again (up to 90 s); before 2027-01-01 it sent the headset back to Quest OS. Seen twice during the start (cause not found), and cut for 10 s on purpose with SteamVR running: 90/s and `accept.py state` 0 bad afterwards |
+| `tools/q3s_start.py` | Starts SteamOS and serves its disk in one command; tries again when the boot menu loses commands |
 | `quest3s/remote.py`, `tools/q3s_remote.py` | The headset's desktop in a window on the PC, with mouse and keyboard |
 | `quest3s/pack_island.py`, `quest3s/island-inner.sh` | Meta's tracking services: the archive with their files, and the script that runs them, as a 75 s test or `live` |
 | `quest3s/q3sdirect.c` | Vulkan layer for gamescope: its pictures go to the lens warp (`q2gpuwarp` in `image/src/init/init`) without the CPU |
