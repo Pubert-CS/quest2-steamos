@@ -376,9 +376,9 @@ def state():
         pass
     heads = [l["d"][0] for l in v.lines if l["d"][0]]
     check(heads and all(h["ok"] and h["result"] == 200 for h in heads), "SteamVR has the head", f"{sum(h['ok'] for h in heads)} of {len(heads)} looks valid")
-    log = "/var/log/q3s/vrlogs/vrserver-stdout.txt"
-    until(lambda: int(sh(f"grep -c flips/10s {log}") or 0) > 1, 25)   # the first 10 s have SteamVR's start in them
-    flips = [float(x) for x in re.findall(r"\((\d+\.\d)/s\)", sh(f"grep flips/10s {log} | tail -1"))]
+    log = "/var/log/q3s/vrlogs/vrserver-stdout.txt /var/log/q3s/vrlogs/vrdash.txt"   # the second when SteamVR's server had to start twice
+    until(lambda: int(sh(f"grep -h flips/10s {log} | wc -l") or 0) > 1, 25)   # the first 10 s have SteamVR's start in them
+    flips = [float(x) for x in re.findall(r"\((\d+\.\d)/s\)", sh(f"grep -h flips/10s {log} | tail -1"))]
     check(flips and min(flips) > 88, "pictures a second on the panel", str(flips))
     lit = sh("cat /sys/class/backlight/*/brightness | sort -n | tail -1")
     check(lit not in ("", "0"), "panel lit", lit)
@@ -533,7 +533,7 @@ def bluetooth(times=60):
     check(good == times and lost() == before, "Bluetooth off and on again", f"{good} of {times} times, {lost() - before} commands without an answer")
     sh('for r in /sys/class/rfkill/*; do [ "$(cat $r/name)" != bt_power ] || echo 1 > $r/soft; done')
     begin = time.monotonic()
-    sh("timeout 8 bluetoothctl power off")
+    sh("timeout 8 bluetoothctl power off"); sh("timeout 8 bluetoothctl power on")
     gone = until(lambda: not on(), 30)
     t = until(on, 120, 2)
     check(gone is not None and t is not None, "Bluetooth's chip hangs: it is started again", f"on after {time.monotonic() - begin:.0f} s")
@@ -552,9 +552,9 @@ def settings():
         t = until(lambda: not os.path.exists(page) and sh("systemctl is-active q3s-settings.service") != "activating", 180, 2)
         if t is None and os.path.exists(page):
             os.unlink(page)
-        log = "/var/log/q3s/vrlogs/vrserver-stdout.txt"
-        until(lambda: int(sh(f"grep -c flips/10s {log}") or 0) > 1, 40)
-        flips = [float(x) for x in re.findall(r"\((\d+\.\d)/s\)", sh(f"grep flips/10s {log} | tail -1"))]
+        log = "/var/log/q3s/vrlogs/vrserver-stdout.txt /var/log/q3s/vrlogs/vrdash.txt"   # the second when SteamVR's server had to start twice
+        until(lambda: int(sh(f"grep -h flips/10s {log} | wc -l") or 0) > 1, 40)
+        flips = [float(x) for x in re.findall(r"\((\d+\.\d)/s\)", sh(f"grep -h flips/10s {log} | tail -1"))]
         check(t is not None and flips and all(abs(x - hz) < .02 * hz for x in flips), f"settings page: {line}", f"{flips} pictures a second")
         check(sh("q3svr status") == "running" and sh("pgrep -x steam"), "SteamVR and Steam are back")
 

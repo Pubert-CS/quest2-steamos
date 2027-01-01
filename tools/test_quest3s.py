@@ -146,8 +146,8 @@ def test_bluetooth():
         r = subprocess.run(["sh", "-c", "bt() { :; }; pkill() { :; }; dmesg() { :; }; { sleep 2; kill $(cat pid); } &\n" + end], cwd=d, timeout=20)
         assert r.returncode == 0, r
     for line, ends in ("Bluetooth: hci0: command 0x1003 tx timeout", True), ("Bluetooth: hci0: QCA setup on UART is completed", False):
-        fake = 'bt() { :; }; pkill() { kill -9 $(cat pid); }; dmesg() { sleep 1; echo "[ 9.1] %s"; sleep 1; echo "[ 9.2] more"; }\n' % line
-        if not ends: fake = fake.replace("kill -9 $(cat pid)", "echo ended >> killed").replace("sleep 1; echo \"[ 9.2]", "sleep 60; echo \"[ 9.2]")
+        fake = 'bt() { :; }; pkill() { kill -9 $(cat pid); }; dmesg() { sleep 1; echo "[ 9.1] %s"; sleep 30; echo "[ 9.2] more"; }\n' % line
+        if not ends: fake = fake.replace("kill -9 $(cat pid)", "echo ended >> killed").replace("sleep 30", "sleep 60")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             r = subprocess.Popen(["sh", "-c", fake + end], cwd=d, stdout=subprocess.PIPE, text=True)
             try: out = r.communicate(timeout=12)[0]

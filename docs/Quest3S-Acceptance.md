@@ -70,7 +70,7 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | What | State | Evidence |
 | --- | --- | --- |
 | Speakers | Works | Heard. At most 10 % loud on purpose |
-| Microphones | Not there | Their power belongs to a TrustZone app that does not load outside Quest OS |
+| Microphones | PC's works, built-in not | The built-in ones' power belongs to a TrustZone app that does not load outside Quest OS. The PC's microphone comes over the cable (`tools/q3s_mic.py`), test tone without an error |
 | Wi-Fi, off and on again | Works | Answers 1 to 5 s later |
 | Bluetooth on, finds devices | Works | Own address; finds devices with Wi-Fi on |
 | Steam's sign-in by phone can be found | Works | The advertisement is accepted. Before, it was refused and Steam switched Bluetooth off and on every 20 s |
@@ -112,10 +112,11 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | Quest-style menu | Open | Switching to it and back works, but it needs `python-cairo`, which SteamOS does not have (the same on the Quest 2). Without it SteamVR's own menu stays |
 | Controllers keep the 3S's look with either menu | Open | Steam's menu style used to switch to the Steam Frame's controllers. Repaired, checked on the PC only |
 | Discover (programs) | Open | Its set-up was switched off on the 3S by mistake (2026-12-30: no Flathub on the disk). Switched on, not run on the headset yet |
-| Android apps | By a person | What connects them to SteamVR was switched off by the same mistake; switched on, not run yet. They need Lepton, which Steam installs after signing in |
+| Android apps | By a person | Gorilla Tag's Quest version and Lepton are installed. The game waits for its terms to be accepted, which the owner has to do; running and frame rate not seen yet |
 | The "+" desktop | Open | Never tried on the 3S |
 | SSH | Open | Needs a key of the owner in `/var/lib/q3s/authorized_keys` |
 | Signing in, a game of one's own | By a person | Needs the owner's password |
 | PC VR | Not there | Off by default on the Quest 2 too; not set up for the 3S |
-| Passthrough, hand tracking | Not there | Not on the Quest 2 either |
+| View of the room | By a person | 30 pictures a second, 18 to 28 ms old, both eyes agree (0.86), 8 times off and on. Nobody has looked through it yet |
+| Hand tracking | By a person | Meta's hand tracking runs and switches on and off by itself; a made-up hand points right. Not tried with real hands |
 | Without a PC | Not installed | Prepared; it erases Quest OS's apps and data, and the owner said "later" |
