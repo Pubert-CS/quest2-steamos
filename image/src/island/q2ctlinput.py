@@ -5,7 +5,7 @@
 # Meta's sensors service keeps doing all of that.  Positions and rotations come from Meta's tracker (q2metapose); this
 # only adds trigger, grip, stick, buttons, touch and battery.
 # Output: /dev/shm/q2ctl in q2headtrack's layout (q2hmd reads it): seq u32 (seqlock), per hand (left +8, right +136)
-# 16 doubles: counter, aim w x y z (identity here), angular velocity xyz (0), trigger, grip, stick x, stick y,
+# 16 doubles: counter, aim w x y z (identity here; Quest 3S: ctlimu.py), angular velocity xyz (0), trigger, grip, stick x, stick y,
 # buttons (bit0 A/X, bit1 B/Y, bit2 stick, bit3 menu/Oculus), touch bits, battery %, 0.
 # Packet layout (Quest 2 "Jedi" controllers, same parser as q2headtrack; protocol from nicolas-riera/quest1-steamos,
 # docs/controllers-native.md, used with the author's permission): packet 0x8f = {u64 id; u32 pulsar_type; ...;
@@ -14,6 +14,8 @@
 # Quest 3S controllers (pulsar type 0x9a......, read from Meta's libsyncboss.so): no side channel, so the chunks start
 # @20; length bits 5-10, bit 11 is a sixth type bit. The newer driver puts a header before each packet: 02, its length, ...
 import mmap, os, select, struct, sys, time
+try: import ctlimu   # only in the Quest 3S's archive
+except ImportError: ctlimu = None
 
 def log(m):
     print('%s q2ctlinput: %s' % (time.strftime('%H:%M:%S'), m), flush=True)
@@ -31,7 +33,7 @@ class Ctl:
     def __init__(s, slot, cid, ptype):
         s.slot = slot; s.id = cid; s.name = 'left' if slot == 0 else 'right'
         s.trig = s.grip = s.sx = s.sy = 0.0; s.btn = 0; s.touch = 0; s.batt = -1; s.inv = None
-        s.cnt = 0; s.npk = 0; s.frag = None
+        s.cnt = 0; s.npk = 0; s.frag = None; s.imu = ctlimu.Hand(slot, log=log) if ctlimu else None
     def chunk(s, t, b):
         if t == 0 and len(b) >= 1:
             if b[0] != s.batt: log('%s battery %d%%' % (s.name, b[0]))
@@ -50,13 +52,18 @@ class Ctl:
             s.btn = nb
         elif t == 5 and len(b) >= 1:
             s.touch = b[0]
+        elif t == 28 and len(b) == 14 and s.imu:   # Quest 3S: clock (us), acceleration, turn rate
+            v = struct.unpack('<H6h', b); s.imu.imu(time.monotonic(), v[0], v[1:4], v[4:7], poses.head)
     def publish(s):
-        s.cnt += 1; o = 8 + s.slot * 128
+        s.cnt += 1; o = 8 + s.slot * 128; q = (1.0, 0.0, 0.0, 0.0); w = (0.0, 0.0, 0.0)
+        if s.imu:
+            s.imu.button(time.monotonic(), s.btn & 8, poses.head); q, w = s.imu.aim() or (q, w)
         seq[0] += 1; struct.pack_into('<I', cm, 0, seq[0])
-        struct.pack_into('<16d', cm, o, s.cnt, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, s.trig, s.grip, s.sx, s.sy, s.btn, s.touch, s.batt, 0.0)
+        struct.pack_into('<16d', cm, o, s.cnt, *q, *w, s.trig, s.grip, s.sx, s.sy, s.btn, s.touch, s.batt, 0.0)
         seq[0] += 1; struct.pack_into('<I', cm, 0, seq[0])
 
 CTLS = {}
+poses = ctlimu.Poses() if ctlimu else None
 def ctl_get(cid, ptype):
     c = CTLS.get(cid)
     if c: return c
@@ -74,6 +81,10 @@ def packet(d):
     q3 = ptype >> 24 == 0x9a
     if d[19] >= (1 if q3 else 2): return
     c = ctl_get(cid, ptype); c.npk += 1
+    if poses:
+        for h, rot, turning in poses.read():
+            for x in CTLS.values():
+                if x.slot == h: x.imu.tracked(time.monotonic(), rot, turning)
     p = d[20 if q3 else 24:]; i = 0
     while i + 2 <= len(p):
         h = p[i] | p[i + 1] << 8

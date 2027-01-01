@@ -1,6 +1,7 @@
 #!/bin/sh
 # /opt/q3s/hardware (q3s-hardware.service): battery, Wi-Fi and Bluetooth.
 for p in /sys/devices/system/cpu/cpufreq/policy*; do echo schedutil > $p/scaling_governor; done   # it starts at full speed, always
+chmod 660 /dev/video32   # the video decoder, for PC VR (group video)
 
 # Wi-Fi and Bluetooth are one chip. It starts with Bluetooth's half powered, and then the router does not confirm any of Wi-Fi's
 # messages. Once Wi-Fi has connected with that half off, both work together.

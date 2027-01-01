@@ -145,7 +145,7 @@ def main(fw, shim, host, camera, metapose, out):
     for name, src in (("/q2/libq2island.so", shim), ("/q2/q2islandhost", host), ("/q2/q3camera", camera)):
         data[name] = open(src, "rb").read()
     here = os.path.dirname(os.path.abspath(__file__))
-    for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py"), ("/q2ctlinput.py", "../image/src/island/q2ctlinput.py")):
+    for name, src in (("/island-inner.sh", "island-inner.sh"), ("/q2logd.py", "../image/src/island/q2logd.py"), ("/q2ctlinput.py", "../image/src/island/q2ctlinput.py"), ("/ctlimu.py", "ctlimu.py")):
         data[name] = open(f"{here}/{src}", "rb").read().replace(b"\r\n", b"\n")
     data["/q2/q2haptics"] = open(f"{here}/../image/prebuilt/island/q2haptics", "rb").read()
     data["/q2metapose"] = open(metapose, "rb").read()

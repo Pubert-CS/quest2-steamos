@@ -382,7 +382,7 @@ def test_lens_distance():
 def test_controller_packets():
     """image/src/island/q2ctlinput.py: buttons from a Quest 3S packet (header, chunks from byte 20) and a Quest 2 one (from byte 24)."""
     text = open(os.path.join(R, "image", "src", "island", "q2ctlinput.py"), encoding="utf-8").read()
-    ns = {"struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
+    ns = {"ctlimu": None, "struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
     exec(text[text.index("BTN = ["):text.index("try:\n    st = os.open")], ns)
     def chunk(kind, data):
         return struct.pack("<H", kind & 31 | (kind & 32) << 6 | len(data) << 5 | 0x8000) + data
@@ -399,12 +399,48 @@ def test_controller_packets():
     assert (left.name, left.btn) == ("left", 1)
 
 
+def test_ctlimu():
+    """A controller whose motion sensor sits askew, drifts and has another scale: learned while tracked, then the pointer goes on without the tracker."""
+    import ctlimu as c
+    angle = lambda a, b: math.degrees(2 * math.acos(min(1, abs(c.dot(a, b)))))
+    askew, scale, drift = c.unit((0.3, -0.7, 0.2, 0.6)), c.GYRO * 1.2, (9, -14, 5)
+    with tempfile.TemporaryDirectory() as d:
+        said = []; h = c.Hand(1, d, said.append); q = c.unit((0.9, 0.1, 0.3, -0.1)); t = 100.0; tick = 65000; worst = 0
+        def go(seconds, seen, still=False):
+            nonlocal q, t, tick, worst
+            for i in range(int(seconds * 500)):
+                w = (0, 0, 0) if still else (1.5 * math.sin(t * 1.3), 1.2 * math.cos(t * 0.9), 1.1 * math.sin(t * 2.1 + 1))   # in the controller
+                q = c.unit(c.mul(q, (1, *(x * 0.001 for x in w)))); t += 0.002; tick = tick + 2000 & 0xffff
+                if seen and i % 2 == 0: h.tracked(t, q, c.turn(q, w))
+                h.imu(t, tick, [x * 1024 for x in c.turn(c.inv(askew), c.turn(c.inv(q), (0, 1, 0)))],
+                      [x / scale + y for x, y in zip(c.turn(c.inv(askew), w), drift)], (1, 0, 0, 0))
+                if not seen and h.aim(): worst = max(worst, angle(h.aim()[0], c.mul(q, c.AIM)))
+        go(1, False); assert h.aim() is None, "nothing is known yet"
+        go(1, True, True); go(40, True)
+        assert angle(h.R, askew) < 1 and abs(h.k / scale - 1) < 0.02 and len(said) == 1, (h.R, askew, h.k / scale, said)
+        go(20, False); assert worst < 5, f"{worst:.1f} degrees off after 20 s unseen"
+        h = c.Hand(1, d, said.append); assert angle(h.R, askew) < 1, "not remembered"
+        go(1, False)                                                     # never seen since the start: upright, ahead like the head
+        up = c.turn(c.mul(q, c.inv(h.q)), (0, 1, 0)); assert up[1] > 0.99, up
+        for mirrored in (False, True):                                   # a sensor that does not match is never used
+            h = c.Hand(0, d, said.append); rnd = random.Random(1); t = 100.0
+            for i in range(30000):
+                t += 0.002; w = [rnd.uniform(-2, 2) for _ in range(3)] if i % 50 == 0 else w
+                h.tracked(t, (1, 0, 0, 0), w); h.imu(t, i * 2000 & 0xffff, (0, 0, 1024), [(-x if mirrored else rnd.uniform(-2, 2)) / c.GYRO for x in w])
+            assert h.aim() is None, mirrored
+        m = open(d + "/pose", "wb+"); m.write(struct.pack("<II5d", 2, 0, 1, 0, 0, 0, 0).ljust(72, b"\0") + struct.pack("<3d", 0, 1.6, 0)); m.seek(384)
+        m.write(b"MCTL" + struct.pack("<I14d", 7, 0, 1, 0, 0, 0, .2, 1.3, -.4, 0, 0, 0, 1, 2, 3)); m.truncate(4096); m.close()
+        p = c.Poses(d + "/pose", d + "/place"); got = p.read(); assert got == [(1, (1, 0, 0, 0), (1, 2, 3))] and p.read() == [], got
+        place = struct.unpack_from("<4d", p.out, 72); assert place[0] == 8 and abs(place[2] + .3) < 1e-9 and place[3] == -.4, place
+        p.m.close(); p.out.close()
+
+
 def test_check():
     """quest3s/check.py with a made-up person: one who does as told, one who is not there, one with X and Y mixed up.
     The buttons go through q2ctlinput.py's own writer, the positions are laid out as metapose.c does."""
     import check, time
     text = open(os.path.join(R, "image", "src", "island", "q2ctlinput.py"), encoding="utf-8").read()
-    ns = {"struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
+    ns = {"ctlimu": None, "struct": struct, "log": lambda m: None, "cm": bytearray(4096), "seq": [0]}
     exec(text[text.index("BTN = ["):text.index("try:\n    st = os.open")], ns)
     assert check.presses(struct.pack("<qqHHi", 1, 2, 1, 115, 1) + struct.pack("<qqHHi", 1, 2, 1, 114, 0) + bytes(24)) == {115}
     assert check.nodes('N: Name="gpio-keys"\nP: Phys=\nH: Handlers=kbd event2 \nB: EV=3\n\nN: Name="mouse"\nH: Handlers=event7\n') == ["event2"]

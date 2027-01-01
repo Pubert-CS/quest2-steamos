@@ -39,9 +39,9 @@ for f in q3susbpc q3spcvr q3swifi q3saudio q3sbt q3sfw; do printf '#!/bin/sh\nec
 mkdir -p $NR/var/lib/q3s; : > $NR/var/lib/q3s/nometabus   # the port's VR profile never lets the GPU sleep
 # SteamVR: 90 Hz, a sharper picture (the Quest 2 has 72 Hz and 65 %) and the 3S's own controllers. Who chose something else keeps it.
 # defaults185 and defaults268 are the port's marks: without them its first start deletes panelscale. sleepnomute: a restart during
-# sleep left the sound off for good.
+# sleep left the sound off for good. meta_ctl_vel: the tracker's speed of the hands as it is predicts best here (the Quest 2 takes half).
 M=$NR/var/lib/q3s/ctlmodel; ! grep -qx oculus_quest_plus_controller_ $M 2>/dev/null || rm $M   # the first default: its sticks do not move
-for d in vrhz=90 panelscale=80 ctlmodel=oculus_quest_plus_q3s_ defaults185= defaults268= sleepnomute=; do
+for d in vrhz=90 panelscale=80 ctlmodel=oculus_quest_plus_q3s_ defaults185= defaults268= sleepnomute= meta_ctl_vel=1; do
   [ -e $NR/var/lib/q3s/${d%%=*} ] || echo ${d#*=} > $NR/var/lib/q3s/${d%%=*}
 done
 rm -f /dev/mem   # nothing may read the Quest 2's register addresses here
@@ -88,6 +88,13 @@ ExecStart=/usr/bin/agetty -L -n -l /bin/bash 115200 ttyGS0 xterm-256color
 Restart=always
 RestartSec=1
 UNIT
+for d in dev proc sys; do mount --bind /$d $NR/$d; done   # the disk may have become bigger (tools/q3s_serve.py)
+log "disk: $(chroot $NR /usr/bin/btrfs filesystem resize max / 2>&1 | tail -n 1)"
+for d in dev proc sys; do umount $NR/$d; done
+# PC VR: Valve's streaming client with the 3S's video decoder
+P=$NR/usr/share/q3spcvr; R=$NR/opt/steamvr/tools/vrlink/bin/linuxarm64/run_vrlink.sh
+mkdir -p $P/bin; cp /usr/share/q3svr/libq3vdec.so /usr/share/q3svr/vrlink-env.sh $P/
+[ ! -f $R ] || grep -q vrlink-env $R || sed -i 's#^cd "${SCRIPT_DIR}"#&\n[ ! -r /usr/share/q3spcvr/vrlink-env.sh ] || . /usr/share/q3spcvr/vrlink-env.sh   \# Quest 3S#' $R
 cp /etc/q3s-hardware $Q/hardware; cp /etc/q3s-remote $Q/remote; cp /etc/q3s-check $Q/check; cp /etc/q3s-storage $Q/storage; cp /etc/q3s-wear $Q/wear
 if [ -f /lib/libq3sdirect.so ]; then   # gamescope's pictures straight to the lens warp; without it they go through Xvfb
   mkdir -p $Q/vulkan; cp /lib/libq3sdirect.so $Q/vulkan/

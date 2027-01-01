@@ -119,7 +119,7 @@ steamos() {
   else
     L "SteamOS: waiting for tools/q3s_serve.py on the PC"
     min=$(arg q3s_minutes)
-    q3nbd usb0 10809 ${min:-60} || { L "no disk"; return; }
+    q3nbd usb0 10809 ${min:-240} || { L "no disk"; return; }
     kill $TIMER   # q3nbd restarts the headset from here on: when the PC or the cable is gone, or after q3s_minutes
     writable_disk
     old_names

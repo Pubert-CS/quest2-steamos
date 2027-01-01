@@ -32,9 +32,9 @@ class Disk:
     """The image plus the changes: a file of records, 8 bytes block number + the block. A block has one record."""
     RECORD = 8 + BLOCK
 
-    def __init__(self, path):
+    def __init__(self, path, size=0):
         with open(path, 'rb') as f:
-            self.size = os.fstat(f.fileno()).st_size
+            self.size = max(size, os.fstat(f.fileno()).st_size)   # behind the end of the image: zeros
             self.image = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         open(path + '.changes', 'ab').close()
         self.changes = open(path + '.changes', 'r+b', buffering=0)   # what was confirmed survives the end of this program
@@ -50,7 +50,7 @@ class Disk:
         return offset % BLOCK == 0 and length % BLOCK == 0 and offset + length <= self.size
 
     def read(self, offset, length):
-        data = self.image[offset:offset + length]
+        data = self.image[offset:offset + length].ljust(length, b'\0')
         changed = [b for b in range(offset // BLOCK, (offset + length) // BLOCK) if b in self.where] if self.where else []
         if changed:
             data = bytearray(data)
@@ -175,7 +175,7 @@ def find(port=PORT, seconds=float('inf')):
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    disk = Disk(sys.argv[1])
+    disk = Disk(sys.argv[1], 32 << 30)   # SteamOS's image has 10 GB, too little for games; steamos-root.sh lets it use the rest
     print(f'{disk.count * BLOCK >> 20} MiB of changes, waiting for the headset', flush=True)
     link, times = find(), 0
     logs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'quest3s', 'logs', time.strftime('%Y-%m-%d-%H%M-steamos'))

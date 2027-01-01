@@ -45,6 +45,7 @@ TEXTS = (   # right on a Quest 2, wrong here
     (b"""  chmod 755 "$WH"; chown "$UIDN:$GIDN" "$WH"\n""", b"""  chmod 755 "$WH-q3s"; chown "$UIDN:$GIDN" "$WH-q3s"\n"""),
     (b"steamwebhelper.q2rea[l]", b"arm64/steamwebhelpe[r]"),
     (b"steamwebhelper.q2real", b"steamwebhelper"),
+    (b" \\$([ -e /var/lib/q3s/pcvr ] && echo -cef-enable-debugging)", b""),   # only the Quest 2's q2pcvr needs Steam's open door
     (b"read(folder,'ctlstyle','match')", b"read(folder,'ctlstyle','quest')"),   # the 3S's own controllers with SteamVR's menu too
     # The user's folder is mounted after these two start watching it; they then watch the empty one below it, and no choice arrives.
     (b"[Path]\nPathExists=/run/user/1000/", b"After=user-runtime-dir@1000.service\nWants=user-runtime-dir@1000.service\n[Path]\nPathExists=/run/user/1000/"),
@@ -149,7 +150,7 @@ def unpacked(path):
 
 # --base is an old release of the port. These are the repository's, as in the Quest 2's images (repack-init.yml).
 CURRENT = {"usr/share/q3svr/driver_q2hmd.so": "driver_q2hmd.so", "usr/share/q3svr/libq2vrdisplay.so": "libq2vrdisplay.so",
-           "usr/share/q3sgpu.tar.gz": "q2gpu.tar.gz", "usr/share/q3sgpu-android.tar.gz": "q2gpu-android.tar.gz"}
+           "usr/share/q3svr/libq3vdec.so": "libq3vdec.so", "usr/share/q3sgpu.tar.gz": "q2gpu.tar.gz", "usr/share/q3sgpu-android.tar.gz": "q2gpu-android.tar.gz"}
 
 
 def apps():
@@ -176,7 +177,7 @@ def steamos(q3nbd):
     return [("lib/modules/modules.load.late", text(here, "modules.load.late"), 0o100644), ("bin/q3nbd", open(q3nbd, "rb").read(), 0o100755), ("etc/q3s", text(here, "steamos-root.sh"), 0o100644),
             ("etc/q3s-watch", text(here, "disk-watch.sh"), 0o100755), ("etc/q3s-sound", text(here, "sound.sh"), 0o100755),
             ("etc/q3s-hardware", text(here, "hardware.sh"), 0o100755), ("etc/q3s-remote", text(here, "remote.py"), 0o100755),
-            ("etc/q3s-check", text(here, "check.py"), 0o100755), ("etc/q3s-storage", text(here, "storage.sh"), 0o100755), ("etc/q3s-adb", text(here, "adb.sh"), 0o100755), ("etc/q3s-wear", text(here, "wear.py"), 0o100755),
+            ("etc/q3s-check", text(here, "check.py"), 0o100755), ("etc/q3s-storage", text(here, "storage.sh"), 0o100755), ("etc/q3s-adb", text(here, "adb.sh"), 0o100755), ("usr/share/q3svr/vrlink-env.sh", text(here, "vrlink-env.sh"), 0o100644), ("etc/q3s-wear", text(here, "wear.py"), 0o100755),
             ("usr/share/q3svr/q3sapps.tar.gz", apps(), 0o100644), ("init.q3s", rename(text(port, "src", "init", "init")), 0o100755),
             *((n, driver(d) if n.endswith("/driver_q2hmd.so") else d, 0o100644) for n, d in ((n, open(os.path.join(port, "prebuilt", f), "rb").read()) for n, f in CURRENT.items()))]
 
