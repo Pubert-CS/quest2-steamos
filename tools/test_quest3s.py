@@ -157,7 +157,7 @@ def test_bluetooth():
 
 def test_wear():
     """quest3s/wear.py: picking the headset up ends its sleep; a tap on the power button while it is worn, a nudge and a slow drift do not.
-    A held menu button recenters once, and putting the headset on does, once after each start of the tracking."""
+    A held menu button recenters once, and putting the headset on does, once each time."""
     import wear
     q = lambda d, tilt=0: (math.cos(math.radians(d / 2)) * math.cos(math.radians(tilt / 2)), math.cos(math.radians(d / 2)) * math.sin(math.radians(tilt / 2)),
                            math.sin(math.radians(d / 2)) * math.cos(math.radians(tilt / 2)), -math.sin(math.radians(d / 2)) * math.sin(math.radians(tilt / 2)))
@@ -180,8 +180,12 @@ def test_wear():
         return out
     lies, worn, swung = (lambda t: .004 * math.sin(9 * t)), (lambda t: 2 * math.sin(2 * t)), (lambda t: 90 * math.sin(6 * t))
     assert center([(60, 0, 1, lies, 0), (60, 0, 1, worn, 60), (3, 0, 1, swung, 0)]) == [], "on a desk, looking down, swung around"
-    assert center([(60, 0, 1, lies, 0), (60, 0, 1, worn, 10)]) == [625] and center([(5, 0, 1, worn, 0), (5, 0, 0, worn, 0), (60, 0, 1, worn, 0)]) == [30, 130]
+    on = center([(60, 0, 1, lies, 0), (60, 0, 1, worn, 10)])   # 3 s after it is put on
+    assert len(on) == 1 and 620 < on[0] < 635, on
+    assert center([(5, 0, 1, worn, 0), (5, 0, 0, worn, 0), (60, 0, 1, worn, 0)]) == [30, 130]
     assert center([(20, 0, 1, worn, 0), (1, 1, 1, worn, 0), (20, 0, 1, worn, 0), (5, 1, 1, worn, 0)]) == [30, 421], "held once, not at a tap"
+    bumped = center([(5, 0, 1, worn, 0), (60, 0, 1, lies, 0), (60, 0, 1, worn, 10), (2, 0, 1, worn, 180), (20, 0, 1, worn, 10)])
+    assert len(bumped) == 3 and 650 < bumped[1] < 700 and bumped[2] > 1270, "centered on the desk by mistake, then put on, then taken off and put on again"
     event = lambda *a: struct.pack("<qqHHi", 0, 0, *a)
     assert wear.presses(event(1, 115, 1) + event(0, 0, 0) + event(1, 227, 1)) and not wear.presses(event(1, 227, 0) + event(1, 115, 1)) and not wear.presses(b"")
 

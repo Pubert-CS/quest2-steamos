@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Quest 3S: what the headset's movement says. It has no proximity sensor, but Meta's tracking always runs.
 
-Recentering, by metapose.c: straight ahead and the height were set when tracking started, maybe on a desk. So once when the headset is
-put on after that, and whenever a menu button is held for 1.2 s or the extra button is pressed.
+Recentering, by metapose.c: straight ahead and the height were set when tracking started, maybe on a desk. So when the headset is put
+on: after that, and after it lay still for 30 s or was upside down. And whenever a menu button is held for 1.2 s or the extra button is pressed.
 Waking from the port's sleep mode (docs/SLEEP.md) when it is picked up. It has to lie still first: the power button also works while it is worn."""
 import math, os, re, struct, subprocess, time
 
@@ -38,7 +38,7 @@ class Wake:
 class Center:
     """step() every tenth of a second; true when to recenter."""
     def __init__(self):
-        self.held, self.count, self.fresh, self.last = 0, 0, False, []
+        self.held, self.count, self.fresh, self.last, self.from_, self.still = 0, 0, False, [], None, 0
 
     def step(self, menu, count, rotation):
         """menu: a menu button is down. count: poses since tracking started, 0 without."""
@@ -49,9 +49,17 @@ class Center:
         if self.held == round(HELD * 10):
             self.fresh = False
             return True
+        w, x, y, z = rotation
+        up = 1 - 2 * (x * x + z * z)
+        # Taken off. It may have been centered on the desk by mistake, so this is what makes the next time on a head count.
+        if self.from_ is None or turn(self.from_, rotation) > .2:
+            self.from_, self.still = rotation, 0
+        self.still += 1
+        if count and (self.still >= 300 or up < -.3):
+            self.fresh, self.last = True, []
+            return False
         if self.fresh:   # on a head: about upright, never quite still, not swung around. For 3 s
-            w, x, y, z = rotation
-            self.last = (self.last + [rotation])[-31:] if 1 - 2 * (x * x + z * z) > .85 else []
+            self.last = (self.last + [rotation])[-31:] if up > .85 else []
             halves = self.last[::5]
             if len(halves) == 7 and all(.05 < turn(a, b) < 20 for a, b in zip(halves, halves[1:])):
                 self.fresh = False
