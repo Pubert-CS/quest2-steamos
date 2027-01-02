@@ -1,0 +1,11 @@
+{
+    "file_format_version": "1.0.0",
+    "api_layer": {
+        "name": "XR_APILAYER_Q3S_sharp",
+        "library_path": "/data/q3ssharp/libXrApiLayer_Q3S_sharp.so",
+        "api_version": "1.0",
+        "implementation_version": "1",
+        "description": "Full detail everywhere on the Quest 3S",
+        "disable_environment": "Q3S_SHARP_OFF"
+    }
+}

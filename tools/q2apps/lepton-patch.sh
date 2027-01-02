@@ -85,6 +85,13 @@ if [ -f "$LL/mounting.sh" ]; then
         -e 's|^    print "am start -S ${APP_ID}/${APP_ACTIVITY}"$|    if [[ "${APP_ACTIVITY}" == q2alias ]]; then print "am start -S \\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${APP_ID} \| tail -n 1)"; else print "am start -S ${APP_ID}/${APP_ACTIVITY}"; fi|' \
         "$LL/app_metadata.sh" && LP="$LP alias-start"
     fi
+    # Games made for the Steam Frame ask for Valve's foveation layer, which is sharp only where the eyes look.  The Quest 3S has no eye
+    # tracking: all but a small spot was drawn in blocks (Gorilla Tag), with the GPU at 26 %.  Left out there; back: /var/lib/q2/fovea
+    for f in vulkan_layers.sh; do [ -f "$LL/$f.q2orig" ] || cp -a "$LL/$f" "$LL/$f.q2orig"; grep -q 'q2:' "$LL/$f" && cp -a "$LL/$f.q2orig" "$LL/$f"; done
+    if grep -q '^ *for LAYER in ${VK_INSTANCE_LAYERS//:/ }; do$' "$LL/vulkan_layers.sh"; then
+      sed -i 's|^\( *\)for LAYER in ${VK_INSTANCE_LAYERS//:/ }; do$|&\n\1    if [[ "${LAYER}" == *fdm_injection \&\& -d /opt/q3s \&\& ! -e /var/lib/q2/fovea ]]; then continue; fi   # q2: no eye tracking|' \
+        "$LL/vulkan_layers.sh" && LP="$LP sharp-everywhere"
+    fi
     # Local Quest APKs (q2apps/apk.py): report the real headset to them (Unity's Oculus plug-in quits on "Valve Lepton") and
     # give them SteamVR's OpenXR loader in place of the APK's Oculus one, by build ID as Lepton's soreplacements.txt does.
     # Both only when the launcher asks through its environment; Steam's own Android games keep Lepton's values.
@@ -107,6 +114,12 @@ if [ -f "$LL/mounting.sh" ]; then
       awk '{print} /podman_mount_entry "\/dev\/kgsl-3d0" "\/dev\/kgsl-3d0" rw/ && !d {d=1
         print "        if [[ -n \"${LEPTON_Q2_XRLOADER:-}\" && -e /usr/share/q2quest/XrApiLayer_Q2_quest.json ]]; then podman_mount_entry /usr/share/q2quest/XrApiLayer_Q2_quest.json /vendor/etc/openxr/1/api_layers/implicit.d/XrApiLayer_Q2_quest.json ro; podman_mount_entry /usr/share/q2quest/libXrApiLayer_Q2_quest.so /data/q2quest/libXrApiLayer_Q2_quest.so ro; fi  # q2: quest layer"}' \
         "$LL/mounting.sh" > "$LL/mounting.sh.q2tmp" && mv "$LL/mounting.sh.q2tmp" "$LL/mounting.sh" && chmod 755 "$LL/mounting.sh" && LP="$LP quest-layer"
+    fi
+    # Quest 3S: games that ask OpenXR itself for foveation get none (quest3s/sharp.c); back: /var/lib/q2/fovea
+    if ! grep -q 'q2: sharp layer' "$LL/mounting.sh" && grep -q 'podman_mount_entry "/dev/kgsl-3d0" "/dev/kgsl-3d0" rw' "$LL/mounting.sh"; then
+      awk '{print} /podman_mount_entry "\/dev\/kgsl-3d0" "\/dev\/kgsl-3d0" rw/ && !d {d=1
+        print "        if [[ -e /opt/q3s/sharp/libXrApiLayer_Q3S_sharp.so && ! -e /var/lib/q2/fovea ]]; then podman_mount_entry /opt/q3s/sharp/XrApiLayer_Q3S_sharp.json /vendor/etc/openxr/1/api_layers/implicit.d/XrApiLayer_Q3S_sharp.json ro; podman_mount_entry /opt/q3s/sharp/libXrApiLayer_Q3S_sharp.so /data/q3ssharp/libXrApiLayer_Q3S_sharp.so ro; fi  # q2: sharp layer"}' \
+        "$LL/mounting.sh" > "$LL/mounting.sh.q2tmp" && mv "$LL/mounting.sh.q2tmp" "$LL/mounting.sh" && chmod 755 "$LL/mounting.sh" && LP="$LP sharp-layer"
     fi
     if [ -f "$NR/usr/share/guestos/android/vendor/.q2gpu" ] && grep -q 'props_echo "ro.hardware.gralloc=minigbm_msm"' "$LL/properties.sh"; then
       sed -i 's|props_echo "ro.hardware.gralloc=minigbm_msm"|props_echo "ro.hardware.gralloc=minigbm_gbm_mesa"  # q2: GBM (zink/Turnip-KGSL) graphics memory|' "$LL/properties.sh" && LP="$LP gralloc-gbm_mesa"

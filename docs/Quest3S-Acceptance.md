@@ -112,7 +112,7 @@ python tools/q3s_adb.py shell 'rm /var/lib/q3s/stayawake'
 | Quest-style menu | Open | Switching to it and back works, but it needs `python-cairo`, which SteamOS does not have (the same on the Quest 2). Without it SteamVR's own menu stays |
 | Controllers keep the 3S's look with either menu | Open | Steam's menu style used to switch to the Steam Frame's controllers. Repaired, checked on the PC only |
 | Discover (programs) | Open | Its set-up was switched off on the 3S by mistake (2026-12-30: no Flathub on the disk). Switched on, not run on the headset yet |
-| Android apps | By a person | Gorilla Tag's Quest version and Lepton are installed. The game waits for its terms to be accepted, which the owner has to do; running and frame rate not seen yet |
+| Android apps | By a person | Gorilla Tag's Quest version runs: the owner joined a room, 90 pictures a second, and small signs can be read in a lens picture since foveation is off. Open: the owner finds the head tracking odd when looking up |
 | The "+" desktop | Open | Never tried on the 3S |
 | SSH | Open | Needs a key of the owner in `/var/lib/q3s/authorized_keys` |
 | Signing in, a game of one's own | By a person | Needs the owner's password |
