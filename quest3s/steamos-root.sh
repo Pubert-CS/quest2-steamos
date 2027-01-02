@@ -39,9 +39,9 @@ for f in q3susbpc q3spcvr q3swifi q3saudio q3sbt q3sfw; do printf '#!/bin/sh\nec
 mkdir -p $NR/var/lib/q3s; : > $NR/var/lib/q3s/nometabus   # the port's VR profile never lets the GPU sleep
 # SteamVR: 90 Hz, a sharper picture (the Quest 2 has 72 Hz and 65 %) and the 3S's own controllers. Who chose something else keeps it.
 # defaults185 and defaults268 are the port's marks: without them its first start deletes panelscale. sleepnomute: a restart during
-# sleep left the sound off for good. meta_ctl_vel: the tracker's speed of the hands as it is predicts best here (the Quest 2 takes half).
+# sleep left the sound off for good. meta_ctl_vel: the tracker's speed of the hands as it is predicts best here (the Quest 2 takes half). predict: the same for the head; with the Quest 2's 75 % the picture trailed it by 0.5 degrees.
 M=$NR/var/lib/q3s/ctlmodel; ! grep -qx oculus_quest_plus_controller_ $M 2>/dev/null || rm $M   # the first default: its sticks do not move
-for d in vrhz=90 panelscale=80 ctlmodel=oculus_quest_plus_q3s_ defaults185= defaults268= sleepnomute= meta_ctl_vel=1 gamescale=100; do
+for d in vrhz=90 panelscale=80 ctlmodel=oculus_quest_plus_q3s_ defaults185= defaults268= sleepnomute= meta_ctl_vel=1 gamescale=100 predict=100; do
   [ -e $NR/var/lib/q3s/${d%%=*} ] || echo ${d#*=} > $NR/var/lib/q3s/${d%%=*}
 done
 rm -f /dev/mem   # nothing may read the Quest 2's register addresses here
